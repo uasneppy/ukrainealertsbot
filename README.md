@@ -1,161 +1,645 @@
-# Air Raid Alerts Telegram Bot
+<div align="center">
+
+# Ukraine Air-Raid Alerts Bot
+
+**Live air-raid threat maps for Ukraine, right in your Telegram chat.**
 
 [![CI](https://github.com/uasneppy/ukrainealertsbot/actions/workflows/ci.yml/badge.svg)](https://github.com/uasneppy/ukrainealertsbot/actions/workflows/ci.yml)
-[![Docker Image](https://img.shields.io/docker/v/uasneppy/ukrainealertsbot?sort=semver&label=docker%20hub)](https://hub.docker.com/r/uasneppy/ukrainealertsbot)
+[![Node.js](https://img.shields.io/badge/node-%E2%89%A5%2022.12-339933?logo=nodedotjs&logoColor=white)](package.json)
+[![Telegram Bot](https://img.shields.io/badge/Telegram-bot-26A5E4?logo=telegram&logoColor=white)](https://core.telegram.org/bots/api)
+[![Docker Compose](https://img.shields.io/badge/Docker-Compose-2496ED?logo=docker&logoColor=white)](docker-compose.yml)
+[![Tested with Vitest](https://img.shields.io/badge/tested%20with-Vitest-6E9F18?logo=vitest&logoColor=white)](__tests__)
 
-Telegram-бот, який показує актуальну карту повітряних загроз в Україні: відповідає мапою на слово **«тривога»**, будує наближену мапу окремого регіону, пояснює причину тривоги за допомогою AI та надсилає сповіщення про тривогу й відбій за підпискою.
-
-Дані — з живого потоку **NEPTUN** (`neptun.in.ua`): WebSocket для оновлень у реальному часі та REST як резерв. Мапа не є скріншотом чужого сайту — вона рендериться власноруч у headless Chromium (Puppeteer + Leaflet), тому вигляд, підписи й масштаб контролюються повністю.
+</div>
 
 ---
 
-## ✨ Можливості
+A self-hosted Telegram bot that draws its own map of Ukraine's air-raid alerts and tracked threats. Type **«тривога»** ("air-raid alert") in a chat and it replies with a fresh map of the whole country. Type a city or oblast and you get a zoomed-in map of that region. Ask **«чому тривога»** ("why is there an alert?") and an AI summary explains what the monitoring channels are reporting. Subscribe a chat to a region to get pushed alert, all-clear and incoming-missile notifications.
 
-| Запит | Що робить |
+It is built for families, neighbourhood and work group chats, and for anyone who wants to run their own instance. The bot speaks Ukrainian: every reply and notification is in Ukrainian, and it understands region names in any grammatical case.
+
+Data comes from the [NEPTUN](https://neptun.in.ua) live feed: a WebSocket for real-time updates and a REST API as the authority for user-facing answers. The map is not a screenshot of someone else's website. The bot renders it itself in headless Chromium with Leaflet, so the look, labels and zoom are fully under its control.
+
+> [!IMPORTANT]
+> NEPTUN is an information aggregator, **not an official warning system**. Data can be delayed or inaccurate. The bot says so in `/start` and whenever a chat subscribes. Always follow the official air-raid siren and your local authorities.
+
+## Table of contents
+
+- [✨ Features](#-features)
+- [🧭 How it works](#-how-it-works)
+- [🧰 Tech stack](#-tech-stack)
+- [🚀 Getting started](#-getting-started)
+  - [Prerequisites](#prerequisites)
+  - [CasaOS](#casaos)
+  - [Prebuilt Docker image](#prebuilt-docker-image)
+  - [Docker Compose](#docker-compose)
+  - [Run locally with Node.js](#run-locally-with-nodejs)
+- [🔧 Configuration](#-configuration)
+- [💬 Usage](#-usage)
+- [📁 Project structure](#-project-structure)
+- [🧪 Development](#-development)
+- [🩺 Troubleshooting](#-troubleshooting)
+- [❓ FAQ](#-faq)
+- [🤝 Contributing](#-contributing)
+
+---
+
+## ✨ Features
+
+### Maps on demand
+
+- **National map.** Oblasts and raions under alert are filled with their alert level (🔴 red / 🟡 yellow). Threat markers have icons, and a legend counts the threats by type.
+- **Region maps.** These cover all 24 oblasts, Crimea and 30 major cities, including Kyiv and Sevastopol. A city view stays tight on the city and its immediate surroundings, while an oblast view shows the whole oblast. Markers in a region map get text labels: the threat type plus the locality from the feed.
+- **Natural-language region parsing.** «Київ», «в Києві», «київській області», «харківщина», «на Буковині» and «в Криму» all resolve. A bare region name only triggers a map when it is the *whole* message, so ordinary group conversation like «їду в Київ» ("I'm going to Kyiv") won't get a reply.
+- **Inline buttons.** 🔄 refreshes the map in place by editing the photo, so the chat doesn't fill with near-identical maps. Region maps also have 🔔 subscribe / 🔕 unsubscribe and 🌙 "what happened overnight" buttons.
+- **Optional street tiles** for the city view. Set `STADIA_API_KEY` (or your own tile URL) to see which street a threat is over. Without it the map has no external dependencies: it shows boundaries only and renders offline.
+- **Degrades to text.** If Chromium fails, the bot still sends the facts it has (alert state, threats, distances) as a text report instead of an apology.
+
+### AI explanations (optional, Google Gemini)
+
+- **«чому тривога»** summarises the latest posts from the Air Force channel ([@kpszsu](https://t.me/kpszsu)).
+- **«чому тривога в києві»** answers the user's question for one region, using live NEPTUN data plus the Air Force posts.
+- **Night digest.** «що за ніч у києві» ("what happened overnight in Kyiv") summarises what flew over or near a region since 18:00 Kyiv time.
+- **No hard dependency.** Without `GEMINI_API_KEY`, or when Gemini fails, every one of these still answers. «чому тривога» sends the raw channel posts, the region question gets the live NEPTUN report, and the night digest lists the plain facts.
+- **AI never sends pushes.** Notifications are rule-based. Gemini only summarises when someone asks.
+
+### Subscriptions and push notifications
+
+- **Alert and all-clear.** An alert is pushed **immediately**. An all-clear (відбій) is only sent after it has **held for 30 s** (`CONFIRM_OFF_MS`), because a premature all-clear costs more than a late one.
+- **Alert levels.** Since September 2026 an alert has a level: 🟡 **yellow** is a drone threat and 🔴 **red** is a missile, missile-and-drone or massive drone threat. Yellow → red is sent at once. Red → yellow is held like an all-clear. An entry without a level is treated as red, but the bot never *says* "червоний рівень" (red level) unless the feed said so.
+- **Live target alerts.** A missile, ballistic missile or guided bomb (KAB) gets its own message when it **approaches** a subscribed region (within 120 km by default, heading roughly toward it) and again when it **enters** the region. Drones are covered by the alert itself and the map, so a drone-heavy night doesn't become a flood of messages.
+- **Area-only targets are not points.** If the sources only named an oblast («Ракета на Одеську область», "missile toward Odesa oblast"), the bot shows no distance and no course, only "по області · точне місце невідоме" ("somewhere in the oblast, exact position unknown").
+- **A warning is not a missile.** A NEPTUN *risk* marker, such as a ballistic threat over a city, is sent as a clearly worded advisory once per region per 30 minutes (`ADVISORY_QUIET_MS`). It is never presented as an inbound missile.
+- **Reconciles after restart.** The bot remembers what it last told each region. If an alert started while it was down, it announces that on the next start. It never re-sends alerts that were already announced.
+
+### Nationwide events
+
+- **What it detects:** strategic aviation take-off (Tu-95/Tu-160), cruise missile launches, MiG-31K take-off and Kinzhal launches, Kalibr carriers at sea and launches, ballistic threats and launches, and attack-drone launches with counts.
+- **Where it reads them:** the monitoring-channel feed NEPTUN aggregates. Only trusted channels can trigger an event (`EVENT_CHANNELS`). A MiG-31K take-off is also detected from the threat map itself.
+- **How often:** each kind of event is sent at most once per 30 minutes (10 minutes for drone launches), with a quote of the source sentence and its time. The text detection is deliberately conservative. Negations, retractions and hourly situation summaries are ignored.
+
+### Per-chat settings and group safety
+
+- **`/settings`** has toggle buttons for 8 notification categories. A chat can, for example, mute yellow alerts and only hear about red ones.
+- **Admins only in groups.** In a group, only admins can change settings (anonymous admins included).
+- **No duplicates.** If the same warning arrives by two routes (a NEPTUN marker and an Air Force post), the chat gets it only once.
+
+### Built to be trusted
+
+- **Never serves stale data as live.** User-facing answers read the REST API, and the WebSocket is only the fallback. An API response that NEPTUN built more than 90 s ago counts as no response. If no trustworthy data is available, the alert watcher skips its check instead of guessing. A dead socket never reads as "all clear".
+- **Rendered maps are reused only while the data is identical**, for at most 15 s.
+- **Fan-out is paced** at about 25 msg/s and retried on Telegram's own flood-wait. Chats that blocked the bot are unsubscribed automatically.
+- **Persistent state** (subscriptions, settings, alert state, night log) is written atomically to `/app/data`.
+- **Liveness.** A heartbeat file feeds a container healthcheck, `/status` exposes otherwise-silent problems, and shutdown on `SIGTERM` is graceful.
+
+---
+
+## 🧭 How it works
+
+```mermaid
+flowchart LR
+    WS["NEPTUN WebSocket<br/>live threats + alerts"]
+    REST["NEPTUN REST API<br/>/threats · /alerts · /messages"]
+    GEO["NEPTUN GeoJSON<br/>country · oblasts · raions"]
+    TME["t.me/s channel previews<br/>@kpszsu · EXTRA_CHANNELS"]
+
+    subgraph app["Bot process (Node.js)"]
+        STREAM["neptunStream<br/>socket + watchdog"]
+        LIVE["liveState<br/>REST-first for replies<br/>stream-first for pushes"]
+        ROUTER["messageRouter<br/>+ regionResolver"]
+        CTX["regionContext<br/>in · near · area-only"]
+        RENDER["mapRenderer<br/>Puppeteer + Leaflet<br/>frame cache"]
+        AI["geminiAnalysis"]
+        AW["alertWatcher"]
+        EW["eventWatcher<br/>+ eventDetector"]
+        NLOG["nightLog<br/>+ nightDigest"]
+        NOTIF["chatNotifier<br/>settings + dedupe"]
+        SENDER["telegramSender<br/>paced queue"]
+    end
+
+    DATA[("Volume /app/data<br/>subscriptions · settings<br/>alert state · night log")]
+    GEMINI["Google Gemini<br/>(optional)"]
+    TILES["Street tiles<br/>(optional, city view)"]
+    TG(("Telegram"))
+
+    WS --> STREAM --> LIVE
+    REST --> LIVE
+    GEO --> RENDER
+    TILES -.-> RENDER
+
+    TG -- "messages · commands · buttons" --> ROUTER
+    ROUTER --> CTX
+    LIVE --> CTX
+    CTX --> RENDER
+    CTX --> AI
+    TME --> AI
+    NLOG --> AI
+    AI --> GEMINI
+    RENDER -- "map PNG + caption" --> TG
+    AI -- "explanation · digest" --> TG
+
+    LIVE --> AW
+    STREAM -. "wake on change" .-> AW
+    REST -- "/messages" --> EW
+    TME --> NLOG
+    EW --> NLOG
+    AW --> NOTIF
+    EW --> NOTIF
+    NOTIF --> SENDER --> TG
+
+    ROUTER -- "/subscribe · /settings" --> DATA
+    DATA --> AW
+    DATA --> NOTIF
+    NLOG --> DATA
+```
+
+**User request path.**
+1. `messageRouter` decides what a message asks for.
+2. `regionResolver` turns free Ukrainian text into a region.
+3. `liveState` fetches a fresh snapshot from the NEPTUN REST API, falling back to the WebSocket state only if the API is unreachable.
+4. `regionContext` classifies each threat as *in*, *near* or *area-only* for that region.
+5. `mapRenderer` draws a 1280×800 PNG in headless Chromium. Leaflet is inlined from `node_modules`, so there is no CDN at render time.
+
+**Push path.** `alertWatcher` reads the *freshest* source: the WebSocket while it is fresh, re-checked against REST every 30 s. It runs every 8 s, and the stream also wakes it the moment something changes. `eventWatcher` polls NEPTUN's channel feed every 20 s. Both hand their events to `chatNotifier`, which applies per-chat settings and deduplication. `telegramSender` then delivers them at a safe rate.
+
+**Alert transitions** are deliberately asymmetric:
+
+```mermaid
+stateDiagram-v2
+    direction LR
+    [*] --> Off
+    Off --> Yellow: alert starts, sent at once
+    Off --> Red: alert starts, sent at once
+    Yellow --> Red: level rises, sent at once
+    Red --> Yellow: level drops, held CONFIRM_OFF_MS
+    Yellow --> Off: all-clear, held CONFIRM_OFF_MS
+    Red --> Off: all-clear, held CONFIRM_OFF_MS
+```
+
+**Night log.** NEPTUN has no history: the threat feed is "now" and the channel feed only keeps about 10 minutes. So the bot keeps its own record of every NEPTUN track (type, swarm size, a thinned trail of positions) and every channel post, together with the regions each post mentions. The log is saved to `/app/data/nightLog.json` and covers about the last 26 hours. "Tonight" starts at 18:00 Kyiv time.
+
+---
+
+## 🧰 Tech stack
+
+| Layer | Technology |
 | --- | --- |
-| **«тривога»** | Мапа загроз по всій Україні: області та райони з тривогою (🔴 червоний / 🟡 жовтий рівень), маркери загроз, легенда |
-| **«&lt;місто/область&gt;»** (напр. «Київ», «Київщина», «Харківська область») | Найкоротша форма — сама лише назва регіону. Наближена мапа регіону з підписами загроз. Також працює «карта києва», «тривога київ» |
-| **«тривога в &lt;місто/область&gt;»** | Те саме, повна форма |
-| **«чому тривога»** | AI-підсумок останніх повідомлень каналу Повітряних сил (@kpszsu) |
-| **«чому &lt;регіон&gt;»** / **«чому тривога в &lt;регіон&gt;»** | AI-пояснення саме для регіону: живі дані NEPTUN + повідомлення ПС |
-| **`/map <регіон>`** | Мапа регіону на вимогу (напр. `/map харківщина`) |
-| **«що за ніч у києві»** / **`/night <регіон>`** / кнопка **🌙 Що було за ніч** | Підсумок ночі для регіону: скільки цілей пролетіло над ним і поблизу (за треками NEPTUN), пуски та події за повідомленнями каналів, і AI-переказ того, що писали канали про регіон. Під мапою регіону той самий підсумок — одним рядком |
-| **`/start`**, **`/help`** | Що вміє бот, і що він не є офіційною системою оповіщення |
-| **`/subscribe <регіон>`** | Підписка на сповіщення про тривогу та відбій у регіоні |
-| **`/unsubscribe [регіон\|all]`** | Скасування підписки |
-| **`/subscriptions`** | Список активних підписок чату |
-| **`/settings`** | Що саме надсилати цьому чату: тривога/відбій, жовтий рівень, цілі поблизу, балістика, МіГ-31К, стратегічна авіація, «Калібри», пуски БпЛА — кнопками. У групах доступно лише адміністраторам |
-| **`/status`** | Стан бота: потік NEPTUN, API (і наскільки свіжі його дані), AI-аналіз, черга рендеру, підписки |
-
-Під кожною мапою — кнопки **🔄 Оновити** та **🔔 Підписатися**: під час тривоги натиснути швидше, ніж набирати текст. Оновлення замінює саме зображення, а не додає нове повідомлення.
-
-За замовчуванням мапа самодостатня (лише межі, рендер офлайн, без чужих тайлів). Якщо задати `STADIA_API_KEY`, на **мапі міста** під маркерами зʼявляються **вулиці** — видно, над якою саме вулицею летить загроза. Тайли лише для міського вигляду; область і країна лишаються межовими.
-
-Регіон розпізнається в будь-якому відмінку та в розмовних формах: «Київ», «в Києві», «київській області», «харківщина», «на Буковині», «в Криму». Щоб не спамити в групах, коротка форма спрацьовує лише коли **все повідомлення** і є назвою регіону — «їду в Київ» чи «Харків тримайся» бота не турбують.
-
-> ⚠️ NEPTUN — інформаційний агрегатор, а не офіційна система оповіщення; бот так і каже в `/start` та при підписці. Орієнтуйтеся на офіційний сигнал повітряної тривоги.
-
-### Рівні тривоги
-
-З вересня 2026 тривога має рівень (постанова КМУ № 1092): **🟡 жовтий** — дронова загроза, **🔴 червоний** — ракетна, ракетно-дронова або масована дронова загроза; під час тривоги рівень може змінюватися. NEPTUN передає його (`level`, `reasons`) для кожного району та області, і бот показує його всюди: колір на мапі, рядок і причина у звіті, заголовок сповіщення. Запис без рівня вважається червоним — сплутати червоний із жовтим дорожче, ніж навпаки, — але слова «червоний рівень» бот пише лише тоді, коли NEPTUN їх справді передав.
-
-### Сповіщення за підпискою
-
-- **Тривога** надсилається одразу, щойно її видно — затримка тут коштує людям часу на укриття. У заголовку — рівень (🟡/🔴) і причина словами NEPTUN.
-- **Жовтий → червоний** — окреме сповіщення, **одразу**: це момент іти в укриття. **Червоний → жовтий** — теж окреме, але лише якщо протрималося, як і відбій: на нього люди виходять з укриття.
-- **Відбій** надсилається лише якщо він протримався 30 секунд: передчасне «відбій» небезпечніше за його відсутність (налаштовно `CONFIRM_OFF_MS`).
-- **Лише червоний рівень** — вимкніть у `/settings` категорію «Жовтий рівень»: жовті тривоги (і відбій тривоги, що так і не стала червоною) не надходитимуть, а все, що стосується червоного, — надходитиме.
-- **Живі сповіщення по швидких цілях** — ракети, балістика, КАБи: окреме повідомлення, коли така ціль **наближається** до регіону і коли **входить** у нього. Подієво (поява / вхід), а не щотік — «ціль зсунулась на кілометр» навмисно не шлеться. Реакція майже миттєва: watcher будиться одразу, щойно потік NEPTUN приносить зміну (а не раз на N секунд), тож нова ціль реєструється за ~2–3 с, а не за десятки. Дрони/FPV/розвідники сюди не входять (їх покриває звичайна тривога й мапа), щоб дронова ніч не перетворилась на потік повідомлень. Набір типів і дистанцію можна змінити (`LIVE_ALERT_TYPES`, `LIVE_ALERT_KM`).
-- **«По області» — не точка.** Коли джерела назвали лише область («Ракета на Одеську область»), NEPTUN позначає трек `areaOnly`, а його координати — це центр області. Бот не видає їх за місце: жодних «~111 км», «над містом» чи курсу. У звіті такі цілі йдуть окремим блоком «По області, місце невідоме», на мапі — пунктирним підписом «… · по області» замість маркера, а сповіщення про ракету отримує лише ця область (і міста в ній) — «по області: Одеська область · точне місце невідоме»; коли з'являється точна позиція, приходить ще одне.
-- **Відстань із похибкою.** Якщо NEPTUN дає похибку позиції (`uncertaintyKm`), помітну відносно відстані, вона пишеться поруч: «~32 км (±10)». Група дронів рахується як група: «БпЛА ×5», і легенда мапи рахує дрони, а не маркери.
-- **Загроза ≠ ціль.** NEPTUN позначає *ризик* («Балістична загроза» над містом, МіГ-31К у повітрі) тими самими типами, що й реальні цілі. Бот розрізняє їх: попередження надсилається як **⚠️ Загроза балістики — Київ** із поясненням, що це ризик, а не зафіксований пуск, — і лише **один раз** на регіон (`ADVISORY_QUIET_MS`, типово 30 хв), скільки б разів джерела не повторювали його вночі. «Балістика наближається, ~40 км» для ракети, якої ніхто не запускав, більше не буває.
-- **Загальнодержавні події** — зліт стратегічної авіації (Ту-95/Ту-160), пуски крилатих ракет, зліт МіГ-31К і пуски «Кинджалів», носії «Калібрів» у морі та їх пуски, старт ударних БпЛА з кількістю. Читаються зі стрічки моніторингових каналів, яку агрегує NEPTUN (Повітряні сили @kpszsu та розвідувальні канали; список — `EVENT_CHANNELS`), а зліт МіГ-31К — ще й з мапи загроз. Кожна подія надсилається **один раз** за вікно (`EVENT_COOLDOWN_MS`, типово 30 хв; для пусків дронів — 10 хв, бо там новина — кількість) усім чатам, що мають хоч одну підписку, з цитатою джерела та часом. Після перезапуску стрічка лише «засівається» — останні 10 хвилин повідомлень не розсилаються повторно.
-- **Нічний журнал.** NEPTUN не має історії — його стрічка загроз показує лише «зараз», а стрічка каналів тримає десять хвилин. Тому бот сам запам'ятовує ніч: кожен трек NEPTUN (тип, розмір рою, слід позицій) і кожне повідомлення каналів із згаданими в ньому регіонами. Журнал живе в `/app/data/nightLog.json` (перезапуск о третій ночі нічого не забуває) і обрізається до ~26 годин. «Ніч» рахується з 18:00 за Києвом; вдень «за ніч» досі означає з учорашнього вечора. Окрім стрічки NEPTUN читаються ще канали через t.me-прев'ю (типово `@AerisRimor`, `@StrategicaviationT`; `EXTRA_CHANNELS`) — лише для журналу, вони ніколи не запускають сповіщення.
-- **Підсумок ночі з AI.** Gemini отримує лише факти з журналу — підрахунок треків за геометрією регіону та повідомлення, що згадують регіон або оголошують загальнодержавну подію — і має інструкцію нічого не додавати від себе. Без ключа або при помилці бот віддає ті самі факти без переказу. Кількості з NEPTUN — це треки, не підтверджені цілі; кількості з каналів — «за повідомленнями»; підсумок так і каже.
-- **Налаштування по чату** — `/settings` показує кнопки-перемикачі для кожної категорії; вимкнене не надсилається. У групах змінювати їх можуть лише адміністратори (перевіряється через Telegram; анонімні адміни теж проходять). Один і той самий ризик, що прийшов двома шляхами (позначка NEPTUN над містом і повідомлення ПС), у чат потрапляє раз.
-- Якщо потік даних застарів (обірваний сокет), сповіщення **не надсилаються взагалі** — мовчання краще за неправдиве «відбій».
-- Відповідь API, яку NEPTUN зібрав понад 90 с тому (`serverTime`; так буває, коли CDN віддає застарілу копію), не видається за «зараз». А стан тривог береться з того джерела — API чи потоку, — чия версія (`version`) новіша: закешована копія `/alerts` не «воскресить» тривогу, що вже скінчилася.
-- Після перезапуску бот не розсилає повторно те, що вже триває — але **звіряє** стан і повідомляє про зміни, що сталися, поки він був недоступний.
+| Runtime | Node.js ≥ 22.12, plain ES modules, no build step |
+| Telegram | [`node-telegram-bot-api`](https://github.com/yagop/node-telegram-bot-api), long polling (no inbound port) |
+| Live data | [`ws`](https://github.com/websockets/ws) WebSocket client + REST through `fetchWithTimeout` (every outbound call has a deadline) |
+| Rendering | [`puppeteer`](https://pptr.dev) + system Chromium ([`@sparticuz/chromium`](https://github.com/Sparticuz/chromium) as a fallback) + [`leaflet`](https://leafletjs.com) 1.9, inlined |
+| AI (optional) | [`@google/genai`](https://www.npmjs.com/package/@google/genai), model `gemini-3.5-flash` (set in [`geminiAnalysis.js`](geminiAnalysis.js)) |
+| Config | [`dotenv`](https://github.com/motdotla/dotenv) |
+| Tests | [Vitest](https://vitest.dev) |
+| Packaging | Docker (`node:22-slim` + Debian `chromium` + Cyrillic/emoji fonts), Docker Compose, CasaOS manifest |
+| CI/CD | GitHub Actions: tests on every PR and push to `main`; Docker Hub publishing on version tags |
 
 ---
 
-## 🏠 Встановлення в CasaOS
+## 🚀 Getting started
 
-Готовий образ (`amd64`) — на [Docker Hub](https://hub.docker.com/r/uasneppy/ukrainealertsbot). Покрокова інструкція: **[docs/INSTALL-CasaOS.md](docs/INSTALL-CasaOS.md)**. Маніфест для імпорту — [`casaos/docker-compose.yml`](casaos/docker-compose.yml).
+### Prerequisites
 
-## 🐳 Запуск з готового образу
+- **A Telegram bot token.** Message [@BotFather](https://t.me/BotFather), send `/newbot`, and copy the token.
+- **Group chats:** the bot reacts to plain words like «тривога», so it must be able to read ordinary messages. Either disable privacy mode in @BotFather (`/setprivacy` → *Disable*) **before** adding the bot to the group, or make the bot a group admin. Commands like `/map` work either way.
+- *(Optional)* A **Google Gemini API key** for the AI explanations. Get one at [aistudio.google.com/apikey](https://aistudio.google.com/apikey).
+- *(Optional)* A free **[Stadia Maps](https://stadiamaps.com)** key for street tiles on city maps.
+- A host with **about 2 GB of RAM** for Chromium. The Compose file caps the container at 2 GB.
+
+| Option | Best for | Needs |
+| --- | --- | --- |
+| [CasaOS](#casaos) | Home servers running CasaOS | Published image, amd64 |
+| [Prebuilt Docker image](#prebuilt-docker-image) | Any Docker host, fastest start | Published image, amd64 |
+| [Docker Compose](#docker-compose) | VPS, ARM boards, custom builds | Docker + Compose, the repo |
+| [Run locally with Node.js](#run-locally-with-nodejs) | Development | Node.js ≥ 22.12, Chromium |
+
+> [!NOTE]
+> The prebuilt image `uasneppy/ukrainealertsbot` is built for **linux/amd64** and pushed to Docker Hub by the [Publish Docker image](.github/workflows/docker-publish.yml) workflow when a `v*` tag is pushed (or the workflow is run manually). If `docker pull` reports that the repository does not exist, no release has been published yet. Build from source with [Docker Compose](#docker-compose) instead.
+
+### CasaOS
+
+The bot is a **polling worker**: it has no web UI and opens no port, and you talk to it in Telegram. Import [`casaos/docker-compose.yml`](casaos/docker-compose.yml) via **App Store → Custom Install → Import**, fill in `BOT_TOKEN` (and optionally `GEMINI_API_KEY` / `STADIA_API_KEY`), then click **Install**.
+
+The full step-by-step guide, including volume and permission notes, is in [docs/INSTALL-CasaOS.md](docs/INSTALL-CasaOS.md) (in Ukrainian). Packaging notes are in [casaos/README.md](casaos/README.md).
+
+### Prebuilt Docker image
 
 ```bash
 docker run -d --name ukrainealertsbot --restart unless-stopped \
-  -e BOT_TOKEN=<токен від @BotFather> \
-  -e GEMINI_API_KEY=<необов'язково> \
+  --init --security-opt no-new-privileges --memory 2g \
+  -e BOT_TOKEN=<your-bot-token> \
+  -e GEMINI_API_KEY=<optional> \
   -e TZ=Europe/Kyiv \
   -v ukrainealerts-data:/app/data \
   -v ukrainealerts-geo:/app/neptun/geo \
   uasneppy/ukrainealertsbot:latest
 ```
 
-`-v …:/app/data` обов'язковий — це підписки, налаштування сповіщень і стан тривог, а не кеш.
+- `--init` runs a tiny init process as PID 1 that cleans up the zombie processes Chromium leaves behind.
+- **`/app/data` is not a cache.** It holds subscriptions, per-chat settings, alert state and the night log. Without a volume there, every container re-creation silently drops all subscriptions.
+- `/app/neptun/geo` is a cache of the boundary GeoJSON files, refreshed every 30 days. It is safe to delete.
+- The image runs as the non-root `node` user (uid 1000). Named volumes just work. If you use a bind mount instead, `chown -R 1000:1000` it first.
 
-## 🚀 Запуск через Docker Compose (збірка з коду)
+### Docker Compose
+
+This option builds from source and works on any architecture Debian ships Chromium for.
 
 ```bash
-cp .env.example .env      # і вписати BOT_TOKEN
+git clone https://github.com/uasneppy/ukrainealertsbot.git
+cd ukrainealertsbot
+cp .env.example .env        # then set BOT_TOKEN (and optionally GEMINI_API_KEY, STADIA_API_KEY, TZ)
 docker compose up -d --build
 docker compose logs -f
 ```
 
-Compose уже налаштований для довготривалої роботи на VPS: перезапуск після падінь і ребуту, `tini` як PID 1 (щоб Chromium не лишав зомбі-процесів), ліміти CPU/памʼяті, обмеження розміру логів і коректне завершення по SIGTERM.
+[`docker-compose.yml`](docker-compose.yml) is tuned for long-running use on a VPS:
 
-Два томи, обидва важливі:
+| Setting | Why |
+| --- | --- |
+| `restart: unless-stopped` | Survives crashes and host reboots (enable Docker on boot: `sudo systemctl enable --now docker`) |
+| `init: true` | tini as PID 1 cleans up the zombie processes Chromium leaves behind |
+| `stop_grace_period: 20s` | Time to stop polling, flush pending notifications and state, and close Chromium |
+| `healthcheck` | Marks the container *unhealthy* if `/app/data/heartbeat` (written every 30 s) is older than 2 min, i.e. the process is alive but frozen |
+| `deploy.resources` | 2 CPUs / 2 GB limit, 256 MB reserved, so a runaway render can't take down the host |
+| `logging` | json-file capped at 10 MB × 3 |
+| `security_opt: no-new-privileges` | Blocks privilege escalation inside the container |
 
-- `geo-cache` → `/app/neptun/geo` — кеш меж областей і районів, щоб не завантажувати їх щоразу.
-- `subscriptions` → `/app/data` — підписки користувачів. **Без цього тому кожен `docker compose up` тихо стирає всі підписки.**
+Volumes:
 
-### Локальний запуск
+- `subscriptions` → `/app/data`: **user data, never delete it.**
+- `geo-cache` → `/app/neptun/geo`: boundary cache.
+- `./icons` → `/app/icons` (read-only): drop custom marker icons on the host and the next render picks them up.
+
+> [!WARNING]
+> Compose only passes the variables listed in its `environment:` block into the container. A variable set in `.env` but not listed there does nothing. See the **Compose** column in [Configuration](#-configuration).
+
+> [!TIP]
+> Plain `docker compose` only *marks* a container unhealthy, it does not restart it. To act on the healthcheck, run a watcher such as `willfarrell/autoheal` or wire `docker inspect` health into your own monitoring.
+
+### Run locally with Node.js
+
+```bash
+git clone https://github.com/uasneppy/ukrainealertsbot.git
+cd ukrainealertsbot
+npm install
+cp .env.example .env        # set BOT_TOKEN
+npm start                   # = node bot.js
+```
+
+The renderer needs a Chromium binary. [`neptun/browser.js`](neptun/browser.js) looks for one in this order:
+
+1. `CHROME_EXECUTABLE_PATH` or `PUPPETEER_EXECUTABLE_PATH`.
+2. A system binary on `PATH`: `chromium`, `chromium-browser`, `google-chrome` or `google-chrome-stable`.
+3. `@sparticuz/chromium`.
+4. Puppeteer's own browser.
+
+On macOS or Windows, set `CHROME_EXECUTABLE_PATH` to your Chrome/Chromium executable. If you already have a system Chromium, `PUPPETEER_SKIP_DOWNLOAD=true npm install` skips Puppeteer's browser download.
+
+State is written to `./data/` and the GeoJSON cache to `./neptun/geo/`. Both are git-ignored.
+
+---
+
+## 🔧 Configuration
+
+All configuration is via environment variables, read from the process environment or a `.env` file. [`.env.example`](.env.example) is the template. Numeric values that are empty or not a number fall back to the default. In list values, `none` or `off` disables the feature.
+
+**Compose** = passed through by [`docker-compose.yml`](docker-compose.yml). The CasaOS manifest only pre-fills `BOT_TOKEN`, `GEMINI_API_KEY`, `STADIA_API_KEY` and `TZ`.
+
+### Core
+
+| Variable | Required | Default | Compose | Description |
+| --- | :---: | --- | :---: | --- |
+| `BOT_TOKEN` | **yes** | none | ✓ | Telegram bot token from @BotFather. The process exits with `BOT_TOKEN is required` without it. |
+| `GEMINI_API_KEY` | no | empty | ✓ | Enables the AI answers («чому тривога», region "why" and the night digest). Without it the bot answers with live data and plain facts. |
+| `TZ` | no | system (Compose: `UTC`) | ✓ | Timezone for log timestamps. User-facing times are always Kyiv time. |
+| `NODE_ENV` | no | `production` in the image | n/a | `test` loads `bot.js` without starting polling, the browser or any timers (used by tests and CI). |
+
+### Map rendering
+
+| Variable | Required | Default | Compose | Description |
+| --- | :---: | --- | :---: | --- |
+| `CHROME_EXECUTABLE_PATH` | no | auto-detect | n/a | Path to Chromium/Chrome. Checked before `PUPPETEER_EXECUTABLE_PATH`. |
+| `PUPPETEER_EXECUTABLE_PATH` | no | `/usr/bin/chromium` in the image | n/a | Alternative Chromium path (set by the Dockerfile). |
+| `MAX_CONCURRENT_RENDERS` | no | `2` | — | How many maps may render at once. The rest wait in a queue. |
+| `STADIA_API_KEY` | no | unset | ✓ | Free [Stadia Maps](https://stadiamaps.com) key. Adds a dark street basemap under **city** maps only. |
+| `CITY_TILES_URL` | no | unset | ✓ | Any `{z}/{x}/{y}` tile URL template for city maps. Takes priority over `STADIA_API_KEY`. |
+| `CITY_TILES_ATTRIBUTION` | no | `© OpenStreetMap` / `© Stadia Maps · © OpenStreetMap` | ✓ | Attribution text drawn on the map when tiles are used. |
+| `CITY_TILES_MAX_ZOOM` | no | `19` | — | Max zoom for `CITY_TILES_URL`. |
+| `THREAT_ICONS_DIR` | no | `./icons` | — | Folder with custom marker icons (see [Threat icons](#threat-icons)). |
+
+### Notifications
+
+| Variable | Required | Default | Compose | Description |
+| --- | :---: | --- | :---: | --- |
+| `LIVE_ALERT_TYPES` | no | `missile,ballistic,kab` | ✓ | NEPTUN threat types that get per-target "approaching / entered" messages. `none` = alert and all-clear only. |
+| `LIVE_ALERT_KM` | no | `120` | ✓ | How close (km) an approaching target must be to be announced. |
+| `ADVISORY_QUIET_MS` | no | `1800000` (30 min) | ✓ | After a regional advisory (e.g. ballistic risk over a city), how long the same advisory stays silent. |
+| `WATCHER_INTERVAL_MS` | no | `8000` | ✓ | Fallback check interval for subscribed regions. The WebSocket also wakes the watcher instantly on changes. |
+| `CONFIRM_OFF_MS` | no | `30000` | ✓ | How long an all-clear (or red → yellow) must hold before it is announced. `0` announces it at once. |
+
+<details>
+<summary><b>Nationwide events and night digest</b></summary>
+
+| Variable | Required | Default | Compose | Description |
+| --- | :---: | --- | :---: | --- |
+| `EVENT_CHANNELS` | no | `@kpszsu,@rozvidkaneba,@ukrainian_intelligence` | ✓ | Channels in NEPTUN's feed that can trigger a nationwide event. `all` trusts every channel. `none` disables the event watcher, which also stops feeding NEPTUN's channel posts into the night log. |
+| `EVENT_POLL_MS` | no | `20000` | ✓ | How often the channel feed is polled. |
+| `EVENT_COOLDOWN_MS` | no | `1800000` (30 min) | ✓ | Each event kind is announced at most once in this window. |
+| `EVENT_UAV_COOLDOWN_MS` | no | `600000` (10 min) | ✓ | Same, for drone launches (the count is the news). |
+| `EXTRA_CHANNELS` | no | `@AerisRimor,@StrategicaviationT` | ✓ | Public channels NEPTUN doesn't aggregate, read through their `t.me/s/` preview **for the night log only**. They never trigger a push. `none` disables them. |
+| `EXTRA_CHANNELS_POLL_MS` | no | `60000` | ✓ | How often those channels are polled. |
+
+</details>
+
+<details>
+<summary><b>Storage paths</b> (defaults are relative to the app directory, <code>/app</code> in Docker)</summary>
+
+| Variable | Required | Default | Compose | Description |
+| --- | :---: | --- | :---: | --- |
+| `SUBSCRIPTIONS_FILE` | no | `data/subscriptions.json` | — | Per-chat region subscriptions. |
+| `CHAT_SETTINGS_FILE` | no | `data/chatSettings.json` | — | Per-chat notification categories. |
+| `ALERT_STATE_FILE` | no | `data/alertState.json` | — | Last announced alert state per region, used to reconcile after a restart (if it is no older than 6 h). |
+| `NIGHT_LOG_FILE` | no | `data/nightLog.json` | — | The night log (about 26 h of tracks and posts). |
+| `HEARTBEAT_FILE` | no | `heartbeat` next to `SUBSCRIPTIONS_FILE` | — | Liveness file, rewritten every 30 s. The Compose/CasaOS healthcheck reads `/app/data/heartbeat`. |
+| `NEPTUN_GEO_DIR` | no | `neptun/geo` | — | GeoJSON boundary cache. |
+
+</details>
+
+### Threat icons
+
+The marker for each NEPTUN threat type comes from `icons/<type>.<ext>` (`png`, `jpg`, `jpeg`, `webp`, `gif` or `svg`, up to 1 MB). The folder is re-read on every render, so you can swap icons without a restart. If a type has no file, the bot draws a built-in SVG badge. Markers are images rather than emoji because headless Chromium may lack emoji fonts. When several files exist for one type, the alphabetically last one wins, so the shipped `.webp` files take priority over the `.svg` ones.
+
+| Icon | Type | Meaning |
+| :---: | --- | --- |
+| <img src="icons/uav.webp" width="32" alt=""> | `uav` | Attack drone (Shahed etc.) |
+| <img src="icons/fpv.webp" width="32" alt=""> | `fpv` | FPV drone |
+| <img src="icons/missile.webp" width="32" alt=""> | `missile` | Cruise missile |
+| <img src="icons/ballistic.webp" width="32" alt=""> | `ballistic` | Ballistic missile |
+| <img src="icons/kab.webp" width="32" alt=""> | `kab` | Guided aerial bomb (KAB) |
+| <img src="icons/recon.webp" width="32" alt=""> | `recon` | Reconnaissance drone |
+| <img src="icons/mig31k.webp" width="32" alt=""> | `mig31k` | MiG-31K (Kinzhal carrier) |
+| <img src="icons/unknown.webp" width="32" alt=""> | `unknown` | Unknown / fallback |
+
+If NEPTUN ever adds a new type, add a file with that name. More details are in [icons/README.md](icons/README.md) (in Ukrainian).
+
+---
+
+## 💬 Usage
+
+Add the bot to a group (see the [privacy-mode note](#prerequisites)) or message it directly. Matching ignores case.
+
+### Trigger words
+
+The Ukrainian words below are exactly what the bot listens for.
+
+| You type | Meaning | The bot replies with |
+| --- | --- | --- |
+| `тривога` | "air-raid alert" (anywhere in a message) | 🗺 Map of all of Ukraine with alert levels, threat markers and legend, plus 🔄 |
+| `київ`, `києві`, `київщина`, `харківська область` | a region name **as the whole message** | Zoomed region map with buttons |
+| `тривога в києві`, `тривога київ`, `в харкові тривога` | "alert in Kyiv / Kharkiv" | Same region map, explicit form |
+| `карта києва`, `мапа львова`, `покажи одесу` | "map of Kyiv", "show Odesa" | Region map |
+| `україна` | "Ukraine" | National map |
+| `чому тривога`, `чому знову тривога?` | "why is there an alert (again)?" | AI summary of the latest @kpszsu posts |
+| `чому тривога в києві`, `чому київ` | "why is there an alert in Kyiv?" | AI answer for that region (live NEPTUN data + Air Force posts) |
+| `що за ніч у києві`, `ніч харків`, `київ вночі` | "what happened overnight in Kyiv?" | 🌙 Night digest: tracks over or near the region, launches and events, AI summary |
+
+The "why" words `чому`, `чого` and `почему` are all recognised. To keep groups calm, passive triggers have a **20 s cooldown per chat and per kind of reply**. A generic «тривога» doesn't block a follow-up «чому тривога в києві». A reply that fails gives the slot back, so you can retry right away.
+
+### Commands
+
+Commands also work with the bot's username appended (`/map@YourBot`).
+
+| Command | What it does |
+| --- | --- |
+| `/start`, `/help` | Short guide and the "not an official warning system" disclaimer |
+| `/map` | Fresh national map (no buttons) |
+| `/map <регіон>` | Region map, e.g. `/map харківщина` |
+| `/night <регіон>` | Night digest for a region, e.g. `/night київ` |
+| `/subscribe <регіон>` | Subscribe this chat to alert / all-clear / level changes and nearby targets in a region, plus nationwide events. Up to **10** regions per chat. |
+| `/unsubscribe <регіон>` | Remove one subscription |
+| `/unsubscribe all` (or `всі`) | Remove **all** subscriptions. A bare `/unsubscribe` does the same. |
+| `/subscriptions` | List this chat's subscriptions |
+| `/settings` | Toggle notification categories. **Admins only** in groups. |
+| `/status` | Bot health: NEPTUN stream and API (incl. data age), AI, render queue, boundary cache, event feed, night log, extra channels, subscriptions |
+
+<details>
+<summary><b>Ready-to-paste command list for @BotFather</b> (<code>/setcommands</code>)</summary>
+
+The bot doesn't register its own command menu, so paste this into @BotFather:
+
+```text
+map - Мапа загроз (або /map <регіон>)
+night - Підсумок ночі для регіону
+subscribe - Підписатися на тривоги регіону
+unsubscribe - Скасувати підписку
+subscriptions - Активні підписки
+settings - Які сповіщення надсилати
+status - Стан бота
+help - Що вміє бот
+```
+
+</details>
+
+### Buttons
+
+| Button | Appears on | Action |
+| --- | --- | --- |
+| 🔄 **Оновити** ("Refresh") | The «тривога» national map and all region maps | Re-renders and replaces the photo in place (5 s cooldown) |
+| 🔔 **Підписатися** / 🔕 **Відписатися** ("Subscribe" / "Unsubscribe") | Region maps | Toggles the subscription for that region |
+| 🌙 **Що було за ніч** ("What happened overnight") | Region maps | Sends the night digest (5 s cooldown) |
+| ✅ / 🔕 category | `/settings` | Turns a notification category on or off |
+
+### Notification categories (`/settings`)
+
+All categories are on by default. Regional notifications go to chats subscribed to that region. Nationwide events go to every chat that has at least one subscription.
+
+| Category | Label in the bot | Covers |
+| --- | --- | --- |
+| `alert` | 🔴 Тривога / відбій | Alert start and all-clear, level changes |
+| `yellow` | 🟡 Жовтий рівень | Yellow-level (drone) alerts. Turn off to hear only red. Anything that reaches red is still sent under `alert`. |
+| `targets` | 🚀 Цілі поблизу | Live targets of `LIVE_ALERT_TYPES` (missiles, ballistic missiles, KABs) approaching or entering the region |
+| `ballistic` | 💥 Балістика | Ballistic-threat advisories for the region and nationwide ballistic threat/launch events |
+| `mig31k` | 🛩 МіГ-31К / «Кинджал» | MiG-31K take-off, Kinzhal launches |
+| `strategic` | ✈️ Стратегічна авіація | Tu-95/Tu-160 take-off, cruise missile launches |
+| `kalibr` | 🚢 «Калібри» | Kalibr carriers at sea, launches |
+| `uav` | 🛵 Пуски БпЛА | Attack-drone launches and counts |
+
+### Example notifications
+
+These are illustrative: the wording comes from the bot's formatters, while the threat names, reasons and times come from the feed. In Telegram the titles are bold.
+
+```text
+🔴 Повітряна тривога — Київ з 02:14
+Ракетна загроза (червоний рівень)
+
+⚠️ У регіоні:
+  • Ракета ×2
+
+🗺 Мапа: /map Київ
+```
+
+```text
+⚠️ 🚀 Ракета — Київ
+наближається: ~38 км (±10) · Бровари
+
+🗺 Мапа: /map Київ
+```
+
+```text
+🟢 Відбій тривоги — Київ
+```
+
+The first is "Air-raid alert, Kyiv, since 02:14; missile threat (red level); in the region: missile ×2". The second is "Missile, Kyiv: approaching, ~38 km (±10), near Brovary". The third is "All-clear, Kyiv".
+
+---
+
+## 📁 Project structure
+
+```text
+ukrainealertsbot/
+├── bot.js                  # Entry point: Telegram handlers, caches, cooldowns, watchers, shutdown
+├── channelMessages.js      # Reads t.me/s/<channel> previews (@kpszsu, extra channels)
+├── geminiAnalysis.js       # Gemini prompts: «чому тривога», region "why", night digest
+├── telegramSender.js       # Paced, retrying fan-out queue for notifications
+├── fetchWithTimeout.js     # Deadline wrapper used by every outbound HTTP call
+├── neptun/
+│   ├── neptunStream.js     # WebSocket client with reconnect and freshness watchdog
+│   ├── neptunApi.js        # REST: /threats, /alerts, /messages
+│   ├── liveState.js        # "What is happening now": REST-first and stream-first sources
+│   ├── fetchGeo.js         # Downloads and caches boundary GeoJSON (30-day refresh)
+│   ├── regionResolver.js   # Free-text Ukrainian region/city → region descriptor
+│   ├── messageRouter.js    # Message text → which reply it asks for
+│   ├── regionContext.js    # Per-region threat/alert analysis, reports, captions
+│   ├── mapRenderer.js      # Puppeteer + Leaflet render, legend, label placement, render queue
+│   ├── frameCache.js       # Reuses a rendered frame only while the data is unchanged
+│   ├── browser.js          # Shared Chromium instance and executable discovery
+│   ├── threatMeta.js       # Threat types, alert levels, advisory vs. tracked object, area-only
+│   ├── threatIcons.js      # Loads icons/ overrides (defaultIcons.js = built-in SVG badges)
+│   ├── alertWatcher.js     # Alert/level/all-clear transitions, live targets, advisories
+│   ├── alertState.js       # Last announced state per region (survives restarts)
+│   ├── eventWatcher.js     # Nationwide events from the channel feed + MiG-31K marker
+│   ├── eventDetector.js    # Pure: channel text → event kinds
+│   ├── nightLog.js         # Persistent memory of the night's tracks and posts
+│   ├── nightDigest.js      # Night facts, caption line, AI prompt body, no-AI fallback
+│   ├── channelPoller.js    # Polls EXTRA_CHANNELS for the night log
+│   ├── regionMentions.js   # Which regions a channel post mentions
+│   ├── subscriptions.js    # Persisted per-chat subscriptions
+│   ├── chatSettings.js     # Per-chat notification categories
+│   ├── chatNotifier.js     # Category filter + per-chat dedupe before sending
+│   ├── adminGate.js        # Who may change settings (admins only in groups)
+│   ├── keyboards.js        # Inline buttons and their 64-byte callback payloads
+│   ├── statusReport.js     # /status
+│   └── telegramFormat.js   # Telegram HTML helpers, AI-output sanitiser
+├── icons/                  # Threat marker icons (WebP + SVG), drop-in overridable
+├── scripts/
+│   └── render-preview.js   # Render a map to PNG without Telegram
+├── __tests__/              # Vitest suite
+├── casaos/                 # CasaOS install manifest + packaging notes
+├── docs/INSTALL-CasaOS.md  # CasaOS install guide (Ukrainian)
+├── .github/workflows/      # ci.yml (tests) · docker-publish.yml (Docker Hub)
+├── Dockerfile
+├── docker-compose.yml
+├── .env.example
+└── CLAUDE.md               # Architecture notes and coding conventions
+```
+
+---
+
+## 🧪 Development
 
 ```bash
 npm install
-node bot.js
+npm test                       # whole Vitest suite (vitest run)
+npm test -- alertWatcher       # a single file (substring match)
 ```
 
-Потрібен Chromium: або системний (`chromium` / Google Chrome), або через змінну `CHROME_EXECUTABLE_PATH`.
+Tests need no Telegram token, no network and no browser. Dependencies like `fetchFn`, `getSnapshot`, `getGeo` and `notify`, plus the storage paths, are injected or overridable for exactly that reason. Keep new code injectable the same way. When no system Chromium is present, set `PUPPETEER_SKIP_DOWNLOAD=true` before `npm install` to skip the browser download, as CI does.
 
----
-
-## ⚙️ Змінні середовища
-
-| Змінна | Обовʼязкова | Призначення |
-| --- | --- | --- |
-| `BOT_TOKEN` | так | Токен бота від @BotFather |
-| `GEMINI_API_KEY` | ні | Вмикає AI-аналіз («чому тривога»). Без нього бот віддає живі дані NEPTUN без пояснення |
-| `TZ` | ні | Часовий пояс для логів (напр. `Europe/Kyiv`) |
-| `CHROME_EXECUTABLE_PATH` / `PUPPETEER_EXECUTABLE_PATH` | ні | Шлях до Chromium, якщо автовизначення не спрацювало |
-| `MAX_CONCURRENT_RENDERS` | ні | Скільки мап рендериться одночасно (типово `2`) |
-| `STADIA_API_KEY` | ні | Безкоштовний ключ [Stadia Maps](https://stadiamaps.com) — додає вулиці під маркерами на мапі міста |
-| `CITY_TILES_URL` | ні | Власне джерело тайлів `{z}/{x}/{y}` (перекриває `STADIA_API_KEY`) |
-| `CITY_TILES_ATTRIBUTION` | ні | Текст атрибуції для власних тайлів |
-| `THREAT_ICONS_DIR` | ні | Тека з іконками загроз (типово `./icons`) |
-| `NEPTUN_GEO_DIR` | ні | Тека кешу GeoJSON |
-| `SUBSCRIPTIONS_FILE` | ні | Файл зі сховищем підписок (типово `./data/subscriptions.json`) |
-| `ALERT_STATE_FILE` | ні | Останній стан тривог для звірки після перезапуску |
-| `LIVE_ALERT_TYPES` | ні | Типи для живих сповіщень по цілях (типово `missile,ballistic,kab`; `none` — вимкнути). МіГ-31К — загальнодержавна подія, не ціль |
-| `LIVE_ALERT_KM` | ні | На якій відстані «наближення» цілі вважається значущим (типово `120`) |
-| `ADVISORY_QUIET_MS` | ні | Скільки регіональне попередження (загроза балістики) мовчить після одного сповіщення (типово `1800000`, 30 хв) |
-| `EVENT_CHANNELS` | ні | Канали зі стрічки NEPTUN, що можуть запустити загальнодержавну подію (типово `@kpszsu,@rozvidkaneba,@ukrainian_intelligence`; `all` — усі; `none` — вимкнути) |
-| `EVENT_POLL_MS` | ні | Період опитування стрічки подій (типово `20000`) |
-| `EVENT_COOLDOWN_MS` | ні | Вікно «один раз» для кожного виду події (типово `1800000`, 30 хв) |
-| `EVENT_UAV_COOLDOWN_MS` | ні | Те саме для пусків БпЛА (типово `600000`, 10 хв) |
-| `CHAT_SETTINGS_FILE` | ні | Файл налаштувань сповіщень по чатах (типово `./data/chatSettings.json`) |
-| `EXTRA_CHANNELS` | ні | Публічні канали, які читаються через t.me-прев'ю лише для нічного журналу (типово `@AerisRimor,@StrategicaviationT`; `none` — вимкнути) |
-| `EXTRA_CHANNELS_POLL_MS` | ні | Період опитування цих каналів (типово `60000`) |
-| `NIGHT_LOG_FILE` | ні | Файл нічного журналу (типово `./data/nightLog.json`) |
-| `WATCHER_INTERVAL_MS` | ні | Період фонової перевірки підписок (типово `8000`); швидкий шлях — миттєве пробудження від потоку |
-| `CONFIRM_OFF_MS` | ні | Скільки відбій має протриматись до відправки (типово `30000`; менше — швидший відбій, але вищий ризик передчасного) |
-| `HEARTBEAT_FILE` | ні | Файл живучості для healthcheck контейнера |
-
----
-
-## 🎨 Іконки загроз
-
-Файл `icons/<тип>.<png\|svg\|webp\|jpg\|gif>` перевизначає маркер для цього типу: `uav`, `fpv`, `missile`, `ballistic`, `kab`, `recon`, `mig31k`, `unknown`. Тека читається на кожному рендері — іконки можна міняти без перезапуску. Без своїх файлів використовуються вбудовані SVG-бейджі (не emoji: у headless Chromium emoji залежать від шрифтів і перетворюються на «тофу» □).
-
----
-
-## 🧪 Розробка
+**Preview the map without Telegram.** This is the fastest feedback loop for renderer changes. It needs Chromium, and the `live` mode needs network access:
 
 ```bash
-npm test                                  # уся тестова база (vitest)
-npm test -- alertWatcher                  # окремий файл
-
-node scripts/render-preview.js mock /tmp/map.png            # мапа з тестових даних
-node scripts/render-preview.js live /tmp/kyiv.png "київ"    # мапа регіону з живих даних
+node scripts/render-preview.js mock /tmp/map.png              # synthetic scenario, every threat type
+node scripts/render-preview.js mock /tmp/kyiv.png "київ"      # synthetic data, Kyiv city view
+node scripts/render-preview.js live /tmp/kharkiv.png "харківська область"   # live NEPTUN data
 ```
 
-`render-preview.js` — найшвидший спосіб побачити зміни в рендері без Telegram.
+**CI** ([`ci.yml`](.github/workflows/ci.yml)) runs on every pull request and push to `main`, on Node 22:
+
+```bash
+npm ci --no-audit --no-fund
+npm test
+NODE_ENV=test node -e "import('./bot.js').then(() => console.log('ok'))"   # bot.js imports cleanly
+```
+
+There is no linter or formatter configured; follow the style of the surrounding code.
+
+**Releasing a Docker image.** Push a semver tag from a green `main`:
+
+```bash
+git tag v1.0.0 && git push origin v1.0.0
+```
+
+[`docker-publish.yml`](.github/workflows/docker-publish.yml) runs the tests, builds `linux/amd64`, and pushes `uasneppy/ukrainealertsbot` tagged `1.0.0`, `1.0` and `latest`. It can also be started manually with a custom tag. It needs the repository secrets `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN` (an access token, not a password). To add `arm64`, see the comment at the top of the workflow.
 
 ---
 
-## 🛠 Технології
+## 🩺 Troubleshooting
 
-Node.js (ESM) · Puppeteer + @sparticuz/chromium · Leaflet (вбудований локально, без CDN) · NEPTUN WebSocket/REST · Google Gemini · Telegram Bot API · Vitest · Docker
+| Symptom | Cause / fix |
+| --- | --- |
+| The bot ignores «тривога» in a group but answers commands | Privacy mode is on. In @BotFather: `/setprivacy` → *Disable*, then remove and re-add the bot, or make it a group admin. |
+| Container restarts in a loop | `BOT_TOKEN` is missing. Logs show `BOT_TOKEN is required`. With Compose, `docker compose up` refuses to start without it. |
+| `[telegram] Polling error` with `401` in the logs | `BOT_TOKEN` is set but wrong or revoked. Get a fresh one from @BotFather. |
+| `409 Conflict` polling errors in the logs | Another instance is polling with the same token. Run only one. |
+| Text replies arrive but maps don't | Chromium is short on memory. Give the container ≥ 1.5 GB. Below that, also lower `--max-old-space-size` in [`neptun/browser.js`](neptun/browser.js). |
+| «AI-аналіз тимчасово недоступний» ("AI analysis temporarily unavailable") | `GEMINI_API_KEY` is missing or invalid. The bot falls back to live data on purpose. `/status` shows the exact error. |
+| Subscribed, but no notifications | Check `/settings` (category muted?) and `/status` (stream/API down?). The watcher stays silent when it has no fresh, trustworthy data. |
+| Subscriptions vanished after a redeploy | `/app/data` was not on a persistent volume. |
+| Container shows *unhealthy* | The heartbeat file is over 2 min old, so the event loop is stuck. Restart it. Compose doesn't do that automatically. |
+| A changed setting in `.env` has no effect in Compose | The variable isn't listed in `docker-compose.yml` → `environment:`. |
+
+<details>
+<summary><b>Docker build problems</b></summary>
+
+- **`npm error Exit handler never called!` during `RUN npm ci`.** This is a host-side npm crash (low memory, low disk or a corrupt build cache), not a lockfile bug. Run `docker builder prune -f`, rebuild with `--no-cache`, and free disk space. On a small VPS, add swap:
+
+  ```bash
+  sudo fallocate -l 2G /swapfile && sudo chmod 600 /swapfile
+  sudo mkswap /swapfile && sudo swapon /swapfile
+  echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab
+  ```
+
+- **`ERR_MODULE_NOT_FOUND` at startup.** The image was built without its `node_modules`, usually because of a poisoned build cache. Rebuild clean (`docker builder prune -f && docker compose build --no-cache`) and check: `docker run --rm --entrypoint sh <image> -c "ls node_modules/node-telegram-bot-api"`.
+
+</details>
+
+---
+
+## ❓ FAQ
+
+**Is this an official alert system?**
+No. It reads NEPTUN, an aggregator of monitoring channels, and can be late or wrong. The bot says this itself. Rely on the official siren.
+
+**Does it need an open port or a domain?**
+No. It uses Telegram long polling and opens no inbound port.
+
+**Does it run on a Raspberry Pi / ARM?**
+The prebuilt image is amd64 only. Build from source with [Docker Compose](#docker-compose) on ARM, or add `linux/arm64` to the publish workflow.
+
+**What does the bot store?**
+It stores chat IDs with their subscribed regions (the original phrase, e.g. «харківщина»), per-chat category overrides, the last announced alert state per region, and the night log of NEPTUN tracks and public channel posts. It does not store users' messages. For the region "why" question, the user's question text is sent to Gemini as part of the prompt.
+
+**Why are times in Kyiv time even with `TZ=UTC`?**
+`TZ` only affects log timestamps. Everything users see is formatted in `Europe/Kyiv`.
+
+---
+
+## 🤝 Contributing
+
+Issues and pull requests are welcome.
+
+- Read [CLAUDE.md](CLAUDE.md) first. It explains the rules this codebase is built around: never serve stale data as live, alerts at once but all-clears confirmed, an oblast centroid is not a location, a warning is not a missile, every outbound call has a deadline, every unprompted message goes through the paced sender.
+- Keep new code injectable and add tests in [`__tests__/`](__tests__). Check that a new test fails when the behaviour breaks.
+- For renderer changes, re-render the national, city and oblast views with `scripts/render-preview.js` before opening a PR.
+- User-facing text is Ukrainian and Telegram HTML. Use the helpers in `neptun/telegramFormat.js` and escape anything dynamic.
+- CI must be green: `npm test` plus the clean-import check.
