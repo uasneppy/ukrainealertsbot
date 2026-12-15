@@ -51,7 +51,7 @@ services:
       - BOT_TOKEN=
       # OPTIONAL — enables the "чому тривога" AI analysis. Leave blank to run
       # without it; the bot still answers with live NEPTUN data.
-      - GEMINI_API_KEY=
+      - ANTHROPIC_API_KEY=
       # OPTIONAL — a free Stadia Maps key adds streets under the markers on the
       # city map. Leave blank for the self-contained boundary map.
       - STADIA_API_KEY=
@@ -67,10 +67,10 @@ services:
           description:
             en_us: "Telegram bot token from @BotFather. Required — the bot won't start without it."
             uk_ua: "Токен Telegram-бота від @BotFather. Обов'язковий — без нього бот не запуститься."
-        - container: GEMINI_API_KEY
+        - container: ANTHROPIC_API_KEY
           description:
-            en_us: "Google Gemini API key. Optional — enables AI explanations; leave blank to run without."
-            uk_ua: "Ключ Google Gemini API. Необов'язковий — вмикає AI-пояснення; лишіть порожнім, щоб працювати без нього."
+            en_us: "Anthropic (Claude) API key. Optional — enables AI explanations; leave blank to run without."
+            uk_ua: "Ключ Anthropic (Claude) API. Необов'язковий — вмикає AI-пояснення; лишіть порожнім, щоб працювати без нього."
         - container: STADIA_API_KEY
           description:
             en_us: "Free Stadia Maps key. Optional — adds streets under the markers on the city map."

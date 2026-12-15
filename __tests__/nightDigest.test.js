@@ -9,7 +9,7 @@ import {
   classifyTrack, buildNightFacts, formatNightLine, describeNightFacts, formatNightFallback, nightFactsFingerprint,
 } from '../neptun/nightDigest.js';
 import { resolveRegion } from '../neptun/regionResolver.js';
-import { buildNightPrompt } from '../geminiAnalysis.js';
+import { buildNightPrompt } from '../aiAnalysis.js';
 import { stripHtml } from '../neptun/telegramFormat.js';
 
 const KYIV = resolveRegion('київ');

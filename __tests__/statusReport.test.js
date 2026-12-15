@@ -1,5 +1,5 @@
 /**
- * Every degradation in this bot is invisible by design — a dead Gemini key
+ * Every degradation in this bot is invisible by design — a dead AI key
  * reads as "the AI had nothing to add". This report is the only place that
  * says so out loud, so its job is to not soften bad news.
  */

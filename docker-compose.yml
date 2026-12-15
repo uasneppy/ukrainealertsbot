@@ -58,7 +58,8 @@ services:
       # `:?` makes `docker compose up` fail fast with a clear message if the
       # token is missing, instead of starting a container that crash-loops.
       - BOT_TOKEN=${BOT_TOKEN:?BOT_TOKEN is required — set it in .env or your shell}
-      - GEMINI_API_KEY=${GEMINI_API_KEY:-}
+      - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-}
+      - ANTHROPIC_MODEL=${ANTHROPIC_MODEL:-}
       # Timezone for log timestamps (defaults to UTC). e.g. TZ=Europe/Kyiv
       - TZ=${TZ:-UTC}
       # Optional street tiles for the city view (see .env.example). Off unless set.

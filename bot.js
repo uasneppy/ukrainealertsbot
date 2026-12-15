@@ -6,7 +6,14 @@ import TelegramBot from 'node-telegram-bot-api';
 import dotenv from 'dotenv';
 
 import { fetchLatestChannelMessages, formatChannelMessages, fetchChannelFeed } from './channelMessages.js';
-import { analyzeAlertMessages, analyzeRegionQuery, analyzeNightDigest, getAiHealth } from './geminiAnalysis.js';
+import { analyzeAlertSituation, analyzeRegionQuery, analyzeNightDigest, getAiHealth } from './aiAnalysis.js';
+import {
+  WHY_WINDOW_MS,
+  selectPosts,
+  describeNationalSituation,
+  postsFingerprint,
+  formatWhyFallback,
+} from './neptun/whyContext.js';
 import { resolveRegion, regionFromCacheKey } from './neptun/regionResolver.js';
 import { routeMessage } from './neptun/messageRouter.js';
 import {
@@ -194,28 +201,56 @@ async function getLiveNeptunMap() {
   return mapFrames.get(fp, { threats, alerts, geo });
 }
 
-// ── Gemini analysis — reused only while the channel feed is unchanged ────────
-// The channel feed is fetched fresh on every request; the Gemini answer is
-// reused only when the fetched messages are identical to the analysed ones.
+// ── «чому тривога» — live NEPTUN state + only fresh, dated posts ─────────────
+// The answer used to come from the last 20 undated @kpszsu posts, which after
+// a quiet hour are last evening's — and were reported as the current reason.
+// Now the model gets the time, the live alerts and threats, and only posts
+// from the last WHY_WINDOW_MS with their times (see neptun/whyContext.js).
+// The answer is reused only while those inputs are unchanged.
 
 const ANALYSIS_TTL_MS = 120_000;
 let analysisCache = { text: null, fp: null, takenAt: 0 };
 let analysisInFlight = null; // { fp, promise }
 
+/**
+ * Fresh posts for a «чому» answer. The night log already holds what the event
+ * watcher and the extra-channel poller read; when it has nothing from the Air
+ * Force in the window (event feed disabled, or a fresh boot) @kpszsu is read
+ * directly and its dated posts go into the log too.
+ */
+async function gatherWhyPosts(region = null, now = Date.now()) {
+  let pool = nightLog.messagesSince(now - WHY_WINDOW_MS);
+  if (!pool.some((p) => /kpszsu/i.test(p.channel))) {
+    try {
+      nightLog.recordMessages(await fetchChannelFeed('kpszsu'));
+      pool = nightLog.messagesSince(now - WHY_WINDOW_MS);
+    } catch (err) {
+      console.warn('[why] @kpszsu feed unavailable:', err?.message ?? err);
+    }
+  }
+  return selectPosts({ posts: pool, region, now });
+}
+
+async function getWhyInputs() {
+  const now = Date.now();
+  const [{ threats, alerts }, posts] = await Promise.all([getNeptunMapData(), gatherWhyPosts(null, now)]);
+  return { threats, alerts, posts, now, situation: describeNationalSituation({ threats, alerts, now }) };
+}
+
 async function getLiveAnalysis() {
-  const messages = await fetchLatestChannelMessages({ limit: CHANNEL_MESSAGE_LIMIT });
-  const fp = createHash('sha1').update(JSON.stringify(messages)).digest('hex');
+  const { posts, now, situation } = await getWhyInputs();
+  const fp = createHash('sha1').update(situation + '\n' + postsFingerprint(posts)).digest('hex');
   const cached = analysisCache;
   if (cached.text && cached.fp === fp && Date.now() - cached.takenAt < ANALYSIS_TTL_MS) {
     return cached.text;
   }
-  // Join an in-flight call only when it is analysing the same messages — the
+  // Join an in-flight call only when it is analysing the same inputs — the
   // same rule frameCache enforces for renders. Joining on "a call is running"
-  // alone would hand a caller holding a fresher feed the older answer.
+  // alone would hand a caller holding fresher data the older answer.
   if (analysisInFlight?.fp === fp) return analysisInFlight.promise;
   const promise = (async () => {
     try {
-      const text = sanitizeAiHtml(await analyzeAlertMessages(messages));
+      const text = sanitizeAiHtml(await analyzeAlertSituation({ situation, posts, now }));
       analysisCache = { text, fp, takenAt: Date.now() };
       return text;
     } finally {
@@ -226,9 +261,15 @@ async function getLiveAnalysis() {
   return promise;
 }
 
+/** The same facts without the model: NEPTUN summary, then the fresh posts. */
+async function buildWhyFallbackText() {
+  const { threats, alerts, posts, now } = await getWhyInputs();
+  return `${formatWhyFallback({ neptunHtml: buildNationalReport({ threats, alerts }), posts, now })}\n\n${i('⚠️ AI-аналіз тимчасово недоступний — вище живі дані NEPTUN і свіжі повідомлення.')}`;
+}
+
 // ── Region-scoped queries ─────────────────────────────────────────────────────
 // "тривога в києві" → zoomed map of the region; "чому тривога в києві" →
-// Gemini analysis scoped to the region and the user's exact question.
+// AI analysis scoped to the region and the user's exact question.
 
 // Region replies follow the same rule as the country map: data is fetched
 // fresh every time, cached renders/answers are reused only while the data
@@ -307,7 +348,7 @@ async function sendRegionMap(botInstance, chatId, region) {
 }
 
 // ── Night digest ──────────────────────────────────────────────────────────────
-// Gemini reads the night's posts for the region — the phrasing a regex can't
+// Claude reads the night's posts for the region — the phrasing a regex can't
 // ("наче мінус", "далі на центр"). The answer is reused only while nothing
 // new came in (fingerprint of the facts), and without a key or on failure the
 // deterministic fallback still answers with the numbers and the latest posts.
@@ -325,7 +366,7 @@ async function buildNightDigestText(region) {
     const digest = await analyzeNightDigest({ regionName: region.name, factsText: describeNightFacts(facts) });
     text = `${sanitizeAiHtml(digest)}\n\n${i('🛰 За даними NEPTUN і повідомленнями каналів')} · 🗺 /map ${esc(region.name)}`;
   } catch (error) {
-    // No key, or Gemini failed: the facts are still in hand — say them plainly.
+    // No key, or the AI call failed: the facts are still in hand — say them plainly.
     console.error('Night digest analysis failed, sending facts:', error?.message ?? error);
     text = formatNightFallback(facts);
   }
@@ -341,35 +382,36 @@ async function sendNightDigest(botInstance, chatId, region) {
 
 async function sendRegionWhy(botInstance, chatId, region, userQuery) {
   botInstance.sendChatAction(chatId, 'typing').catch(() => {});
-  const [{ threats, alerts }, geo, messages] = await Promise.all([
+  const now = Date.now();
+  const [{ threats, alerts }, geo, posts] = await Promise.all([
     getNeptunMapData(),
     getGeoData(),
-    fetchLatestChannelMessages({ limit: CHANNEL_MESSAGE_LIMIT }).catch(() => []),
+    gatherWhyPosts(region, now),
   ]);
   const fp =
     dataFingerprint({ threats, alerts }) +
     ':' +
-    createHash('sha1').update(JSON.stringify(messages)).digest('hex');
+    createHash('sha1').update(postsFingerprint(posts)).digest('hex');
   const cached = regionWhyCache.get(region.cacheKey);
   if (cached && cached.fp === fp && Date.now() - cached.takenAt < REGION_WHY_TTL_MS) {
     await botInstance.sendMessage(chatId, cached.text, htmlOpts());
     return;
   }
   const status = buildRegionStatus({ region, threats, alerts, geo });
-  const report = formatRegionReport(status);
   let text;
   try {
     text = sanitizeAiHtml(await analyzeRegionQuery({
       userQuery,
       regionName: region.name,
-      regionReport: report,
-      channelMessages: messages,
+      regionReport: formatRegionReport(status),
+      posts,
+      now,
     }));
   } catch (error) {
-    // No GEMINI_API_KEY or Gemini error — the live NEPTUN report still answers
-    // the question factually, so send it instead of failing.
-    console.error('Region Gemini analysis failed, sending NEPTUN report:', error?.message ?? error);
-    text = `${formatRegionReport(status, { html: true })}\n\n${i('⚠️ AI-аналіз тимчасово недоступний — вище наведено живі дані NEPTUN.')}`;
+    // No ANTHROPIC_API_KEY or an API error — the live NEPTUN report and the
+    // fresh posts still answer the question factually.
+    console.error('Region AI analysis failed, sending NEPTUN report:', error?.message ?? error);
+    text = `${formatWhyFallback({ neptunHtml: formatRegionReport(status, { html: true }), posts, now })}\n\n${i('⚠️ AI-аналіз тимчасово недоступний — вище живі дані NEPTUN і свіжі повідомлення.')}`;
   }
   setCacheEntry(regionWhyCache, region.cacheKey, { text, fp, takenAt: Date.now() });
   await botInstance.sendMessage(chatId, text, htmlOpts());
@@ -530,7 +572,7 @@ if (token && !isTestEnv) {
   const bot = new TelegramBot(token, { polling: true });
 
   // Pre-warm on startup: browser, geo cache, NEPTUN stream, first render.
-  // Warm-ups only prime the browser/Gemini path — every user request still
+  // Warm-ups only prime the browser/AI path — every user request still
   // fetches live data and re-renders whenever that data has changed.
   // ── Alert watcher ───────────────────────────────────────────────────────────
   // Only ever reasons about fresh stream state: returning null here is what
@@ -752,7 +794,7 @@ if (token && !isTestEnv) {
       return;
     }
 
-    // ── "чому тривога" — channel messages + Gemini analysis ──
+    // ── "чому тривога" — live NEPTUN state + fresh posts, read by Claude ──
     if (kind === 'channel-why') {
       bot.sendChatAction(chatId, 'typing').catch(() => {});
       try {
@@ -761,8 +803,10 @@ if (token && !isTestEnv) {
       } catch (error) {
         console.error('Failed to send analysis:', error);
         try {
-          // The raw channel digest is still a real answer — keep the cooldown.
-          await handleChannelMessageRequest({ botInstance: bot, chatId, limit: CHANNEL_MESSAGE_LIMIT });
+          // The same facts without the model are still a real answer — keep
+          // the cooldown. Never the undated channel digest: that was the
+          // stale answer this path replaced.
+          await bot.sendMessage(chatId, await buildWhyFallbackText(), htmlOpts());
         } catch (fallbackError) {
           console.error('Fallback also failed:', fallbackError);
           clearCooldown(slotKey);
@@ -1050,7 +1094,7 @@ if (token && !isTestEnv) {
         await ack('Регіон не розпізнано');
         return;
       }
-      // A Gemini call per tap would be expensive; same damping as refresh.
+      // An AI call per tap would be expensive; same damping as refresh.
       const nightSlot = `${chatId}:night:${cacheKey}`;
       if (isOnCooldown(nightSlot, Date.now(), CALLBACK_REFRESH_COOLDOWN_MS)) {
         await ack('Щойно надіслано — зачекай кілька секунд');

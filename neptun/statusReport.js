@@ -2,7 +2,7 @@
  * Operator-facing health summary behind /status.
  *
  * Every degradation in this bot is designed to be invisible to users: a dead
- * Gemini key reads as "the AI had nothing to add", a dead socket reads as a
+ * AI key reads as "the AI had nothing to add", a dead socket reads as a
  * quiet sky, a wedged render reads as a text answer. That is right for someone
  * sheltering and useless for whoever has to keep the thing running, so the
  * facts are collected in one place.
@@ -63,7 +63,7 @@ export function formatStatusReport(facts = {}) {
 
   const ai = facts.ai ?? {};
   if (!ai.configured) {
-    lines.push('⚪ AI-аналіз: вимкнено (немає GEMINI_API_KEY)');
+    lines.push('⚪ AI-аналіз: вимкнено (немає ANTHROPIC_API_KEY)');
   } else if (ai.failures && !ai.lastOkAt) {
     // Every call has failed: the fallback text hides this from users entirely.
     lines.push(`🔴 AI-аналіз: усі запити з помилкою (${ai.failures}) — ${esc(ai.lastError)}`);

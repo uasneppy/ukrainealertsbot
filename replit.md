@@ -36,7 +36,7 @@ node scripts/render-preview.js live   # current NEPTUN data
 
 The project ships with a `Dockerfile`, `.dockerignore`, and `docker-compose.yml`. The image is based on `node:22-slim` (LTS — matches the engine requirements of `puppeteer@25` and `@sparticuz/chromium`) and installs **system Chromium** (plus Cyrillic + emoji fonts) so Puppeteer works in the container — `neptun/browser.js` picks it up via `PUPPETEER_EXECUTABLE_PATH=/usr/bin/chromium`.
 
-Run with Docker Compose (reads `BOT_TOKEN` / `GEMINI_API_KEY` from a local `.env` — see `.env.example`):
+Run with Docker Compose (reads `BOT_TOKEN` / `ANTHROPIC_API_KEY` from a local `.env` — see `.env.example`):
 
 ```
 cp .env.example .env   # then fill in BOT_TOKEN
@@ -56,7 +56,7 @@ The compose setup is tuned for a small VPS. On the server (Debian 12+):
 2. **Get the code, set the token, start:**
    ```
    git clone <your-repo> alerts-bot && cd alerts-bot
-   cp .env.example .env      # fill in BOT_TOKEN (and TZ / GEMINI_API_KEY if wanted)
+   cp .env.example .env      # fill in BOT_TOKEN (and TZ / ANTHROPIC_API_KEY if wanted)
    docker compose up -d --build
    ```
 
@@ -101,14 +101,14 @@ Notes:
 |---|---|
 | `/map` | Renders a NEPTUN threat map on demand (REST fetch) |
 | `тривога` (any case) | Renders the live NEPTUN threat map (WebSocket state, cached 60 s) |
-| `чому тривога` | Fetches latest @kpszsu channel posts + Gemini AI analysis |
+| `чому тривога` | Live NEPTUN alerts/threats + posts from the last 45 min, explained by Claude |
 
 ## Environment variables
 
 | Variable | Required | Description |
 |---|---|---|
 | `BOT_TOKEN` | ✅ | Telegram bot token from @BotFather |
-| `GEMINI_API_KEY` | ❌ | Enables Gemini AI analysis for "чому тривога" |
+| `ANTHROPIC_API_KEY` | ❌ | Enables Claude AI analysis for "чому тривога" |
 | `TZ` | ❌ | Timezone for log timestamps (default UTC), e.g. `Europe/Kyiv` |
 | `CHROME_EXECUTABLE_PATH` | ❌ | Override Chromium path (auto-detected otherwise) |
 | `PUPPETEER_EXECUTABLE_PATH` | ❌ | Alternative Chromium path override |
@@ -128,7 +128,7 @@ Notes:
 ### Caching
 
 - **NEPTUN map** — rendered PNG cached for 60 s; background refresh at 30 s. Served instantly on "тривога".
-- **Gemini analysis** — cached for 2 min with background refresh at 1 min.
+- **AI analysis** — cached for 2 min with background refresh at 1 min.
 
 ### Startup pre-warm
 
@@ -136,7 +136,7 @@ On `npm start` the bot:
 1. Launches the Chromium browser
 2. Starts the NEPTUN WebSocket stream
 3. Downloads GeoJSON boundary files (or loads from cache)
-4. Kicks off the first map render and Gemini analysis in the background
+4. Kicks off the first map render and AI analysis in the background
 
 ## User preferences
 

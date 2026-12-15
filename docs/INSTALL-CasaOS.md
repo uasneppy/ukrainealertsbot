@@ -9,7 +9,7 @@
 ## Що потрібно заздалегідь
 
 1. **Токен бота.** У Telegram напишіть [@BotFather](https://t.me/BotFather) → `/newbot` → скопіюйте токен виду `123456:ABC-DEF...`.
-2. *(Необов'язково)* **Ключ Gemini API** для AI-пояснень «чому тривога» — [aistudio.google.com/apikey](https://aistudio.google.com/apikey). Без нього бот усе одно відповідає живими даними NEPTUN.
+2. *(Необов'язково)* **Ключ Anthropic (Claude) API** для AI-пояснень «чому тривога» — [console.anthropic.com](https://console.anthropic.com). Без нього бот усе одно відповідає живими даними NEPTUN.
 3. *(Необов'язково)* **Ключ Stadia Maps** ([stadiamaps.com](https://stadiamaps.com), безкоштовний) у змінну `STADIA_API_KEY` — тоді на мапі міста під маркерами видно вулиці. Без нього мапа міста показує лише межі.
 
 ---
@@ -18,7 +18,7 @@
 
 1. У CasaOS відкрийте **App Store → Custom Install** (значок `+` вгорі праворуч).
 2. Натисніть **Import** і вставте вміст [`casaos/docker-compose.yml`](../casaos/docker-compose.yml).
-3. У полі **BOT_TOKEN** впишіть токен від BotFather. За бажанням заповніть **GEMINI_API_KEY**.
+3. У полі **BOT_TOKEN** впишіть токен від BotFather. За бажанням заповніть **ANTHROPIC_API_KEY**.
 4. Натисніть **Install**.
 
 Через кілька хвилин (першого разу образ завантажується, а межі карти підтягуються з мережі) напишіть боту `/status` — він покаже стан потоку NEPTUN, API та черги рендеру.
@@ -31,7 +31,7 @@
    | Змінна | Значення |
    | --- | --- |
    | `BOT_TOKEN` | токен від @BotFather (**обов'язково**) |
-   | `GEMINI_API_KEY` | ключ Gemini (необов'язково) |
+   | `ANTHROPIC_API_KEY` | ключ Claude API (необов'язково) |
    | `TZ` | `Europe/Kyiv` |
 4. **Volumes** (саме іменовані томи, не bind-mount — див. нижче чому):
    | Том | Шлях у контейнері |
@@ -71,5 +71,5 @@ sudo chown -R 1000:1000 /DATA/AppData/ukrainealertsbot
 | --- | --- |
 | Контейнер одразу перезапускається | Не заданий або хибний `BOT_TOKEN`. Перевірте логи — має бути `BOT_TOKEN is required`. |
 | Карти не будуються, текст відповідей є | Замало пам'яті для Chromium. Дайте контейнеру ≥ 1.5 ГБ або знизьте `--max-old-space-size` (див. коментар у `neptun/browser.js`). |
-| «AI-аналіз недоступний» | Немає або хибний `GEMINI_API_KEY`. Бот навмисно деградує до живих даних NEPTUN; `/status` покаже точну причину. |
+| «AI-аналіз недоступний» | Немає або хибний `ANTHROPIC_API_KEY`. Бот навмисно деградує до живих даних NEPTUN; `/status` покаже точну причину. |
 | Плитка без іконки | До репозиторію ще не додано `casaos/icon.png`. На роботу не впливає. |
