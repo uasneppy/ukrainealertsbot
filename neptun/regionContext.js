@@ -21,6 +21,7 @@ import {
   threatDisplayName,
 } from './threatMeta.js';
 import { esc, b, i } from './telegramFormat.js';
+import { lastSeenAt, formatAge } from './threatFreshness.js';
 
 // ── Geometry helpers ──────────────────────────────────────────────────────────
 
@@ -190,6 +191,10 @@ const describeThreat = (t, { distanceKm, direction, directionShort, inRegion, be
     bearingFromRegion: Number.isFinite(bearingFromRegion) ? bearingFromRegion : null,
     inRegion,
     explanationShort: t?.explanationShort ?? '',
+    // Set by threatFreshness: no source has updated the track for a while.
+    // It stays listed (it may still be there) but says how old it is.
+    stale: t?.stale === true,
+    seenAt: Number.isFinite(lastSeenAt(t)) ? lastSeenAt(t) : null,
   };
 };
 
@@ -498,21 +503,29 @@ const threatCourse = (t, short) => {
 // "БпЛА ×5" for a group, so one marker doesn't read as one drone.
 const threatName = (t) => (t.count > 1 ? `${t.name} ×${t.count}` : t.name);
 
+// A quiet track says how quiet: "оновлено 12 хв тому" is the difference
+// between "it's over my town" and "it was, a while ago".
+const staleNote = (t, f) => {
+  if (!t.stale) return '';
+  const age = t.seenAt != null ? formatAge(Date.now() - t.seenAt) : '';
+  return f.i(age ? `оновлено ${age}` : 'давно без оновлень');
+};
+
 const threatLineIn = (t, { short = false, f = PLAIN } = {}) =>
-  `• ${[`${t.emoji} ${f.b(threatName(t))}`, f.esc(threatPlace(t)), f.esc(threatCourse(t, short))].filter(Boolean).join(' · ')}`;
+  `• ${[`${t.emoji} ${f.b(threatName(t))}`, f.esc(threatPlace(t)), f.esc(threatCourse(t, short)), staleNote(t, f)].filter(Boolean).join(' · ')}`;
 
 const threatLineNear = (t, { short = false, f = PLAIN } = {}) => {
   const dir = short ? t.directionShort : t.direction;
   // Locality alone: the parenthetical oblast doubled the line length and the
   // map already shows which oblast it's over.
   const distance = `${formatDistance(t.distanceKm, t.uncertaintyKm)}${dir ? ` на ${dir}` : ''}`;
-  return `• ${[`${t.emoji} ${f.b(threatName(t))}`, distance, f.esc(threatCourse(t, short)), f.esc(threatPlace(t))].filter(Boolean).join(' · ')}`;
+  return `• ${[`${t.emoji} ${f.b(threatName(t))}`, distance, f.esc(threatCourse(t, short)), f.esc(threatPlace(t)), staleNote(t, f)].filter(Boolean).join(' · ')}`;
 };
 
 // An area-only track: the oblast it was reported for and nothing else — no
 // distance, no direction, no course, because there is no point to measure from.
 const threatLineArea = (t, { f = PLAIN } = {}) =>
-  `• ${[`${t.emoji} ${f.b(threatName(t))}`, f.esc(t.sourceRegion || t.locality)].filter(Boolean).join(' · ')}`;
+  `• ${[`${t.emoji} ${f.b(threatName(t))}`, f.esc(t.sourceRegion || t.locality), staleNote(t, f)].filter(Boolean).join(' · ')}`;
 
 /**
  * The body as an array of blocks. Each block is a group of lines that belong

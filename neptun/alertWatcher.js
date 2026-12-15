@@ -184,6 +184,9 @@ export function createAlertWatcher({
       const prevStage = tracked.get(id);
       tracked.set(id, stage);
       if (seeding) continue; // record silently the first time we see the region
+      // A track no source has updated for a while is old news: it may already
+      // be down. Recorded (so it can't fire later either), never announced.
+      if (threat.stale) continue;
       if (!prevStage) events.push({ stage, threat });                                  // appeared
       else if (STAGE_RANK[stage] > STAGE_RANK[prevStage]) events.push({ stage, threat }); // located / entered
       // same or weaker stage → nothing (no per-tick drift spam)

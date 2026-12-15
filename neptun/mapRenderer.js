@@ -29,6 +29,7 @@ import {
 } from './threatMeta.js';
 import { esc, b, i } from './telegramFormat.js';
 import { buildRegionStatus, buildFocusCaption } from './regionContext.js';
+import { threatAgeMs, formatAge } from './threatFreshness.js';
 
 const require = createRequire(import.meta.url);
 
@@ -289,15 +290,45 @@ function buildSkeletonHtml({ js, css }) {
   }
   .threat-wrap { display: flex; flex-direction: column; align-items: center; }
 
-  /* Bare icon — no disc, no ring. The icon carries its own colour (both the
-     built-in badges and user icons/*.webp are coloured), so the wrapper was
-     redundant and cluttered the map. A drop-shadow keeps it legible on a
-     saturated alert fill. */
-  .threat-icon { width: 40px; height: 40px; display: flex; align-items: center; justify-content: center; }
-  .threat-icon img {
-    width: 40px; height: 40px; object-fit: contain; display: block;
-    filter: drop-shadow(0 1px 2px rgba(0,0,0,0.95)) drop-shadow(0 0 3px rgba(0,0,0,0.55));
+  /* Marker = the icon on a dark disc ringed in its type's colour. The bare
+     icon looked "clean" in isolation, but with the stock icons (all grey
+     silhouettes) a drone, a missile and a recon plane were the same grey
+     shape, and on a red alert fill none of them stood out — "на карті тяжко
+     розібрати що де". The ring colour is the legend's colour, so the type
+     reads at a glance; the disc keeps the icon legible on any fill. */
+  .threat-icon {
+    position: relative; width: 44px; height: 44px; border-radius: 50%;
+    display: flex; align-items: center; justify-content: center;
+    background: rgba(8,13,22,0.82); border: 3px solid var(--ring, #9aa7b5);
+    box-shadow: 0 0 0 1px rgba(0,0,0,0.75), 0 2px 6px rgba(0,0,0,0.7);
   }
+  .threat-icon img {
+    width: 30px; height: 30px; object-fit: contain; display: block;
+    filter: drop-shadow(0 1px 1px rgba(0,0,0,0.9));
+  }
+  /* Course: a small arrowhead on the ring, pointing where the threat is
+     heading. Drawn in pixels so it is visible at national zoom too, where a
+     km-long vector is a dot. */
+  .threat-course {
+    position: absolute; left: 50%; top: 50%; width: 0; height: 0; pointer-events: none;
+  }
+  .threat-course::before {
+    content: ''; position: absolute; left: -7px; top: -33px;
+    border-left: 7px solid transparent; border-right: 7px solid transparent;
+    border-bottom: 11px solid var(--ring, #9aa7b5);
+    filter: drop-shadow(0 0 1px rgba(0,0,0,0.9));
+  }
+  /* Group size ("×5") on the national map, where there is no text label. */
+  .threat-count {
+    position: absolute; right: -9px; bottom: -6px;
+    font: 700 11px/1 sans-serif; color: #fff; background: rgba(8,13,22,0.92);
+    border: 1.5px solid var(--ring, #9aa7b5); border-radius: 8px; padding: 2px 4px;
+  }
+  /* No source has updated the track for a while (threatFreshness.js): still
+     shown — it may still be there — but faded and with a dashed ring, so it
+     never reads as "right now". */
+  .threat-stale { opacity: 0.45; }
+  .threat-stale .threat-icon { border-style: dashed; }
 
   .threat-label {
     margin-top: 4px; font: 700 12px/1.2 sans-serif; color: ${C.threatLabel};
@@ -319,6 +350,11 @@ function buildSkeletonHtml({ js, css }) {
   .legend-alert { display: flex; align-items: center; gap: 7px;
     color: ${C.legendText}; font-size: 13px; margin: 5px 0 0; }
   .alert-swatch { width: 14px; height: 10px; border-radius: 2px; flex-shrink: 0; }
+  .legend-ring { width: 22px; height: 22px; border-radius: 50%; flex-shrink: 0;
+    display: flex; align-items: center; justify-content: center;
+    background: rgba(8,13,22,0.82); border: 2.5px solid var(--ring, #9aa7b5); }
+  .legend-ring img { width: 14px; height: 14px; object-fit: contain; }
+  .legend-note { color: ${C.legendText}; font-size: 12px; margin: 6px 0 0; opacity: 0.85; }
   .alert-swatch-red    { background: ${C.redAlertFill}99; border: 1px solid ${C.redAlertBorder}; }
   .alert-swatch-yellow { background: ${C.yellowAlertFill}99; border: 1px solid ${C.yellowAlertBorder}; }
 
@@ -367,7 +403,7 @@ function _renderOnPage(payload) {
   const {
     ukraine, oblasts, raions,
     threats, alertedOblastKeys, alertedRaionKeys, alertLevels, raionsOverAlert, areaChips,
-    typeMeta, iconDataUrls, cities, timestamp, focusView, colors, tiles,
+    typeMeta, iconDataUrls, markerColors = {}, cities, timestamp, focusView, colors, tiles,
   } = payload;
   const C = colors;
 
@@ -537,7 +573,7 @@ function _renderOnPage(payload) {
   const kmToDeg = (lat, km) => [km / 110.574, km / (111.32 * Math.cos((lat * Math.PI) / 180))];
   threats.forEach((t) => {
     if (typeof t.lat !== 'number' || typeof t.lon !== 'number' || !inView(t)) return;
-    const color = (typeMeta[t.type] && typeMeta[t.type].color) || '#9aa7b5';
+    const color = markerColors[t.type] || (typeMeta[t.type] && typeMeta[t.type].color) || '#9aa7b5';
     if (Array.isArray(t.trail) && t.trail.length) {
       L.polyline(t.trail.concat([[t.lat, t.lon]]), {
         color, weight: 2, opacity: 0.55, dashArray: '2 5', interactive: false,
@@ -548,7 +584,9 @@ function _renderOnPage(payload) {
         }).addTo(map);
       });
     }
-    if (typeof t.heading === 'number') {
+    // The km-long course vector only means something zoomed in; nationally
+    // the marker's own arrowhead shows the course.
+    if (focusView && typeof t.heading === 'number') {
       const rad = (t.heading * Math.PI) / 180;
       const [vLat, vLon] = kmToDeg(t.lat, 7);
       const tip = [t.lat + vLat * Math.cos(rad), t.lon + vLon * Math.sin(rad)];
@@ -565,29 +603,40 @@ function _renderOnPage(payload) {
   // 7. Threat markers — just the icon, no disc or ring around it. The icon art
   //    carries its own colour, so a wrapper only cluttered the map. In focused
   //    (region) mode the marker also carries a text label.
+  // Fast, dangerous types on top: a ballistic missile must never sit under a
+  // cluster of drones.
+  const SEVERITY = { ballistic: 5, missile: 4, kab: 3, mig31k: 3, uav: 2, fpv: 2, recon: 1 };
   threats.forEach((t) => {
     if (typeof t.lat !== 'number' || typeof t.lon !== 'number' || !inView(t)) return;
     const meta = typeMeta[t.type] || {};
+    const ring = markerColors[t.type] || meta.color || '#9aa7b5';
     const iconUrl = iconDataUrls[t.type] || iconDataUrls.unknown;
-    const marker = iconUrl
-      ? '<div class="threat-icon"><img src="' + iconUrl + '" alt=""></div>'
+    const inner = iconUrl
+      ? '<img src="' + iconUrl + '" alt="">'
       : '<div class="threat-emoji">' + (meta.emoji || '❓') + '</div>';
+    const course = typeof t.heading === 'number'
+      ? '<div class="threat-course" style="transform:rotate(' + Math.round(t.heading) + 'deg)"></div>'
+      : '';
+    const count = !t.label && t.count > 1 ? '<div class="threat-count">×' + t.count + '</div>' : '';
+    const marker = '<div class="threat-icon" style="--ring:' + ring + '">' + inner + course + count + '</div>';
+    const wrapClass = 'threat-wrap' + (t.stale ? ' threat-stale' : '');
 
     const icon = t.label
       ? L.divIcon({
         className: '',
-        iconSize: [200, 72],
-        iconAnchor: [100, 20],
-        html: '<div class="threat-wrap">' + marker + '<div class="threat-label">' + t.label + '</div></div>',
+        iconSize: [220, 76],
+        iconAnchor: [110, 22],
+        html: '<div class="' + wrapClass + '" style="--ring:' + ring + '">' + marker + '<div class="threat-label">' + t.label + '</div></div>',
       })
       : L.divIcon({
         className: '',
-        iconSize: [40, 40],
-        iconAnchor: [20, 20],
-        html: marker,
+        iconSize: [44, 44],
+        iconAnchor: [22, 22],
+        html: '<div class="' + wrapClass + '">' + marker + '</div>',
       });
 
-    L.marker([t.lat, t.lon], { interactive: false, keyboard: false, zIndexOffset: 1000, icon }).addTo(map);
+    const z = 1000 + (SEVERITY[t.type] || 0) * 10 - (t.stale ? 100 : 0);
+    L.marker([t.lat, t.lon], { interactive: false, keyboard: false, zIndexOffset: z, icon }).addTo(map);
   });
 
   // 7b. Area-only tracks — one text chip per oblast at its middle, which is all
@@ -615,9 +664,11 @@ function _renderOnPage(payload) {
   const legendItems = Object.keys(typeMeta).map((type) => {
     const meta = typeMeta[type];
     const legendUrl = iconDataUrls[type] || iconDataUrls.unknown;
-    const visual = legendUrl
-      ? '<img src="' + legendUrl + '" style="width:18px;height:18px;object-fit:contain">'
-      : '<span style="font-size:14px;line-height:1">' + meta.emoji + '</span>';
+    const visual = '<div class="legend-ring" style="--ring:' + meta.color + '">'
+      + (legendUrl
+        ? '<img src="' + legendUrl + '" alt="">'
+        : '<span style="font-size:11px;line-height:1">' + meta.emoji + '</span>')
+      + '</div>';
     return '<div class="legend-item">' + visual + '<span>' + esc(meta.name) + ' ×' + meta.count + '</span></div>';
   }).join('');
 
@@ -637,8 +688,11 @@ function _renderOnPage(payload) {
         + (levelsShown.has('yellow') ? alertRow('yellow', 'Тривога — жовтий рівень') : '');
 
   const total = Object.keys(typeMeta).reduce((s, k) => s + typeMeta[k].count, 0);
+  const staleNote = threats.some((t) => t.stale && typeof t.lat === 'number' && typeof t.lon === 'number' && inView(t))
+    ? '<div class="legend-note">Бліді — давно без оновлень</div>'
+    : '';
   const legendHtml = '<div class="legend"><div class="legend-title">Загрози (' + total + ')</div>'
-    + legendItems + alertRows + '</div>';
+    + legendItems + alertRows + staleNote + '</div>';
 
   const titleHtml = '<div class="title-bar"><div class="title-dot"></div>'
     + '<span>' + (focusView && focusView.name ? 'NEPTUN — ' + focusView.name : 'NEPTUN — Карта загроз') + '</span>'
@@ -803,7 +857,14 @@ export async function renderNeptunMap({ threats = [], alerts = {}, geo, focus = 
   const userIcons = await loadThreatIcons();
   const allIcons = { ...getDefaultIconDataUrls(THREAT_COLORS), ...userIcons };
   const iconDataUrls = {};
-  for (const type of new Set([...Object.keys(typeMeta), 'unknown'])) {
+  // Every type on the map gets its icon and ring colour, also tracks just
+  // outside the focus area that the legend doesn't count.
+  const markerColors = {};
+  for (const t of threats) {
+    const type = String(t?.type ?? 'unknown').toLowerCase();
+    markerColors[type] = THREAT_COLORS[type] ?? THREAT_COLORS.unknown;
+  }
+  for (const type of new Set([...Object.keys(typeMeta), ...Object.keys(markerColors), 'unknown'])) {
     if (allIcons[type]) iconDataUrls[type] = allIcons[type];
   }
 
@@ -829,13 +890,18 @@ export async function renderNeptunMap({ threats = [], alerts = {}, geo, focus = 
     const slimThreats = threats.filter((t) => !isAreaOnly(t)).map((t) => {
       const type = String(t?.type ?? 'unknown').toLowerCase();
       const entry = { lat: t?.lat, lon: t?.lon, type };
+      // Course and group size on every view: the national map is where the
+      // user asks "what is where", and it had neither.
+      if (Number.isFinite(t?.heading) && t?.destination !== true) entry.heading = t.heading;
+      const size = groupSize(t);
+      if (size > 1) entry.count = size;
+      if (t?.stale === true) entry.stale = true;
       if (focus) {
         // "Загроза балістики · Київ" for an advisory, not "Балістика · Київ" —
         // the label is read as "what is over my city". "×5" for a group.
-        const size = groupSize(t);
-        const label = `${threatDisplayName(t)}${size > 1 ? ' ×' + size : ''}${t?.locality ? ' · ' + t.locality : ''}`.trim();
+        const age = t?.stale === true ? threatAgeMs(t, now.getTime()) : null;
+        const label = `${threatDisplayName(t)}${size > 1 ? ' ×' + size : ''}${t?.locality ? ' · ' + t.locality : ''}${age != null ? ' · ' + formatAge(age) : ''}`.trim();
         if (label) entry.label = escapeHtml(label);
-        if (Number.isFinite(t?.heading)) entry.heading = t.heading;
         const trail = (Array.isArray(t?.trail) ? t.trail : [])
           .map((p) => (Array.isArray(p) ? [p?.[0], p?.[1]] : [p?.lat, p?.lon]))
           .filter((p) => Number.isFinite(p[0]) && Number.isFinite(p[1]))
@@ -880,7 +946,7 @@ export async function renderNeptunMap({ threats = [], alerts = {}, geo, focus = 
       alertLevels: { oblast: oblastLevels, raion: raionLevels, known: levelsKnown },
       raionsOverAlert,
       areaChips,
-      typeMeta, iconDataUrls,
+      typeMeta, iconDataUrls, markerColors,
       cities: CITY_LABELS,
       timestamp,
       focusView,
