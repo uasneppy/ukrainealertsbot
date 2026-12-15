@@ -55,13 +55,13 @@ Data comes from the [NEPTUN](https://neptun.in.ua) live feed: a WebSocket for re
 - **Optional street tiles** for the city view. Set `STADIA_API_KEY` (or your own tile URL) to see which street a threat is over. Without it the map has no external dependencies: it shows boundaries only and renders offline.
 - **Degrades to text.** If Chromium fails, the bot still sends the facts it has (alert state, threats, distances) as a text report instead of an apology.
 
-### AI explanations (optional, Google Gemini)
+### AI explanations (optional, Claude)
 
-- **«чому тривога»** summarises the latest posts from the Air Force channel ([@kpszsu](https://t.me/kpszsu)).
-- **«чому тривога в києві»** answers the user's question for one region, using live NEPTUN data plus the Air Force posts.
+- **«чому тривога»** explains the current alerts from live NEPTUN data plus posts from the last 45 minutes (Air Force channel [@kpszsu](https://t.me/kpszsu) and the monitoring feed), each with its time. Older posts are never presented as the current reason.
+- **«чому тривога в києві»** answers the user's question for one region, using live NEPTUN data plus fresh, dated posts.
 - **Night digest.** «що за ніч у києві» ("what happened overnight in Kyiv") summarises what flew over or near a region since 18:00 Kyiv time.
-- **No hard dependency.** Without `GEMINI_API_KEY`, or when Gemini fails, every one of these still answers. «чому тривога» sends the raw channel posts, the region question gets the live NEPTUN report, and the night digest lists the plain facts.
-- **AI never sends pushes.** Notifications are rule-based. Gemini only summarises when someone asks.
+- **No hard dependency.** Without `ANTHROPIC_API_KEY`, or when the API fails, every one of these still answers. «чому тривога» sends the NEPTUN summary and the fresh posts with their times, the region question gets the live NEPTUN report, and the night digest lists the plain facts.
+- **AI never sends pushes.** Notifications are rule-based. Claude only summarises when someone asks.
 
 ### Subscriptions and push notifications
 
@@ -109,7 +109,7 @@ flowchart LR
         ROUTER["messageRouter<br/>+ regionResolver"]
         CTX["regionContext<br/>in · near · area-only"]
         RENDER["mapRenderer<br/>Puppeteer + Leaflet<br/>frame cache"]
-        AI["geminiAnalysis"]
+        AI["aiAnalysis"]
         AW["alertWatcher"]
         EW["eventWatcher<br/>+ eventDetector"]
         NLOG["nightLog<br/>+ nightDigest"]
@@ -118,7 +118,7 @@ flowchart LR
     end
 
     DATA[("Volume /app/data<br/>subscriptions · settings<br/>alert state · night log")]
-    GEMINI["Google Gemini<br/>(optional)"]
+    CLAUDE["Claude API<br/>(optional)"]
     TILES["Street tiles<br/>(optional, city view)"]
     TG(("Telegram"))
 
@@ -134,7 +134,7 @@ flowchart LR
     CTX --> AI
     TME --> AI
     NLOG --> AI
-    AI --> GEMINI
+    AI --> CLAUDE
     RENDER -- "map PNG + caption" --> TG
     AI -- "explanation · digest" --> TG
 
@@ -188,7 +188,7 @@ stateDiagram-v2
 | Telegram | [`node-telegram-bot-api`](https://github.com/yagop/node-telegram-bot-api), long polling (no inbound port) |
 | Live data | [`ws`](https://github.com/websockets/ws) WebSocket client + REST through `fetchWithTimeout` (every outbound call has a deadline) |
 | Rendering | [`puppeteer`](https://pptr.dev) + system Chromium ([`@sparticuz/chromium`](https://github.com/Sparticuz/chromium) as a fallback) + [`leaflet`](https://leafletjs.com) 1.9, inlined |
-| AI (optional) | [`@google/genai`](https://www.npmjs.com/package/@google/genai), model `gemini-3.5-flash` (set in [`geminiAnalysis.js`](geminiAnalysis.js)) |
+| AI (optional) | [`@anthropic-ai/sdk`](https://www.npmjs.com/package/@anthropic-ai/sdk), model `claude-opus-5-5` by default (`ANTHROPIC_MODEL` overrides; see [`aiAnalysis.js`](aiAnalysis.js)) |
 | Config | [`dotenv`](https://github.com/motdotla/dotenv) |
 | Tests | [Vitest](https://vitest.dev) |
 | Packaging | Docker (`node:22-slim` + Debian `chromium` + Cyrillic/emoji fonts), Docker Compose, CasaOS manifest |
@@ -202,7 +202,7 @@ stateDiagram-v2
 
 - **A Telegram bot token.** Message [@BotFather](https://t.me/BotFather), send `/newbot`, and copy the token.
 - **Group chats:** the bot reacts to plain words like «тривога», so it must be able to read ordinary messages. Either disable privacy mode in @BotFather (`/setprivacy` → *Disable*) **before** adding the bot to the group, or make the bot a group admin. Commands like `/map` work either way.
-- *(Optional)* A **Google Gemini API key** for the AI explanations. Get one at [aistudio.google.com/apikey](https://aistudio.google.com/apikey).
+- *(Optional)* An **Anthropic (Claude) API key** for the AI explanations. Get one at [console.anthropic.com](https://console.anthropic.com).
 - *(Optional)* A free **[Stadia Maps](https://stadiamaps.com)** key for street tiles on city maps.
 - A host with **about 2 GB of RAM** for Chromium. The Compose file caps the container at 2 GB.
 
@@ -218,7 +218,7 @@ stateDiagram-v2
 
 ### CasaOS
 
-The bot is a **polling worker**: it has no web UI and opens no port, and you talk to it in Telegram. Import [`casaos/docker-compose.yml`](casaos/docker-compose.yml) via **App Store → Custom Install → Import**, fill in `BOT_TOKEN` (and optionally `GEMINI_API_KEY` / `STADIA_API_KEY`), then click **Install**.
+The bot is a **polling worker**: it has no web UI and opens no port, and you talk to it in Telegram. Import [`casaos/docker-compose.yml`](casaos/docker-compose.yml) via **App Store → Custom Install → Import**, fill in `BOT_TOKEN` (and optionally `ANTHROPIC_API_KEY` / `STADIA_API_KEY`), then click **Install**.
 
 The full step-by-step guide, including volume and permission notes, is in [docs/INSTALL-CasaOS.md](docs/INSTALL-CasaOS.md) (in Ukrainian). Packaging notes are in [casaos/README.md](casaos/README.md).
 
@@ -228,7 +228,7 @@ The full step-by-step guide, including volume and permission notes, is in [docs/
 docker run -d --name ukrainealertsbot --restart unless-stopped \
   --init --security-opt no-new-privileges --memory 2g \
   -e BOT_TOKEN=<your-bot-token> \
-  -e GEMINI_API_KEY=<optional> \
+  -e ANTHROPIC_API_KEY=<optional> \
   -e TZ=Europe/Kyiv \
   -v ukrainealerts-data:/app/data \
   -v ukrainealerts-geo:/app/neptun/geo \
@@ -247,7 +247,7 @@ This option builds from source and works on any architecture Debian ships Chromi
 ```bash
 git clone https://github.com/uasneppy/ukrainealertsbot.git
 cd ukrainealertsbot
-cp .env.example .env        # then set BOT_TOKEN (and optionally GEMINI_API_KEY, STADIA_API_KEY, TZ)
+cp .env.example .env        # then set BOT_TOKEN (and optionally ANTHROPIC_API_KEY, STADIA_API_KEY, TZ)
 docker compose up -d --build
 docker compose logs -f
 ```
@@ -303,14 +303,15 @@ State is written to `./data/` and the GeoJSON cache to `./neptun/geo/`. Both are
 
 All configuration is via environment variables, read from the process environment or a `.env` file. [`.env.example`](.env.example) is the template. Numeric values that are empty or not a number fall back to the default. In list values, `none` or `off` disables the feature.
 
-**Compose** = passed through by [`docker-compose.yml`](docker-compose.yml). The CasaOS manifest only pre-fills `BOT_TOKEN`, `GEMINI_API_KEY`, `STADIA_API_KEY` and `TZ`.
+**Compose** = passed through by [`docker-compose.yml`](docker-compose.yml). The CasaOS manifest only pre-fills `BOT_TOKEN`, `ANTHROPIC_API_KEY`, `STADIA_API_KEY` and `TZ`.
 
 ### Core
 
 | Variable | Required | Default | Compose | Description |
 | --- | :---: | --- | :---: | --- |
 | `BOT_TOKEN` | **yes** | none | ✓ | Telegram bot token from @BotFather. The process exits with `BOT_TOKEN is required` without it. |
-| `GEMINI_API_KEY` | no | empty | ✓ | Enables the AI answers («чому тривога», region "why" and the night digest). Without it the bot answers with live data and plain facts. |
+| `ANTHROPIC_API_KEY` | no | empty | ✓ | Enables the AI answers («чому тривога», region "why" and the night digest). Without it the bot answers with live data and plain facts. |
+| `ANTHROPIC_MODEL` | no | `claude-opus-5-5` | ✓ | Claude model for those answers. |
 | `TZ` | no | system (Compose: `UTC`) | ✓ | Timezone for log timestamps. User-facing times are always Kyiv time. |
 | `NODE_ENV` | no | `production` in the image | n/a | `test` loads `bot.js` without starting polling, the browser or any timers (used by tests and CI). |
 
@@ -499,7 +500,7 @@ The first is "Air-raid alert, Kyiv, since 02:14; missile threat (red level); in 
 ukrainealertsbot/
 ├── bot.js                  # Entry point: Telegram handlers, caches, cooldowns, watchers, shutdown
 ├── channelMessages.js      # Reads t.me/s/<channel> previews (@kpszsu, extra channels)
-├── geminiAnalysis.js       # Gemini prompts: «чому тривога», region "why", night digest
+├── aiAnalysis.js           # Claude prompts: «чому тривога», region "why", night digest
 ├── telegramSender.js       # Paced, retrying fan-out queue for notifications
 ├── fetchWithTimeout.js     # Deadline wrapper used by every outbound HTTP call
 ├── neptun/
@@ -514,6 +515,8 @@ ukrainealertsbot/
 │   ├── frameCache.js       # Reuses a rendered frame only while the data is unchanged
 │   ├── browser.js          # Shared Chromium instance and executable discovery
 │   ├── threatMeta.js       # Threat types, alert levels, advisory vs. tracked object, area-only
+│   ├── threatFreshness.js  # How long a threat NEPTUN stopped updating stays on (by type)
+│   ├── whyContext.js       # «чому тривога» inputs: live situation, fresh dated posts, fallback
 │   ├── threatIcons.js      # Loads icons/ overrides (defaultIcons.js = built-in SVG badges)
 │   ├── alertWatcher.js     # Alert/level/all-clear transitions, live targets, advisories
 │   ├── alertState.js       # Last announced state per region (survives restarts)
@@ -592,7 +595,7 @@ git tag v1.0.0 && git push origin v1.0.0
 | `[telegram] Polling error` with `401` in the logs | `BOT_TOKEN` is set but wrong or revoked. Get a fresh one from @BotFather. |
 | `409 Conflict` polling errors in the logs | Another instance is polling with the same token. Run only one. |
 | Text replies arrive but maps don't | Chromium is short on memory. Give the container ≥ 1.5 GB. Below that, also lower `--max-old-space-size` in [`neptun/browser.js`](neptun/browser.js). |
-| «AI-аналіз тимчасово недоступний» ("AI analysis temporarily unavailable") | `GEMINI_API_KEY` is missing or invalid. The bot falls back to live data on purpose. `/status` shows the exact error. |
+| «AI-аналіз тимчасово недоступний» ("AI analysis temporarily unavailable") | `ANTHROPIC_API_KEY` is missing or invalid. The bot falls back to live data on purpose. `/status` shows the exact error. |
 | Subscribed, but no notifications | Check `/settings` (category muted?) and `/status` (stream/API down?). The watcher stays silent when it has no fresh, trustworthy data. |
 | Subscriptions vanished after a redeploy | `/app/data` was not on a persistent volume. |
 | Container shows *unhealthy* | The heartbeat file is over 2 min old, so the event loop is stuck. Restart it. Compose doesn't do that automatically. |
@@ -627,7 +630,7 @@ No. It uses Telegram long polling and opens no inbound port.
 The prebuilt image is amd64 only. Build from source with [Docker Compose](#docker-compose) on ARM, or add `linux/arm64` to the publish workflow.
 
 **What does the bot store?**
-It stores chat IDs with their subscribed regions (the original phrase, e.g. «харківщина»), per-chat category overrides, the last announced alert state per region, and the night log of NEPTUN tracks and public channel posts. It does not store users' messages. For the region "why" question, the user's question text is sent to Gemini as part of the prompt.
+It stores chat IDs with their subscribed regions (the original phrase, e.g. «харківщина»), per-chat category overrides, the last announced alert state per region, and the night log of NEPTUN tracks and public channel posts. It does not store users' messages. For the region "why" question, the user's question text is sent to the Claude API (Anthropic) as part of the prompt.
 
 **Why are times in Kyiv time even with `TZ=UTC`?**
 `TZ` only affects log timestamps. Everything users see is formatted in `Europe/Kyiv`.

@@ -42,13 +42,16 @@ renderer — it needs no Telegram token and writes a PNG you can open.
 | `neptun/mapRenderer.js` | Puppeteer + Leaflet render, legend, captions, render concurrency cap, label placement |
 | `neptun/regionResolver.js` | Free-text Ukrainian region/city → region descriptor |
 | `neptun/regionContext.js` | Per-region threat/alert analysis, report and caption builders |
+| `neptun/threatFreshness.js` | Ages threats by `updatedAt`/`status`: live, stale (shown faded, never announced), gone; applied in `liveState.js` |
+| `neptun/whyContext.js` | What «чому тривога» may know: live alerts/threats and only posts from the last 45 min, each with its time |
+| `aiAnalysis.js` | Every Claude call (`ANTHROPIC_API_KEY`, `ANTHROPIC_MODEL`); prompts and `/status` health |
 | `neptun/subscriptions.js` | Persisted per-chat region subscriptions |
 | `neptun/alertWatcher.js` | Polls subscribed regions; emits alert/all-clear transitions, live per-target events (missiles/ballistics appearing near / entering a region) and once-per-window advisories (a ballistic *risk* over a city) |
 | `neptun/alertState.js` | Last announced state per region, so a restart doesn't swallow transitions |
 | `neptun/eventDetector.js` | Pure: monitoring-channel text → nationwide event kinds (strategic take-off, MiG-31K, Kalibr, drone launch counts) |
 | `neptun/eventWatcher.js` | Polls NEPTUN's channel feed (`/api/v1/messages`) and the MiG-31K marker; announces each kind once per cooldown |
 | `neptun/nightLog.js` | The bot's memory of the night: every NEPTUN track (with trail and swarm size) and every channel post (with mentioned regions), persisted to the data volume |
-| `neptun/nightDigest.js` | Facts for a region's night from the log (track tallies by geometry, launch waves, relevant posts), the caption line, the Gemini prompt body and the no-AI fallback |
+| `neptun/nightDigest.js` | Facts for a region's night from the log (track tallies by geometry, launch waves, relevant posts), the caption line, the AI prompt body and the no-AI fallback |
 | `neptun/regionMentions.js` | Which regions a channel post mentions, via the resolver; computed once at record time |
 | `neptun/channelPoller.js` | Polls extra public channels through their t.me preview for the night log (never for pushes) |
 | `neptun/chatSettings.js` | Persisted per-chat notification categories; `/settings` |
@@ -58,7 +61,7 @@ renderer — it needs no Telegram token and writes a PNG you can open.
 | `neptun/keyboards.js` | Inline buttons and their 64-byte callback payloads |
 | `neptun/statusReport.js` | /status — makes the deliberately-silent degradations visible (incl. the API's data age) |
 | `neptun/threatIcons.js`, `defaultIcons.js`, `threatMeta.js` | Marker icons and per-type metadata; `threatNature` tells an advisory from a tracked object; alert levels (`entryAlertLevel`), `isAreaOnly`, `groupSize` |
-| `neptun/telegramFormat.js` | HTML escaping/wrapping for every outbound message; `sanitizeAiHtml` for Gemini output |
+| `neptun/telegramFormat.js` | HTML escaping/wrapping for every outbound message; `sanitizeAiHtml` for AI output |
 | `fetchWithTimeout.js` | Every outbound HTTP call goes through this |
 | `telegramSender.js` | Paced, retrying queue for unprompted fan-out (alert notifications) |
 
@@ -133,19 +136,25 @@ name, a locality from the feed, a quoted post, an error string) goes through
 `esc()`: one unescaped `<` makes Telegram reject the whole message, and for a
 notification that is a warning nobody receives. AI output passes through
 `sanitizeAiHtml()`, which allows `<b>`/`<i>` only and drops them when they
-don't balance. Text that feeds a Gemini prompt (`formatRegionReport` without
+don't balance. Text that feeds an AI prompt (`formatRegionReport` without
 `html`, `describeNightFacts`) stays plain.
 
 **Ukrainian text is user-facing.** Region names are stored in the nominative;
 don't interpolate them into sentences that need another case ("тривога в
 Київська область" is wrong). Use a command form or the resolver's own phrasing.
 
-**AI reads; it never wakes anyone.** Gemini summarises the night's posts for
+**AI reads; it never wakes anyone.** Claude summarises the night's posts for
 a region («що за ніч у києві») because they are terse, slangy and
 contradictory — exactly what a regex can't read. It is given only facts from
 the night log and told to add nothing. Push notifications stay regex-driven:
 a hallucinated "Kalibr launched" at 3 a.m. gets the bot muted, and a muted bot
 warns nobody. Without a key the same facts go out un-summarised.
+
+**Every fact handed to the AI carries its time.** «чому тривога» once fed the
+model the last 20 undated @kpszsu posts; after a quiet hour those were last
+evening's, and they came back as the current reason. Prompts state the Kyiv
+time now, posts go in only from the last `WHY_WINDOW_MS` with their time and
+age, and an empty window is said as such — never filled with older posts.
 
 **Degrade, don't apologise.** A render can fail while the answer is perfectly
 well known — `formatRegionReport` and `buildNationalReport` say it in text.

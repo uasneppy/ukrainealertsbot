@@ -6,8 +6,8 @@
  *   • facts — track tallies from NEPTUN (hard numbers, classified against the
  *     region's geometry the same way the live map does) and the channel posts
  *     that mention the region or announce a nationwide event. This is what the
- *     caption line shows and what the Gemini prompt is built from.
- *   • the AI digest — Gemini reading those posts for the phrasing a regex
+ *     caption line shows and what the AI prompt is built from.
+ *   • the AI digest — Claude reading those posts for the phrasing a regex
  *     can't ("наче мінус", "далі на центр міста"). It reads; it never wakes
  *     anyone up. When it's unavailable the deterministic fallback below still
  *     answers with the numbers and the latest posts.
@@ -165,7 +165,7 @@ export function formatNightLine(facts) {
 const fmt = (at) => fmtKyivTime(new Date(at).toISOString());
 
 /**
- * The facts as plain text — the body of the Gemini prompt and the skeleton of
+ * The facts as plain text — the body of the AI prompt and the skeleton of
  * the no-AI fallback. Numbers first, then the posts, newest last so the story
  * reads in order.
  */
@@ -225,7 +225,7 @@ export function formatNightFallback(facts, { maxPosts = 6 } = {}) {
 }
 
 /**
- * Stable fingerprint of what the digest would be built from, so a Gemini
+ * Stable fingerprint of what the digest would be built from, so an AI
  * answer is reused only while nothing new has come in.
  */
 export function nightFactsFingerprint(facts) {

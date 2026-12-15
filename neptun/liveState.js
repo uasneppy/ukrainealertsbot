@@ -16,7 +16,14 @@
  *
  * Concurrent callers share one request, so a burst of "тривога" in a busy group
  * is a single fetch — but a *current* one, never a cached older answer.
+ *
+ * Both sources also age the threats (threatFreshness.js): NEPTUN lists a track
+ * until its sources go quiet, so a missile that was shot down twenty minutes
+ * ago is still in the list. Gone tracks are dropped here, once, so the map,
+ * the region text and the watcher can't disagree about what "now" means.
  */
+
+import { freshThreats } from './threatFreshness.js';
 
 /** How stale stream state may be before it stops being an acceptable fallback. */
 export const DEFAULT_STREAM_FALLBACK_MS = 60_000;
@@ -91,7 +98,7 @@ export function createSnapshotSource({
         throw new Error(`NEPTUN API snapshot is ${Math.round((now() - builtAt) / 1000)} s old`);
       }
       return {
-        threats: snapshot?.threats ?? [],
+        threats: freshThreats(snapshot?.threats ?? [], now()),
         alerts: newerAlerts(snapshot?.alerts ?? { oblasts: [], raions: [] }),
         source: 'api',
       };
@@ -99,7 +106,7 @@ export function createSnapshotSource({
       if (hasSnapshot() && streamAgeMs() < fallbackMs) {
         log.warn?.('[neptun] API unavailable, falling back to stream state:', err?.message ?? err);
         const state = getState();
-        return { threats: state.threats, alerts: state.alerts, source: 'stream' };
+        return { threats: freshThreats(state.threats, now()), alerts: state.alerts, source: 'stream' };
       }
       throw err;
     }
@@ -154,7 +161,7 @@ export function createWatcherSource({
   let lastReconcileAt = 0;
   const fromStream = () => {
     const s = getState();
-    return { threats: s?.threats ?? [], alerts: s?.alerts ?? { oblasts: [], raions: [] } };
+    return { threats: freshThreats(s?.threats ?? [], now()), alerts: s?.alerts ?? { oblasts: [], raions: [] } };
   };
 
   async function get() {

@@ -33,6 +33,9 @@ const MOCK = {
     { id: 'm7', type: 'recon',    title: 'Розвідник',      lat: 51.30, lon: 33.40, locality: 'Конотоп',  region: 'Сумська область' },
     { id: 'm8', type: 'mig31k',   title: 'МіГ-31К',        lat: 46.10, lon: 33.60 },
     { id: 'm9', type: 'shahed-x', title: 'Новий тип',      lat: 47.60, lon: 34.30 },
+    // Quiet for a while (threatFreshness.js flags it): drawn faded, with its age.
+    { id: 's1', type: 'missile',  title: 'Крилата ракета', lat: 50.20, lon: 27.20, locality: 'Шепетівка', region: 'Хмельницька область', heading: 60,
+      stale: true, updatedAt: new Date(Date.now() - 11 * 60_000).toISOString() },
     // Area-only: the sources named an oblast, nothing more — lat/lon is its
     // centroid. Must render as a "по області" chip, never as a marker.
     { id: 'a1', type: 'uav', title: 'БпЛА — по області', region: 'Дніпропетровська область', locality: 'Дніпропетровська область',

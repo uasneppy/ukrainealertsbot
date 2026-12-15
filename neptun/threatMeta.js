@@ -11,7 +11,7 @@ export const THREAT_COLORS = {
   fpv:       '#ff4fa3',
   recon:     '#22c3b0', // teal — gold used to blend into the new amber alert fill
   kab:       '#a855f7',
-  mig31k:    '#ff5f2e',
+  mig31k:    '#6f8bff', // blue — the old orange-red read as a drone or a missile
   unknown:   '#9aa7b5',
 };
 
