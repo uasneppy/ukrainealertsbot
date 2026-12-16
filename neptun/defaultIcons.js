@@ -70,3 +70,25 @@ export function getDefaultIconDataUrls(colors = {}) {
   _cache = out;
   return _cache;
 }
+
+// Built-in glyphs that point down — flipped for the nose-up silhouette set.
+const POINTS_DOWN = new Set(['ballistic', 'kab']);
+
+let _silhouetteCache = null;
+
+/**
+ * Plain white glyphs on a transparent background, nose up, for the map's
+ * silhouette markers. The map only uses their shape (as a CSS mask) and tints
+ * it in the threat's class colour, so colour here doesn't matter.
+ */
+export function getDefaultSilhouetteDataUrls() {
+  if (_silhouetteCache) return _silhouetteCache;
+  const out = {};
+  for (const [type, glyph] of Object.entries(GLYPHS)) {
+    const flip = POINTS_DOWN.has(type) ? ' transform="rotate(180 32 32)"' : '';
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><g${flip}>${glyph}</g></svg>`;
+    out[type] = `data:image/svg+xml;base64,${Buffer.from(svg, 'utf8').toString('base64')}`;
+  }
+  _silhouetteCache = out;
+  return _silhouetteCache;
+}

@@ -33,6 +33,9 @@ const MOCK = {
     { id: 'm7', type: 'recon',    title: 'Розвідник',      lat: 51.30, lon: 33.40, locality: 'Конотоп',  region: 'Сумська область' },
     { id: 'm8', type: 'mig31k',   title: 'МіГ-31К',        lat: 46.10, lon: 33.60 },
     { id: 'm9', type: 'shahed-x', title: 'Новий тип',      lat: 47.60, lon: 34.30 },
+    // A jet drone: drawn as its own class (red), apart from Shaheds.
+    { id: 'j1', type: 'uav', title: 'Реактивний БпЛА', lat: 50.70, lon: 33.20, locality: 'Ромни', region: 'Сумська область', heading: 235,
+      trail: [{ lat: 51.15, lon: 34.10 }, { lat: 50.98, lon: 33.75 }, { lat: 50.84, lon: 33.47 }] },
     // Quiet for a while (threatFreshness.js flags it): drawn faded, with its age.
     { id: 's1', type: 'missile',  title: 'Крилата ракета', lat: 50.20, lon: 27.20, locality: 'Шепетівка', region: 'Хмельницька область', heading: 60,
       stale: true, updatedAt: new Date(Date.now() - 11 * 60_000).toISOString() },

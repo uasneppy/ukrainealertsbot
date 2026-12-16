@@ -4,15 +4,20 @@
  * helpers can import it without cycles.
  */
 
+// Colour by class, not by type: what the threat *is* decides how urgent it is.
+// Propeller drones (Shahed, FPV, recon) are amber, a jet drone red, a cruise
+// missile white, ballistics magenta, aviation (KAB, MiG-31K) blue. Each class
+// colour stays clear of both alert fills (red and yellow) it is drawn over.
 export const THREAT_COLORS = {
-  missile:   '#ff4d4d',
-  ballistic: '#b3122c', // deep crimson — was near-identical to missile red
-  uav:       '#ff8c42',
-  fpv:       '#ff4fa3',
-  recon:     '#22c3b0', // teal — gold used to blend into the new amber alert fill
-  kab:       '#a855f7',
-  mig31k:    '#6f8bff', // blue — the old orange-red read as a drone or a missile
-  unknown:   '#9aa7b5',
+  uav:       '#ffb224', // propeller drones — amber
+  fpv:       '#ffb224',
+  recon:     '#ffb224',
+  jet:       '#ff4b3e', // jet drone — red
+  missile:   '#f4f1e8', // cruise missile — white
+  ballistic: '#ff4fb0', // ballistic — magenta
+  kab:       '#5cc8ff', // aviation — blue
+  mig31k:    '#5cc8ff',
+  unknown:   '#9aa3a0',
 };
 
 export const THREAT_EMOJI = {
@@ -23,6 +28,7 @@ export const THREAT_EMOJI = {
   recon:     '👁️',
   kab:       '💣',
   mig31k:    '🛩️',
+  jet:       '✈️',
   unknown:   '❓',
 };
 
@@ -34,6 +40,7 @@ export const THREAT_NAMES_UA = {
   recon:     'Розвідник',
   kab:       'КАБ',
   mig31k:    'МіГ-31К',
+  jet:       'Реактивний БпЛА',
   unknown:   'Невідомо',
 };
 
@@ -230,4 +237,17 @@ export function threatDisplayName(threat) {
   const type = String(threat?.type ?? 'unknown').toLowerCase();
   if (threatNature(threat) === 'advisory') return advisoryLabel(type);
   return THREAT_NAMES_UA[type] ?? (threat?.title || type);
+}
+
+const JET_TITLE_RE = /реактивн/iu;
+
+/**
+ * The class a threat is drawn and counted as on the map. Same as its type,
+ * except a drone the sources call jet-powered ("реактивний БпЛА"): it flies
+ * several times faster than a Shahed, so it gets its own colour and line.
+ */
+export function threatClass(threat) {
+  const type = String(threat?.type ?? 'unknown').toLowerCase();
+  if (type === 'uav' && JET_TITLE_RE.test(`${threat?.title ?? ''} ${threat?.name ?? ''}`)) return 'jet';
+  return type;
 }

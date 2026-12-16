@@ -120,14 +120,18 @@ message; announcing a raid is one per subscribed chat at once. Anything that
 fans out must be paced and retried — nobody re-asks for a notification they
 never knew was coming, so a swallowed 429 is a lost warning.
 
-**The map is read in a hurry, on a phone.** Threat markers are the bare icon
-(no disc or ring) — the icon art carries its own colour, so a wrapper only
-cluttered the map; a drop-shadow keeps it legible on a saturated fill. Labels
-sit on chips because they land on saturated alert fills as often as on the base
-map. City names are repositioned after render to dodge
-markers and panels — Leaflet has no label collision, and a name occluded to
-"уми" is worse than one moved 20 px. Change any of this and re-render the three
-views (`mock`, a city, an oblast) before believing it looks right.
+**The map is read in a hurry, on a phone.** It is a dark instrument panel
+(hairlines, square corners, mono labels) so that colour is left for what
+matters: the threat *class* (`THREAT_COLORS`, keyed by `threatClass()`) and the
+two alert levels. A target is its silhouette filled in its class colour, nose
+along its course: icons are used as a CSS mask, cropped to their shape in the
+page, so any `icons/*.svg` (white, nose up) works. Solid line = trail, white
+dashed line = probable course, dimmed = stale, ×N = group. Names drawn on the
+map use a dark halo; target labels sit on chips. City names are repositioned
+after render to dodge markers and panels — Leaflet has no label collision, and
+a name occluded to "уми" is worse than one moved 20 px. Change any of this and
+re-render the three views (`mock`, a city, an oblast) before believing it
+looks right.
 
 **Every outbound message is Telegram HTML.** Titles bold, detail italic,
 blank lines between sections, two-space bullets — through the helpers in

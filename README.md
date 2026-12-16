@@ -368,7 +368,7 @@ All configuration is via environment variables, read from the process environmen
 
 ### Threat icons
 
-The marker for each NEPTUN threat type comes from `icons/<type>.<ext>` (`png`, `jpg`, `jpeg`, `webp`, `gif` or `svg`, up to 1 MB). The folder is re-read on every render, so you can swap icons without a restart. If a type has no file, the bot draws a built-in SVG badge. Markers are images rather than emoji because headless Chromium may lack emoji fonts. When several files exist for one type, the alphabetically last one wins, so the shipped `.webp` files take priority over the `.svg` ones.
+On the map each target is a silhouette filled in its class colour and turned along its course: amber for propeller drones (Shahed, FPV, recon), red for jet drones, white for cruise missiles, magenta for ballistics, blue for aviation (KAB, MiG-31K), grey for unknown. Only an icon's shape is used. It comes from `icons/<type>.svg` (white on transparent, nose pointing up), otherwise from a built-in glyph, otherwise from any other image in `icons/` (`png`, `jpg`, `jpeg`, `webp`, `gif`, up to 1 MB) for a type with no glyph. The folder is re-read on every render, so you can swap icons without a restart. Icons are cropped to their shape automatically, so the margin around the drawing doesn't matter. The full-colour `.webp` files are kept for the table below. Map type is Exo 2 and IBM Plex Mono (SIL Open Font License), inlined from `@fontsource`.
 
 | Icon | Type | Meaning |
 | :---: | --- | --- |
