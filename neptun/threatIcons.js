@@ -39,9 +39,12 @@ export function getIconsDir() {
  * Never throws — a missing/unreadable folder yields {}.
  *
  * @param {string} [dir] Override the folder (used by tests).
+ * @param {object} [opts]
+ * @param {string} [opts.preferExt] When a type has several files, a file with
+ *   this extension wins over the others (e.g. '.svg' for map silhouettes).
  * @returns {Promise<Record<string, string>>}
  */
-export async function loadThreatIcons(dir = getIconsDir()) {
+export async function loadThreatIcons(dir = getIconsDir(), { preferExt = null } = {}) {
   const icons = {};
 
   let entries;
@@ -54,6 +57,7 @@ export async function loadThreatIcons(dir = getIconsDir()) {
   // Sort for deterministic precedence when a type has several files
   // (last one alphabetically wins, e.g. uav.png beats uav.gif).
   entries.sort((a, b) => a.name.localeCompare(b.name));
+  const preferred = new Set();
 
   for (const entry of entries) {
     if (!entry.isFile()) continue;
@@ -63,6 +67,7 @@ export async function loadThreatIcons(dir = getIconsDir()) {
 
     const type = path.basename(entry.name, ext).toLowerCase().trim();
     if (!type) continue;
+    if (preferred.has(type) && ext !== preferExt) continue;
 
     const filePath = path.join(dir, entry.name);
     try {
@@ -73,6 +78,7 @@ export async function loadThreatIcons(dir = getIconsDir()) {
       }
       const buf = await fs.readFile(filePath);
       icons[type] = `data:${mime};base64,${buf.toString('base64')}`;
+      if (preferExt && ext === preferExt) preferred.add(type);
     } catch (err) {
       console.warn(`[threatIcons] Failed to read ${entry.name}:`, err.message);
     }

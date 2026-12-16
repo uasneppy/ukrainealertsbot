@@ -12,7 +12,8 @@ import { createRequire } from 'module';
 import { getOrLaunchBrowser } from './browser.js';
 import { getGeoData } from './fetchGeo.js';
 import { loadThreatIcons } from './threatIcons.js';
-import { getDefaultIconDataUrls } from './defaultIcons.js';
+import { getDefaultSilhouetteDataUrls } from './defaultIcons.js';
+import { getMapFontCss, MAP_FONT_SANS, MAP_FONT_MONO } from './mapFonts.js';
 import {
   THREAT_COLORS,
   THREAT_EMOJI,
@@ -26,6 +27,7 @@ import {
   isAreaOnly,
   groupSize,
   threatDisplayName,
+  threatClass,
 } from './threatMeta.js';
 import { esc, b, i } from './telegramFormat.js';
 import { buildRegionStatus, buildFocusCaption } from './regionContext.js';
@@ -62,46 +64,49 @@ export const CITY_LABELS = [
 ];
 
 // ── Map palette ────────────────────────────────────────────────────────────
-// Single source of truth for every non-marker color on the map. Marker/badge
-// colors per threat type live in THREAT_COLORS (threatMeta.js) — kept
-// separate since those are keyed by type, not by map layer.
+// Single source of truth for every non-marker color on the map. Marker
+// colours per threat class live in THREAT_COLORS (threatMeta.js).
+//
+// The look is a dark instrument panel: near-black green-tinted ground, 1 px
+// hairlines, square corners, uppercase mono labels. Colour is kept for what
+// matters — the threat classes and the two alert levels — so those are what
+// the eye finds first.
 //
 // An alert is filled in its level's colour — yellow or red, the colours the
 // official alert system uses since September 2026 — so the map says what
-// people there are told to do. Scope needs no colour of its own: a whole
-// oblast and a district are different shapes. (Scope used to be the colour —
-// amber district, red oblast — which drew a red district alert as yellow.)
+// people there are told to do. A translucent fill with a solid outline: the
+// land and the targets stay readable underneath.
 export const MAP_COLORS = {
-  bg:                 '#080c14',  // page / space beyond the country outline
-  oblastFill:         '#141e30',  // unalerted oblast fill
-  oblastBorder:       '#3d5b82',  // unalerted oblast border
-  raionGrid:          '#22314a',  // thin raion grid lines (texture only)
-  countryOutline:     '#7fb2e8',  // Ukraine border
+  bg:                 '#0a0c0b',  // page / space beyond the country outline
+  oblastFill:         '#141a17',  // land
+  oblastBorder:       'rgba(236,233,225,0.34)', // thin pale oblast borders
+  raionGrid:          '#1c2521',  // faint raion grid (texture only)
+  countryOutline:     '#ece9e1',  // Ukraine border — brightest line on the map
 
-  redAlertFill:       '#e0303f',  // red level — missile / massive drone threat
-  redAlertBorder:     '#ff5468',
-  yellowAlertFill:    '#ffd23f',  // yellow level — drone threat
-  yellowAlertBorder:  '#ffd84d',
+  redAlertFill:       '#ff2a26',  // red level — missile / massive drone threat
+  redAlertBorder:     '#ff4b3e',
+  redAlertAlpha:      0.25,
+  yellowAlertFill:    '#ffc400',  // yellow level — drone threat
+  yellowAlertBorder:  '#ffc400',
+  yellowAlertAlpha:   0.17,
 
-  cityDot:            '#eaf2fb',
-  cityLabel:          '#f2f7fd',
-  threatLabel:        '#f4f8fc',  // marker text label (focused/region view)
+  panel:              '#101412',
+  panel2:             '#161c19',
+  rule:               '#25302b',
+  rule2:              '#3a4b43',
+  text:               '#ece9e1',
+  text2:              '#a9b2ac',
+  text3:              '#838e88',
+  ok:                 '#43e0a0',
+  warn:               '#ffb224',
+  bad:                '#ff4b3e',
 
-  // Marker icons carry their own colour and read on any fill via a drop-shadow;
-  // labels sit on a chip because a text-shadow can't hold against a saturated
-  // alert fill.
-  labelChip:          'rgba(8,13,22,0.86)',
-  labelChipBorder:    'rgba(122,160,200,0.35)',
-
-  panelBg:            'rgba(8,13,22,0.92)',
-  panelBorder:        '#243854',
-  legendLabel:        '#8ab4d4',
-  legendText:         '#cdd9e5',
-
-  areaChipBorder:      '#cdd9e5', // dashed border of an area-only ("по області") chip
-  focusOutline:        '#eaf2fb', // dashed oblast-of-interest outline
-  focusCityRing:       '#ffffff',
-  titleDot:            '#ff4444',
+  cityDot:            '#ece9e1',
+  cityLabel:          '#ece9e1',
+  halo:               '#0a0c0b',  // text halo for names drawn straight on the map
+  course:             '#ffffff',  // probable-course dashed line
+  focusOutline:       '#ece9e1',  // dashed oblast-of-interest outline
+  focusCityRing:      '#ffffff',
 };
 
 // ── Leaflet assets (vendored, inlined once per process) ──────────────────────
@@ -222,13 +227,14 @@ export function computeCityFrameKm({ threatsIn = [], threatsNear = [] } = {}) {
 }
 
 /**
- * Per-type counts, names, emoji and colours for the legend and captions.
+ * Per-class counts, names, emoji and colours for the legend and captions.
  * `count` is objects, not markers: a «Група БпЛА (5+)» track adds five.
+ * Keyed by threatClass(): a jet drone is its own line, apart from Shaheds.
  */
 export function computeTypeMeta(threats = []) {
   const typeMeta = {};
   for (const t of threats) {
-    const type = String(t?.type ?? 'unknown').toLowerCase();
+    const type = threatClass(t);
     if (!typeMeta[type]) {
       typeMeta[type] = {
         count: 0,
@@ -251,142 +257,142 @@ export function buildNationalReport({ threats = [], alerts = {}, date = new Date
   return buildCaption(computeTypeMeta(threats), alerts, date);
 }
 
-function buildSkeletonHtml({ js, css }) {
+function buildSkeletonHtml({ js, css, fonts = '' }) {
   const C = MAP_COLORS;
+  const SANS = MAP_FONT_SANS;
+  const MONO = MAP_FONT_MONO;
   return `<!DOCTYPE html>
 <html>
 <head>
 <meta charset="utf-8">
 <style>${css}</style>
+<style>${fonts}</style>
 <style>
   * { margin: 0; padding: 0; box-sizing: border-box; }
   html, body { width: ${PAGE_W}px; height: ${PAGE_H}px; overflow: hidden; background: ${C.bg}; }
+  body { font-family: ${SANS}; color: ${C.text}; }
   #map { width: ${PAGE_W}px; height: ${PAGE_H}px; background: ${C.bg}; }
-  .leaflet-container { background: ${C.bg} !important; }
+  .leaflet-container { background: ${C.bg} !important; font-family: ${SANS}; }
   /* No fade-in: a rendered still must not catch tiles mid-transition (they show
      as a translucent dark rectangle). A loaded tile is opaque immediately. */
   .leaflet-tile { transition: none !important; }
   .leaflet-fade-anim .leaflet-tile { will-change: auto; }
 
+  /* Mono labels: uppercase, tracked out — the panel's own type. */
+  .mono { font-family: ${MONO}; font-weight: 500; text-transform: uppercase; letter-spacing: 0.14em; }
+
+  /* Cities: a small square marker and the name straight on the map, bold
+     uppercase with a dark halo. A halo holds against the translucent alert
+     fills, so no chip is needed. */
   .city-marker { pointer-events: none; }
   .city-dot {
-    position: absolute; left: 0; top: 0; width: 8px; height: 8px; border-radius: 50%;
-    background: ${C.cityDot}; border: 1.5px solid rgba(5,10,20,0.9);
-    box-shadow: 0 0 5px rgba(0,0,0,0.9);
+    position: absolute; left: 0; top: 0; width: 7px; height: 7px;
+    background: ${C.cityDot}; border: 1.5px solid ${C.halo};
   }
-  /* City names sit on top of alert fills as often as on the base map, so the
-     chip does the work a text-shadow can't on saturated red. */
   .city-name {
-    position: absolute; left: 12px; top: -10px;
-    font: 700 15px/1 sans-serif; color: ${C.cityLabel}; white-space: nowrap;
-    letter-spacing: 0.02em;
-    background: ${C.labelChip}; padding: 2px 7px; border-radius: 5px;
-    box-shadow: 0 1px 4px rgba(0,0,0,0.6);
+    position: absolute; left: 12px; top: -9px;
+    font: 700 14px/1 ${SANS}; color: ${C.cityLabel}; white-space: nowrap;
+    text-transform: uppercase; letter-spacing: 0.06em;
+    text-shadow: 0 0 2px ${C.halo}, 0 0 3px ${C.halo}, 0 0 4px ${C.halo}, 1px 1px 0 ${C.halo}, -1px -1px 0 ${C.halo}, 1px -1px 0 ${C.halo}, -1px 1px 0 ${C.halo};
   }
 
-  .threat-emoji {
-    font-size: 30px; line-height: 1; text-align: center;
-    filter: drop-shadow(0 1px 3px rgba(0,0,0,0.9));
+  /* Target: the silhouette filled in its class colour, nose along its course.
+     The shape comes from the icon file used as a mask, so any icon (svg or a
+     picture with a transparent background) becomes a silhouette. The dark
+     outline is a shadow on the wrapper: a filter on the masked element itself
+     would be masked away with the rest. */
+  .tgt-wrap { display: flex; flex-direction: column; align-items: center; }
+  .tgt {
+    position: relative; width: var(--s, 28px); height: var(--s, 28px);
+    filter: drop-shadow(0 0 1px ${C.halo}) drop-shadow(0 0 1px ${C.halo}) drop-shadow(0 0 2px rgba(0,0,0,0.85));
   }
-  .threat-wrap { display: flex; flex-direction: column; align-items: center; }
-
-  /* Marker = the icon on a dark disc ringed in its type's colour. The bare
-     icon looked "clean" in isolation, but with the stock icons (all grey
-     silhouettes) a drone, a missile and a recon plane were the same grey
-     shape, and on a red alert fill none of them stood out — "на карті тяжко
-     розібрати що де". The ring colour is the legend's colour, so the type
-     reads at a glance; the disc keeps the icon legible on any fill. */
-  .threat-icon {
-    position: relative; width: 44px; height: 44px; border-radius: 50%;
-    display: flex; align-items: center; justify-content: center;
-    background: rgba(8,13,22,0.82); border: 3px solid var(--ring, #9aa7b5);
-    box-shadow: 0 0 0 1px rgba(0,0,0,0.75), 0 2px 6px rgba(0,0,0,0.7);
+  .tgt-sil {
+    position: absolute; inset: 0; background: var(--c, #9aa3a0);
+    -webkit-mask-size: contain; mask-size: contain;
+    -webkit-mask-repeat: no-repeat; mask-repeat: no-repeat;
+    -webkit-mask-position: center; mask-position: center;
   }
-  .threat-icon img {
-    width: 30px; height: 30px; object-fit: contain; display: block;
-    filter: drop-shadow(0 1px 1px rgba(0,0,0,0.9));
-  }
-  /* Course: a small arrowhead on the ring, pointing where the threat is
-     heading. Drawn in pixels so it is visible at national zoom too, where a
-     km-long vector is a dot. */
-  .threat-course {
-    position: absolute; left: 50%; top: 50%; width: 0; height: 0; pointer-events: none;
-  }
-  .threat-course::before {
-    content: ''; position: absolute; left: -7px; top: -33px;
-    border-left: 7px solid transparent; border-right: 7px solid transparent;
-    border-bottom: 11px solid var(--ring, #9aa7b5);
-    filter: drop-shadow(0 0 1px rgba(0,0,0,0.9));
-  }
-  /* Group size ("×5") on the national map, where there is no text label. */
-  .threat-count {
-    position: absolute; right: -9px; bottom: -6px;
-    font: 700 11px/1 sans-serif; color: #fff; background: rgba(8,13,22,0.92);
-    border: 1.5px solid var(--ring, #9aa7b5); border-radius: 8px; padding: 2px 4px;
+  /* Group size: a square mono badge in the class colour. */
+  .tgt-n {
+    position: absolute; left: 70%; top: 62%;
+    font: 600 11px/1 ${MONO}; color: ${C.bg}; background: var(--c, #9aa3a0);
+    padding: 2px 3px 2px 3px; border: 1px solid ${C.halo}; white-space: nowrap;
   }
   /* No source has updated the track for a while (threatFreshness.js): still
-     shown — it may still be there — but faded and with a dashed ring, so it
-     never reads as "right now". */
-  .threat-stale { opacity: 0.45; }
-  .threat-stale .threat-icon { border-style: dashed; }
+     shown — it may still be there — but dimmed, so it never reads as "now". */
+  .tgt-stale { opacity: 0.55; }
 
-  .threat-label {
-    margin-top: 4px; font: 700 12px/1.2 sans-serif; color: ${C.threatLabel};
-    white-space: nowrap;
-    background: ${C.labelChip}; border: 1px solid ${C.labelChipBorder};
-    padding: 2px 7px; border-radius: 5px;
-    box-shadow: 0 1px 4px rgba(0,0,0,0.6);
+  /* Region view: a label under each target. Name in the class colour, the
+     place and the age in the secondary text colour. */
+  .tgt-label {
+    margin-top: 3px; white-space: nowrap;
+    font: 600 12px/1.2 ${SANS}; color: ${C.text2};
+    background: rgba(16,20,18,0.92); border: 1px solid ${C.rule2};
+    padding: 2px 6px; border-radius: 2px;
   }
+  .tgt-label b { color: var(--c, ${C.text}); font-weight: 700; }
 
-  .legend {
-    position: fixed; bottom: 18px; right: 18px;
-    background: ${C.panelBg}; border: 1px solid ${C.panelBorder};
-    border-radius: 10px; padding: 11px 15px; z-index: 1000; font-family: sans-serif;
-  }
-  .legend-title { color: ${C.legendLabel}; font-size: 12px; font-weight: bold;
-    text-transform: uppercase; letter-spacing: 0.08em; margin-bottom: 6px; }
-  .legend-item { display: flex; align-items: center; gap: 8px;
-    color: ${C.legendText}; font-size: 13px; margin: 4px 0; }
-  .legend-alert { display: flex; align-items: center; gap: 7px;
-    color: ${C.legendText}; font-size: 13px; margin: 5px 0 0; }
-  .alert-swatch { width: 14px; height: 10px; border-radius: 2px; flex-shrink: 0; }
-  .legend-ring { width: 22px; height: 22px; border-radius: 50%; flex-shrink: 0;
-    display: flex; align-items: center; justify-content: center;
-    background: rgba(8,13,22,0.82); border: 2.5px solid var(--ring, #9aa7b5); }
-  .legend-ring img { width: 14px; height: 14px; object-fit: contain; }
-  .legend-note { color: ${C.legendText}; font-size: 12px; margin: 6px 0 0; opacity: 0.85; }
-  .alert-swatch-red    { background: ${C.redAlertFill}99; border: 1px solid ${C.redAlertBorder}; }
-  .alert-swatch-yellow { background: ${C.yellowAlertFill}99; border: 1px solid ${C.yellowAlertBorder}; }
-
-  /* An area-only track: the sources named an oblast, not a place. A text chip
-     at the oblast's middle, dashed so it never reads as a marker — no icon,
-     no trail, no course. */
+  /* An area-only track: the sources named an oblast, not a place. A dashed
+     mono chip at the oblast's middle — never an icon, an icon is a place. */
   .area-chip {
     position: absolute; left: 0; top: 0; transform: translate(-50%, -50%);
-    font: 700 12px/1.2 sans-serif; color: ${C.threatLabel}; white-space: nowrap;
-    background: ${C.labelChip}; border: 1.5px dashed ${C.areaChipBorder};
-    padding: 3px 8px; border-radius: 6px;
-    box-shadow: 0 1px 4px rgba(0,0,0,0.6);
+    font: 500 11px/1.2 ${MONO}; text-transform: uppercase; letter-spacing: 0.08em;
+    color: ${C.text}; white-space: nowrap;
+    background: rgba(16,20,18,0.9); border: 1px dashed ${C.text2};
+    padding: 3px 7px; border-radius: 2px;
   }
 
-  .title-bar {
-    position: fixed; top: 12px; left: 50%; transform: translateX(-50%);
-    background: ${C.panelBg}; border: 1px solid ${C.panelBorder};
-    border-radius: 8px; padding: 7px 20px; z-index: 1000;
-    font-family: sans-serif; color: ${C.legendLabel}; font-size: 14px; white-space: nowrap;
-    display: flex; align-items: center; gap: 10px;
+  /* ── Top bar ── */
+  .topbar {
+    position: fixed; top: 0; left: 0; right: 0; height: 44px; z-index: 1000;
+    background: ${C.panel}; border-bottom: 1px solid ${C.rule};
+    display: flex; align-items: center; padding: 0 16px; gap: 18px; white-space: nowrap;
   }
-  .title-dot { width: 8px; height: 8px; border-radius: 50%; background: ${C.titleDot};
-    box-shadow: 0 0 6px ${C.titleDot}; }
+  .brand { font: 700 18px/1 ${SANS}; color: ${C.text}; letter-spacing: 0.01em; }
+  .brand-sub { font-size: 11px; color: ${C.text3}; }
+  .topbar-sep { width: 1px; height: 20px; background: ${C.rule}; }
+  .topbar-spacer { flex: 1; }
+  .led { width: 8px; height: 8px; background: var(--led, ${C.ok}); }
+  .clock { font: 600 15px/1 ${MONO}; color: ${C.text}; letter-spacing: 0.06em; }
+  .clock-tz { font-size: 10px; color: ${C.text3}; margin-left: 6px; }
+  .counters { display: flex; gap: 12px; }
+  .counter { display: flex; align-items: center; gap: 5px; font: 600 13px/1 ${MONO}; color: ${C.text}; }
+  .sq { width: 9px; height: 9px; background: var(--c, ${C.text3}); flex-shrink: 0; }
 
-  /* Tile attribution — required by the OSM/provider terms whenever street
-     tiles are shown. Small but legible, bottom-left, out of the legend's way. */
-  .tiles-attr {
-    position: fixed; bottom: 6px; left: 8px; z-index: 1000;
-    background: ${C.labelChip}; color: ${C.legendText};
-    font-family: sans-serif; font-size: 11px; padding: 2px 7px; border-radius: 4px;
-    opacity: 0.9;
+  /* ── Legend panel ── */
+  .legend {
+    position: fixed; top: 56px; right: 14px; z-index: 1000; width: 224px;
+    background: rgba(16,20,18,0.95); border: 1px solid ${C.rule}; border-radius: 2px;
   }
+  .legend-head {
+    background: ${C.panel2}; border-bottom: 1px solid ${C.rule};
+    padding: 7px 10px; font-size: 11px; color: ${C.text2};
+    display: flex; justify-content: space-between; gap: 14px;
+  }
+  .legend-sec { padding: 6px 10px 7px; }
+  .legend-sec + .legend-sec { border-top: 1px solid ${C.rule}; }
+  .legend-sec-title { font-size: 10px; color: ${C.text3}; margin-bottom: 4px; }
+  .legend-item { display: flex; align-items: center; gap: 8px; margin: 4px 0; font: 500 13px/1.2 ${SANS}; color: ${C.text}; }
+  .legend-item .n { margin-left: auto; padding-left: 12px; font: 600 12px/1 ${MONO}; color: ${C.text}; }
+  .legend-sil { width: 16px; height: 16px; flex-shrink: 0; position: relative; }
+  .legend-key { display: flex; align-items: center; gap: 8px; margin: 4px 0; font: 500 12px/1.2 ${SANS}; color: ${C.text2}; }
+  .key-mark { width: 22px; height: 10px; flex-shrink: 0; display: flex; align-items: center; justify-content: center; }
+  .key-trail { width: 22px; height: 0; border-top: 2px solid ${C.text2}; }
+  .key-course { width: 22px; height: 0; border-top: 2px dashed ${C.course}; }
+  .key-dim { width: 10px; height: 10px; background: ${C.text2}; opacity: 0.55; }
+  .key-n { font: 600 10px/1 ${MONO}; color: ${C.bg}; background: ${C.text2}; padding: 1px 3px; }
+  .swatch { width: 18px; height: 10px; flex-shrink: 0; }
+  .swatch-red    { background: rgba(255,42,38,0.35); border: 1px solid ${C.redAlertBorder}; }
+  .swatch-yellow { background: rgba(255,196,0,0.25); border: 1px solid ${C.yellowAlertBorder}; }
+
+  /* ── Footer ── */
+  .footer {
+    position: fixed; bottom: 0; left: 0; right: 0; height: 22px; z-index: 1000;
+    background: ${C.panel}; border-top: 1px solid ${C.rule};
+    display: flex; align-items: center; padding: 0 16px; gap: 16px;
+    font-size: 10px; color: ${C.text3}; white-space: nowrap;
+  }
+  .footer .attr { margin-left: auto; text-transform: none; letter-spacing: 0.02em; }
 </style>
 <script>${js}</script>
 </head>
@@ -399,13 +405,70 @@ function buildSkeletonHtml({ js, css }) {
 // ── Page-side render function (serialised & sent to Puppeteer) ───────────────
 // NOTE: no outer-scope references allowed — everything must come through `payload`.
 
-function _renderOnPage(payload) {
+async function _renderOnPage(payload) {
   const {
     ukraine, oblasts, raions,
     threats, alertedOblastKeys, alertedRaionKeys, alertLevels, raionsOverAlert, areaChips,
-    typeMeta, iconDataUrls, markerColors = {}, cities, timestamp, focusView, colors, tiles,
+    typeMeta, iconDataUrls, markerColors = {}, cities, clock, focusView, colors, tiles,
   } = payload;
   const C = colors;
+
+  // Text is measured below (label placement), so the web fonts must be in
+  // before anything is laid out. A font that fails to load just falls back.
+  try {
+    await Promise.all([
+      '500 13px "Exo 2"', '700 18px "Exo 2"', '500 11px "IBM Plex Mono"', '600 13px "IBM Plex Mono"',
+    ].map((f) => document.fonts.load(f, 'ЗАГРОЗИ Київ 0')));
+  } catch (e) { /* system fallback */ }
+
+  // Icons come with whatever margin their artist gave them: a missile drawn in
+  // the middle of a 512 px square is a speck at map size. Crop each one to its
+  // shape (alpha bounding box) so every silhouette fills its marker. Square
+  // and centred, so a nose-up icon stays nose-up. Any failure keeps the icon.
+  const cropIcon = (url) => new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const N = 256;
+        const c = document.createElement('canvas');
+        c.width = N; c.height = N;
+        const g = c.getContext('2d');
+        g.drawImage(img, 0, 0, N, N);
+        const d = g.getImageData(0, 0, N, N).data;
+        let x0 = N; let y0 = N; let x1 = -1; let y1 = -1;
+        for (let y = 0; y < N; y++) {
+          for (let x = 0; x < N; x++) {
+            if (d[(y * N + x) * 4 + 3] > 24) {
+              if (x < x0) x0 = x; if (x > x1) x1 = x;
+              if (y < y0) y0 = y; if (y > y1) y1 = y;
+            }
+          }
+        }
+        if (x1 < 0) { resolve(url); return; }
+        const side = Math.max(x1 - x0 + 1, y1 - y0 + 1) * 1.04;
+        const cx = (x0 + x1 + 1) / 2;
+        const cy = (y0 + y1 + 1) / 2;
+        // Drawn a few times around a small circle: the shape grows by ~1 px
+        // at marker size, so a slim missile still has a body to see.
+        const o = document.createElement('canvas');
+        o.width = 128; o.height = 128;
+        const og = o.getContext('2d');
+        const R = 4;
+        for (let k = 0; k < 12; k++) {
+          const a = (k / 12) * Math.PI * 2;
+          og.drawImage(c, cx - side / 2, cy - side / 2, side, side, 8 + R * Math.cos(a), 8 + R * Math.sin(a), 112, 112);
+        }
+        og.drawImage(c, cx - side / 2, cy - side / 2, side, side, 8, 8, 112, 112);
+        resolve(o.toDataURL('image/png'));
+      } catch (e) {
+        resolve(url);
+      }
+    };
+    img.onerror = () => resolve(url);
+    img.src = url;
+  });
+  const icons = {};
+  await Promise.all(Object.keys(iconDataUrls || {}).map(async (k) => { icons[k] = await cropIcon(iconDataUrls[k]); }));
 
   // Mirrors normalizeAlertKey() on the Node side (keep in sync).
   const norm = (v) => String(v ?? '')
@@ -417,6 +480,9 @@ function _renderOnPage(payload) {
     const p = (f && f.properties) || {};
     return norm(p.key ?? p.region ?? p.rayon ?? p.name);
   };
+  const esc = (s) => String(s)
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 
   const oblastSet = new Set(alertedOblastKeys);
   const raionSet = new Set(alertedRaionKeys);
@@ -425,15 +491,13 @@ function _renderOnPage(payload) {
   const raionLevel = (k) => (alertLevels && alertLevels.raion && alertLevels.raion[k]) || 'red';
   const overAlert = new Set(raionsOverAlert || []);
   const fillOf = (level) => (level === 'yellow' ? C.yellowAlertFill : C.redAlertFill);
-  // Yellow at red's opacity turns mustard-brown on the dark base map and stops
-  // reading as "yellow"; a little more of it keeps the two levels nameable.
-  const alphaOf = (level, alpha) => (level === 'yellow' ? alpha + 0.14 : alpha);
   const borderOf = (level) => (level === 'yellow' ? C.yellowAlertBorder : C.redAlertBorder);
 
   // Street tiles (city view only). When present they are the basemap, so the
-  // opaque oblast fill is dropped and the alert fills are softened to let the
+  // opaque land fill is dropped and the alert fills are softened to let the
   // streets — the whole reason for tiles — show through.
   const hasTiles = !!(tiles && tiles.url);
+  const alphaOf = (level) => (level === 'yellow' ? C.yellowAlertAlpha : C.redAlertAlpha) * (hasTiles ? 0.8 : 1);
 
   /* eslint-disable no-undef */
   const map = L.map('map', {
@@ -458,27 +522,30 @@ function _renderOnPage(payload) {
     }).addTo(map);
   }
 
-  // 1. Oblast fills — a whole-oblast alert in its level's colour. Over tiles
-  //    the unalerted fill is dropped entirely and the alert tint is softened.
+  // 1. Land, then whole-oblast alerts in their level's colour on top of it —
+  //    translucent, so the land and the targets read through. (Layers added
+  //    before the view is set are drawn in the order they were added.)
+  if (!hasTiles) {
+    L.geoJSON(oblasts, {
+      style: () => ({ stroke: false, fillColor: C.oblastFill, fillOpacity: 0.96 }),
+    }).addTo(map);
+  }
   L.geoJSON(oblasts, {
-    style: (f) => (oblastSet.has(featKey(f))
-      ? { stroke: false, fillColor: fillOf(oblastLevel(featKey(f))), fillOpacity: alphaOf(oblastLevel(featKey(f)), hasTiles ? 0.28 : 0.42) }
-      : { stroke: false, fillColor: C.oblastFill, fillOpacity: hasTiles ? 0 : 0.94 }),
+    filter: (f) => oblastSet.has(featKey(f)),
+    style: (f) => ({ stroke: false, fillColor: fillOf(oblastLevel(featKey(f))), fillOpacity: alphaOf(oblastLevel(featKey(f))) }),
   }).addTo(map);
 
-  // 2. Raion grid — thin borders for texture. Skipped over tiles, which already
-  //    carry far more detail than a grid would add.
+  // 2. Raion grid — faint lines for texture. Skipped over tiles.
   if (!hasTiles) {
     L.geoJSON(raions, {
-      style: () => ({ color: C.raionGrid, weight: 0.7, opacity: 0.9, fill: false }),
+      style: () => ({ color: C.raionGrid, weight: 0.6, opacity: 1, fill: false }),
     }).addTo(map);
   }
 
-  // 3. Alerted raions — the same level colours as a whole oblast. A raion
-  //    only survives on top of an alerted oblast when it is more severe (red
-  //    inside yellow); painted straight over the yellow it mixes to orange, a
-  //    third colour that means nothing. So the oblast fill is knocked out under
-  //    it first, and its red is the same red as everywhere else.
+  // 3. Alerted raions — same level colours as a whole oblast. A raion only
+  //    survives on top of an alerted oblast when it is more severe (red inside
+  //    yellow); painted straight over the yellow it mixes to orange, a third
+  //    colour that means nothing. So the oblast fill is knocked out under it.
   if (overAlert.size && !hasTiles) {
     L.geoJSON(raions, {
       filter: (f) => overAlert.has(featKey(f)),
@@ -489,31 +556,39 @@ function _renderOnPage(payload) {
     filter: (f) => raionSet.has(featKey(f)),
     style: (f) => {
       const level = raionLevel(featKey(f));
-      return { color: borderOf(level), weight: 1.1, opacity: 0.9, fillColor: fillOf(level), fillOpacity: alphaOf(level, hasTiles ? 0.28 : 0.42) };
+      return { color: borderOf(level), weight: 1, opacity: 0.9, fillColor: fillOf(level), fillOpacity: alphaOf(level) };
     },
   }).addTo(map);
 
-  // 4. Oblast borders above the fills
+  // 4. Oblast borders above the fills: thin and pale, an alerted one in its
+  //    level's colour.
   L.geoJSON(oblasts, {
     style: (f) => (oblastSet.has(featKey(f))
-      ? { color: borderOf(oblastLevel(featKey(f))), weight: 1.8, opacity: 1, fill: false }
-      : { color: C.oblastBorder, weight: 1.15, opacity: 1, fill: false }),
+      ? { color: borderOf(oblastLevel(featKey(f))), weight: 1.6, opacity: 1, fill: false }
+      : { color: C.oblastBorder, weight: 0.9, opacity: 1, fill: false }),
   }).addTo(map);
 
-  // 5. Country outline
+  // 5. Country outline — the brightest, thickest line on the map.
   L.geoJSON(ukraine, {
-    style: () => ({ color: C.countryOutline, weight: 2.4, opacity: 1, fill: false }),
+    style: () => ({ color: C.countryOutline, weight: 2.2, opacity: 1, fill: false }),
   }).addTo(map);
 
-  // Fit the frame: whole country, a single oblast, or a city with surroundings
+  // Fit the frame between the top bar (44 px) and the footer (22 px): whole
+  // country, a single oblast, or a city with its surroundings.
+  // The legend panel sits on the right, under the top bar: the map is framed
+  // in what is left, so the panel never covers a target.
+  const TOP = 44;
+  const BOTTOM = 22;
+  const LEGEND = 246;
+  const pad = (side, vert) => ({ paddingTopLeft: [side, TOP + vert], paddingBottomRight: [side + LEGEND, BOTTOM + vert], animate: false });
   let focusFeature = null;
   if (focusView && focusView.kind === 'oblast') {
     focusFeature = ((oblasts && oblasts.features) || []).find((f) => featKey(f) === focusView.key) || null;
   }
   if (focusFeature) {
-    map.fitBounds(L.geoJSON(focusFeature).getBounds(), { padding: [64, 64], animate: false });
+    map.fitBounds(L.geoJSON(focusFeature).getBounds(), pad(64, 40));
     L.geoJSON(focusFeature, {
-      style: () => ({ color: C.focusOutline, weight: 2.6, opacity: 0.95, fill: false, dashArray: '6 4' }),
+      style: () => ({ color: C.focusOutline, weight: 2.2, opacity: 0.9, fill: false, dashArray: '6 4' }),
     }).addTo(map);
   } else if (focusView && focusView.kind === 'city') {
     // frameKm is the adaptive half-extent (tight around the city + its
@@ -523,127 +598,102 @@ function _renderOnPage(payload) {
     const dLon = halfKm / (111.32 * Math.cos((focusView.lat * Math.PI) / 180));
     map.fitBounds(
       [[focusView.lat - dLat, focusView.lon - dLon], [focusView.lat + dLat, focusView.lon + dLon]],
-      { padding: [56, 56], animate: false }
+      pad(56, 36)
     );
     L.circleMarker([focusView.lat, focusView.lon], {
-      radius: 11, color: C.focusCityRing, weight: 2, opacity: 0.95, fill: false, dashArray: '2 3',
+      radius: 11, color: C.focusCityRing, weight: 1.6, opacity: 0.9, fill: false, dashArray: '2 3',
     }).addTo(map);
   } else {
-    map.fitBounds(L.geoJSON(ukraine).getBounds(), { padding: [26, 26], animate: false });
+    map.fitBounds(L.geoJSON(ukraine).getBounds(), pad(20, 12));
   }
 
   // 6. City labels (below threat markers)
-  cities.forEach((c) => {
-    L.marker([c.lat, c.lon], {
-      interactive: false,
-      keyboard: false,
-      zIndexOffset: -1000,
-      icon: L.divIcon({
-        className: 'city-marker',
-        iconSize: [0, 0],
-        iconAnchor: [4, 4],
-        html: '<div class="city-dot"></div><div class="city-name">' + c.name + '</div>',
-      }),
-    }).addTo(map);
-  });
-
-  // 6b. Focused city label, if the city is not in the standard label list
+  const cityMarker = (name, z) => L.marker(name.at, {
+    interactive: false,
+    keyboard: false,
+    zIndexOffset: z,
+    icon: L.divIcon({
+      className: 'city-marker',
+      iconSize: [0, 0],
+      iconAnchor: [4, 4],
+      html: '<div class="city-dot"></div><div class="city-name">' + esc(name.text) + '</div>',
+    }),
+  }).addTo(map);
+  cities.forEach((c) => cityMarker({ at: [c.lat, c.lon], text: c.name }, -1000));
+  // Focused city label, if the city is not in the standard label list
   if (focusView && focusView.kind === 'city' && !cities.some((c) => c.name === focusView.name)) {
-    L.marker([focusView.lat, focusView.lon], {
-      interactive: false,
-      keyboard: false,
-      zIndexOffset: -900,
-      icon: L.divIcon({
-        className: 'city-marker',
-        iconSize: [0, 0],
-        iconAnchor: [4, 4],
-        html: '<div class="city-dot"></div><div class="city-name">' + focusView.name + '</div>',
-      }),
-    }).addTo(map);
+    cityMarker({ at: [focusView.lat, focusView.lon], text: focusView.name }, -900);
   }
 
-  // 6c. Focused mode: flight trails + course vectors. NEPTUN positions are
-  //     precise, so the past track and an arrow of the current heading make
-  //     it obvious over which locality a threat flies and where it's going.
   // Shrunk slightly so a marker right on the edge — whose label would be
   // sliced by the canvas — counts as outside.
   const viewBounds = map.getBounds().pad(-0.03);
   const inView = (t) => viewBounds.contains([t.lat, t.lon]);
+  const visible = threats.filter((t) => typeof t.lat === 'number' && typeof t.lon === 'number' && inView(t));
 
-  const kmToDeg = (lat, km) => [km / 110.574, km / (111.32 * Math.cos((lat * Math.PI) / 180))];
-  threats.forEach((t) => {
-    if (typeof t.lat !== 'number' || typeof t.lon !== 'number' || !inView(t)) return;
-    const color = markerColors[t.type] || (typeMeta[t.type] && typeMeta[t.type].color) || '#9aa7b5';
+  const size = focusView ? 30 : 26;
+  const courseLen = !focusView ? 46 : focusView.kind === 'city' ? 84 : 66;
+  // Types whose icon has no nose (a quadcopter, a question mark): course is
+  // shown by the dashed line alone, the icon is not turned.
+  const NO_NOSE = { fpv: 1, unknown: 1 };
+  const colorOf = (t) => markerColors[t.cls] || (typeMeta[t.cls] && typeMeta[t.cls].color) || '#9aa3a0';
+
+  // 6c. Where it has been and where it is likely going. The trail is a solid
+  //     line in the class colour on a dark casing (so it holds over a yellow
+  //     fill); the probable course is a white dashed line drawn a fixed number
+  //     of pixels long, so it reads the same at every zoom.
+  let drewTrail = false;
+  let drewCourse = false;
+  visible.forEach((t) => {
+    const color = colorOf(t);
+    const op = t.stale ? 0.55 : 1;
     if (Array.isArray(t.trail) && t.trail.length) {
-      L.polyline(t.trail.concat([[t.lat, t.lon]]), {
-        color, weight: 2, opacity: 0.55, dashArray: '2 5', interactive: false,
-      }).addTo(map);
-      t.trail.forEach((p) => {
-        L.circleMarker(p, {
-          radius: 2, color, weight: 1, fillColor: color, fillOpacity: 0.8, opacity: 0.8, interactive: false,
-        }).addTo(map);
-      });
+      const line = t.trail.concat([[t.lat, t.lon]]);
+      L.polyline(line, { color: C.halo, weight: 4.5, opacity: 0.75 * op, interactive: false, lineJoin: 'round' }).addTo(map);
+      L.polyline(line, { color, weight: 2, opacity: 0.95 * op, interactive: false, lineJoin: 'round' }).addTo(map);
+      drewTrail = true;
     }
-    // The km-long course vector only means something zoomed in; nationally
-    // the marker's own arrowhead shows the course.
-    if (focusView && typeof t.heading === 'number') {
+    if (typeof t.heading === 'number') {
       const rad = (t.heading * Math.PI) / 180;
-      const [vLat, vLon] = kmToDeg(t.lat, 7);
-      const tip = [t.lat + vLat * Math.cos(rad), t.lon + vLon * Math.sin(rad)];
-      const barb = (offsetDeg) => {
-        const r = ((t.heading + 180 + offsetDeg) * Math.PI) / 180;
-        const [bLat, bLon] = kmToDeg(tip[0], 2.4);
-        return [tip[0] + bLat * Math.cos(r), tip[1] + bLon * Math.sin(r)];
-      };
-      L.polyline([[t.lat, t.lon], tip], { color, weight: 2.5, opacity: 0.9, interactive: false }).addTo(map);
-      L.polyline([barb(-32), tip, barb(32)], { color, weight: 2.5, opacity: 0.9, interactive: false }).addTo(map);
+      const dx = Math.sin(rad);
+      const dy = -Math.cos(rad);
+      const p = map.latLngToContainerPoint([t.lat, t.lon]);
+      const from = map.containerPointToLatLng([p.x + dx * (size / 2 + 3), p.y + dy * (size / 2 + 3)]);
+      const to = map.containerPointToLatLng([p.x + dx * courseLen, p.y + dy * courseLen]);
+      L.polyline([from, to], { color: C.halo, weight: 3.6, opacity: 0.6 * op, interactive: false }).addTo(map);
+      L.polyline([from, to], { color: C.course, weight: 1.6, opacity: 0.95 * op, dashArray: '5 4', interactive: false }).addTo(map);
+      drewCourse = true;
     }
   });
 
-  // 7. Threat markers — just the icon, no disc or ring around it. The icon art
-  //    carries its own colour, so a wrapper only cluttered the map. In focused
-  //    (region) mode the marker also carries a text label.
-  // Fast, dangerous types on top: a ballistic missile must never sit under a
-  // cluster of drones.
-  const SEVERITY = { ballistic: 5, missile: 4, kab: 3, mig31k: 3, uav: 2, fpv: 2, recon: 1 };
-  threats.forEach((t) => {
-    if (typeof t.lat !== 'number' || typeof t.lon !== 'number' || !inView(t)) return;
-    const meta = typeMeta[t.type] || {};
-    const ring = markerColors[t.type] || meta.color || '#9aa7b5';
-    const iconUrl = iconDataUrls[t.type] || iconDataUrls.unknown;
-    const inner = iconUrl
-      ? '<img src="' + iconUrl + '" alt="">'
-      : '<div class="threat-emoji">' + (meta.emoji || '❓') + '</div>';
-    const course = typeof t.heading === 'number'
-      ? '<div class="threat-course" style="transform:rotate(' + Math.round(t.heading) + 'deg)"></div>'
+  // 7. Targets. Fast, dangerous classes on top: a ballistic missile must never
+  //    sit under a cluster of drones.
+  const SEVERITY = { ballistic: 5, missile: 4, jet: 4, kab: 3, mig31k: 3, uav: 2, fpv: 2, recon: 1 };
+  const silOf = (cls) => icons[cls] || icons.unknown || '';
+  const silStyle = (url, deg) => (deg ? 'transform:rotate(' + deg + 'deg);' : '')
+    + (url ? '-webkit-mask-image:url(' + url + ');mask-image:url(' + url + ')' : '');
+  let drewGroup = false;
+  visible.forEach((t) => {
+    const color = colorOf(t);
+    const hasOwnIcon = !!icons[t.cls];
+    const deg = typeof t.heading === 'number' && hasOwnIcon && !NO_NOSE[t.cls] ? Math.round(t.heading) : 0;
+    const count = t.count > 1 ? '<div class="tgt-n">×' + t.count + '</div>' : '';
+    if (count) drewGroup = true;
+    const body = '<div class="tgt"><div class="tgt-sil" style="' + silStyle(silOf(t.cls), deg) + '"></div>' + count + '</div>';
+    const label = t.labelName
+      ? '<div class="tgt-label"><b>' + t.labelName + '</b>' + (t.labelMeta ? ' · ' + t.labelMeta : '') + '</div>'
       : '';
-    const count = !t.label && t.count > 1 ? '<div class="threat-count">×' + t.count + '</div>' : '';
-    const marker = '<div class="threat-icon" style="--ring:' + ring + '">' + inner + course + count + '</div>';
-    const wrapClass = 'threat-wrap' + (t.stale ? ' threat-stale' : '');
-
-    const icon = t.label
-      ? L.divIcon({
-        className: '',
-        iconSize: [220, 76],
-        iconAnchor: [110, 22],
-        html: '<div class="' + wrapClass + '" style="--ring:' + ring + '">' + marker + '<div class="threat-label">' + t.label + '</div></div>',
-      })
-      : L.divIcon({
-        className: '',
-        iconSize: [44, 44],
-        iconAnchor: [22, 22],
-        html: '<div class="' + wrapClass + '">' + marker + '</div>',
-      });
-
-    const z = 1000 + (SEVERITY[t.type] || 0) * 10 - (t.stale ? 100 : 0);
+    const html = '<div class="tgt-wrap' + (t.stale ? ' tgt-stale' : '') + '" style="--c:' + color + ';--s:' + size + 'px">' + body + label + '</div>';
+    const icon = label
+      ? L.divIcon({ className: '', iconSize: [260, size + 26], iconAnchor: [130, size / 2], html })
+      : L.divIcon({ className: '', iconSize: [size, size], iconAnchor: [size / 2, size / 2], html });
+    const z = 1000 + (SEVERITY[t.cls] || 0) * 10 - (t.stale ? 100 : 0);
     L.marker([t.lat, t.lon], { interactive: false, keyboard: false, zIndexOffset: z, icon }).addTo(map);
   });
 
-  // 7b. Area-only tracks — one text chip per oblast at its middle, which is all
-  //     the feed's lat/lon means for them. Never an icon: an icon is a place.
-  //     Above the markers: during a raid the middle of an oblast is often
-  //     under a cluster of them, and a half-covered marker is still readable
-  //     where "Б▯ЛА · по області" is not.
+  // 7b. Area-only tracks — one chip per oblast at its middle, which is all the
+  //     feed's lat/lon means for them. Above the markers: the middle of an
+  //     oblast is often under a cluster of them during a raid.
   (areaChips || []).forEach((chip) => {
     if (typeof chip.lat !== 'number' || typeof chip.lon !== 'number' || !inView(chip)) return;
     L.marker([chip.lat, chip.lon], {
@@ -655,22 +705,17 @@ function _renderOnPage(payload) {
   });
   /* eslint-enable no-undef */
 
-
-  // Legend — display names for unknown threat types come from the feed's
-  // `title`, i.e. untrusted input: escape anything interpolated into HTML.
-  const esc = (s) => String(s)
-    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
-  const legendItems = Object.keys(typeMeta).map((type) => {
-    const meta = typeMeta[type];
-    const legendUrl = iconDataUrls[type] || iconDataUrls.unknown;
-    const visual = '<div class="legend-ring" style="--ring:' + meta.color + '">'
-      + (legendUrl
-        ? '<img src="' + legendUrl + '" alt="">'
-        : '<span style="font-size:11px;line-height:1">' + meta.emoji + '</span>')
-      + '</div>';
-    return '<div class="legend-item">' + visual + '<span>' + esc(meta.name) + ' ×' + meta.count + '</span></div>';
-  }).join('');
+  // ── Legend ──
+  // Display names for unknown types come from the feed's `title`, i.e.
+  // untrusted input: escaped.
+  const classes = Object.keys(typeMeta);
+  const total = classes.reduce((s, k) => s + typeMeta[k].count, 0);
+  const legendItems = classes.map((cls) => {
+    const meta = typeMeta[cls];
+    return '<div class="legend-item"><div class="legend-sil" style="--c:' + meta.color + '">'
+      + '<div class="tgt-sil" style="' + silStyle(silOf(cls), 0) + '"></div></div>'
+      + '<span>' + esc(meta.name) + '</span><span class="n">' + meta.count + '</span></div>';
+  }).join('') || '<div class="legend-key">Активних цілей не видно</div>';
 
   // One row per level on the map. With no level in the feed at all there is
   // one plain "Тривога" row — the legend doesn't claim a colour it wasn't told.
@@ -679,47 +724,72 @@ function _renderOnPage(payload) {
     ...alertedRaionKeys.map(raionLevel),
   ]);
   const alertRow = (level, text) =>
-    '<div class="legend-alert"><div class="alert-swatch alert-swatch-' + level + '"></div><span>' + text + '</span></div>';
+    '<div class="legend-key"><div class="swatch swatch-' + level + '"></div><span>' + text + '</span></div>';
   const alertRows = !levelsShown.size
     ? ''
     : !(alertLevels && alertLevels.known)
       ? alertRow('red', 'Тривога')
-      : (levelsShown.has('red') ? alertRow('red', 'Тривога — червоний рівень') : '')
-        + (levelsShown.has('yellow') ? alertRow('yellow', 'Тривога — жовтий рівень') : '');
+      : (levelsShown.has('red') ? alertRow('red', 'Червоний рівень') : '')
+        + (levelsShown.has('yellow') ? alertRow('yellow', 'Жовтий рівень') : '');
 
-  const total = Object.keys(typeMeta).reduce((s, k) => s + typeMeta[k].count, 0);
-  const staleNote = threats.some((t) => t.stale && typeof t.lat === 'number' && typeof t.lon === 'number' && inView(t))
-    ? '<div class="legend-note">Бліді — давно без оновлень</div>'
-    : '';
-  const legendHtml = '<div class="legend"><div class="legend-title">Загрози (' + total + ')</div>'
-    + legendItems + alertRows + staleNote + '</div>';
+  // The conventions key lists only what this map actually draws.
+  const keyRow = (mark, text) => '<div class="legend-key"><div class="key-mark">' + mark + '</div><span>' + text + '</span></div>';
+  const keyRows = (drewTrail ? keyRow('<div class="key-trail"></div>', 'Пройдений шлях') : '')
+    + (drewCourse ? keyRow('<div class="key-course"></div>', 'Ймовірний курс') : '')
+    + (drewGroup ? keyRow('<div class="key-n">×3</div>', 'Кілька цілей поруч') : '')
+    + (visible.some((t) => t.stale) ? keyRow('<div class="key-dim"></div>', 'Давно без оновлень') : '');
 
-  const titleHtml = '<div class="title-bar"><div class="title-dot"></div>'
-    + '<span>' + (focusView && focusView.name ? 'NEPTUN — ' + focusView.name : 'NEPTUN — Карта загроз') + '</span>'
-    + '<span style="color:#607a94;font-size:11px">' + timestamp + '</span></div>';
+  const section = (title, rows) => (rows ? '<div class="legend-sec"><div class="legend-sec-title mono">' + title + '</div>' + rows + '</div>' : '');
+  const legendHtml = '<div class="legend"><div class="legend-head mono"><span>Загрози</span><span>' + total + '</span></div>'
+    + '<div class="legend-sec">' + legendItems + '</div>'
+    + section('Тривога', alertRows)
+    + section('Позначення', keyRows)
+    + '</div>';
+
+  // ── Top bar ──
+  const nOblasts = alertedOblastKeys.length;
+  const nRaions = alertedRaionKeys.length;
+  const anyAlert = nOblasts + nRaions > 0;
+  // Always the whole country's count — a region view says so, so it isn't
+  // read as the count for the region.
+  const alertText = (focusView ? 'По Україні · ' : '') + (!anyAlert
+    ? 'Тривог немає'
+    : 'Тривога: ' + [nOblasts ? nOblasts + ' обл.' : '', nRaions ? nRaions + ' р-н' + (nRaions === 1 ? '' : 'ів') : ''].filter(Boolean).join(' · '));
+  // One counter per colour: drones, FPVs and recon planes are one amber class.
+  const byColor = {};
+  classes.forEach((cls) => { byColor[typeMeta[cls].color] = (byColor[typeMeta[cls].color] || 0) + typeMeta[cls].count; });
+  const counters = Object.keys(byColor).map((color) =>
+    '<div class="counter"><div class="sq" style="--c:' + color + '"></div>' + byColor[color] + '</div>').join('');
+  const topHtml = '<div class="topbar">'
+    + '<div class="brand">Карта загроз</div>'
+    + '<div class="brand-sub mono">' + esc(focusView && focusView.name ? focusView.name : 'Україна') + '</div>'
+    + '<div class="topbar-sep"></div>'
+    + '<div class="led" style="--led:' + (anyAlert ? C.bad : C.ok) + '"></div>'
+    + '<div class="brand-sub mono" style="color:' + C.text2 + '">' + alertText + '</div>'
+    + '<div class="topbar-spacer"></div>'
+    + (counters ? '<div class="counters">' + counters + '</div><div class="topbar-sep"></div>' : '')
+    + '<div class="clock">' + esc(clock) + '<span class="clock-tz mono">Київ</span></div>'
+    + '</div>';
 
   // Tile attribution is a licence requirement, not decoration — always shown
-  // when tiles are on. `tiles.attribution` is operator-set config, not feed
-  // input, but escape it anyway before putting it in the DOM.
-  const attrHtml = hasTiles
-    ? '<div class="tiles-attr">' + esc(tiles.attribution || '© OpenStreetMap') + '</div>'
-    : '';
+  // when tiles are on. Operator-set config, but escaped anyway.
+  const footerHtml = '<div class="footer mono"><span>Дані: neptun.in.ua · мапа не замінює офіційних сповіщень</span>'
+    + (hasTiles ? '<span class="attr">' + esc(tiles.attribution || '© OpenStreetMap') + '</span>' : '')
+    + '</div>';
 
-  document.body.insertAdjacentHTML('beforeend', legendHtml + titleHtml + attrHtml);
+  document.body.insertAdjacentHTML('beforeend', legendHtml + topHtml + footerHtml);
 
   // Keep city names readable. Leaflet has no label collision, so a name parked
   // to the right of its dot lands under whatever marker or panel happens to be
-  // there — "Київ" rendered as "в". A half-covered marker is still
-  // identifiable; a half-covered name is noise. So the names move, trying
-  // positions around the dot until one is clear. This runs after the panels
-  // are inserted — they must be in the DOM to be measured as obstacles, or a
-  // name ends up under the legend.
+  // there — "Київ" rendered as "в". So the names move, trying positions around
+  // the dot until one is clear. Runs after the panels are inserted — they must
+  // be in the DOM to be measured as obstacles.
   const rectsOverlap = (a, b) =>
     !(a.right <= b.left || a.left >= b.right || a.bottom <= b.top || a.top >= b.bottom);
   const grow = (r, p) => ({ left: r.left - p, top: r.top - p, right: r.right + p, bottom: r.bottom + p });
 
   const obstacles = [];
-  document.querySelectorAll('.threat-icon, .threat-emoji, .threat-label, .area-chip, .legend, .title-bar').forEach((el) => {
+  document.querySelectorAll('.tgt, .tgt-n, .tgt-label, .area-chip, .legend, .topbar, .footer').forEach((el) => {
     obstacles.push(grow(el.getBoundingClientRect(), 3));
   });
 
@@ -728,21 +798,20 @@ function _renderOnPage(payload) {
     const w = label.offsetWidth;
     const h = label.offsetHeight;
     const positions = [
-      { left: 12, top: -10 },              // default: right of the dot
-      { left: -(w + 10), top: -10 },       // left
-      { left: -(w / 2), top: -(h + 12) },  // above
-      { left: -(w / 2), top: 16 },         // below
-      { left: 12, top: -(h + 14) },        // upper right
-      { left: 12, top: 16 },               // lower right
-      { left: -(w + 10), top: -(h + 14) }, // upper left
-      { left: -(w + 10), top: 16 },        // lower left
-      // Farther out: when a threat marker sits directly on the city, every
-      // close position still lands on the 38 px badge — "Суми" rendered as
-      // "уми". These clear it.
-      { left: 30, top: -10 },
-      { left: -(w + 28), top: -10 },
-      { left: -(w / 2), top: -(h + 30) },
-      { left: -(w / 2), top: 34 },
+      { left: 12, top: -9 },               // default: right of the dot
+      { left: -(w + 10), top: -9 },        // left
+      { left: -(w / 2), top: -(h + 10) },  // above
+      { left: -(w / 2), top: 14 },         // below
+      { left: 12, top: -(h + 12) },        // upper right
+      { left: 12, top: 14 },               // lower right
+      { left: -(w + 10), top: -(h + 12) }, // upper left
+      { left: -(w + 10), top: 14 },        // lower left
+      // Farther out: when a target sits directly on the city, every close
+      // position still lands on it. These clear it.
+      { left: 30, top: -9 },
+      { left: -(w + 28), top: -9 },
+      { left: -(w / 2), top: -(h + 28) },
+      { left: -(w / 2), top: 32 },
     ];
 
     let placed = false;
@@ -761,7 +830,7 @@ function _renderOnPage(payload) {
     if (!placed) {
       // Nowhere clean — keep the conventional position rather than inventing one.
       label.style.left = '12px';
-      label.style.top = '-10px';
+      label.style.top = '-9px';
     }
     placedLabels.push(grow(label.getBoundingClientRect(), 2));
   });
@@ -770,12 +839,9 @@ function _renderOnPage(payload) {
   //
   // With tiles it's timing-sensitive: Leaflet loads tiles in waves, and its
   // 'load' event fires at the end of each wave — screenshotting on the first
-  // one caught a later wave still arriving, showing as a dark rectangle over
-  // the not-yet-painted tiles. So wait until the grid has been quiet for a
-  // beat (no new 'load' for SETTLE_MS), and cap the whole wait so a slow or
-  // unreachable source degrades to a gappy map rather than hanging the render.
-  // (The tile fade-in is also disabled in CSS, so a loaded tile is opaque at
-  // once instead of transitioning through a translucent state.)
+  // one caught a later wave still arriving. So wait until the grid has been
+  // quiet for a beat, and cap the whole wait so a slow or unreachable source
+  // degrades to a gappy map rather than hanging the render.
   if (baseTiles) {
     const SETTLE_MS = 500;
     let settle = null;
@@ -850,63 +916,74 @@ export async function renderNeptunMap({ threats = [], alerts = {}, geo, focus = 
   // it keeps tile traffic to the one view that benefits. null unless configured.
   const tiles = focus && focus.kind === 'city' ? resolveCityTiles() : null;
 
-  // Marker icons: built-in SVG badges (font-independent), overridden by any
-  // user files from the icons/ folder — re-read every render, so icons can be
-  // swapped live without a restart. Ship only icons for types actually present
-  // (plus the `unknown` fallback) to keep the page payload lean.
-  const userIcons = await loadThreatIcons();
-  const allIcons = { ...getDefaultIconDataUrls(THREAT_COLORS), ...userIcons };
+  // Marker silhouettes. Only the shape of an icon is used — the map fills it
+  // with the threat class colour — so the order is: an .svg from the icons/
+  // folder (white, nose up), then the built-in glyph, then any other picture
+  // from icons/ for a type with no glyph. A full-colour picture used as a mask
+  // is a blob (a radar dish becomes a disc), so it never replaces a glyph.
+  // Re-read every render, so icons can be swapped live without a restart.
+  // Ship only what is on the map (plus `unknown`) to keep the payload lean.
+  const userIcons = await loadThreatIcons(undefined, { preferExt: '.svg' });
+  const builtIn = getDefaultSilhouetteDataUrls();
+  const allIcons = { ...builtIn };
+  for (const [type, url] of Object.entries(userIcons)) {
+    if (url.startsWith('data:image/svg+xml') || !builtIn[type]) allIcons[type] = url;
+  }
+  // A jet drone has no icon of its own unless one is dropped in: it borrows the
+  // Shahed's shape, in its own colour.
+  if (!userIcons.jet && allIcons.uav) allIcons.jet = allIcons.uav;
   const iconDataUrls = {};
-  // Every type on the map gets its icon and ring colour, also tracks just
-  // outside the focus area that the legend doesn't count.
+  // Every class on the map gets its icon and colour, also tracks just outside
+  // the focus area that the legend doesn't count.
   const markerColors = {};
   for (const t of threats) {
-    const type = String(t?.type ?? 'unknown').toLowerCase();
-    markerColors[type] = THREAT_COLORS[type] ?? THREAT_COLORS.unknown;
+    const cls = threatClass(t);
+    markerColors[cls] = THREAT_COLORS[cls] ?? THREAT_COLORS.unknown;
   }
-  for (const type of new Set([...Object.keys(typeMeta), ...Object.keys(markerColors), 'unknown'])) {
-    if (allIcons[type]) iconDataUrls[type] = allIcons[type];
+  for (const cls of new Set([...Object.keys(typeMeta), ...Object.keys(markerColors), 'unknown'])) {
+    if (allIcons[cls]) iconDataUrls[cls] = allIcons[cls];
   }
 
   const now = new Date();
-  const timestamp = now.toLocaleTimeString('uk-UA', {
+  const clock = now.toLocaleTimeString('uk-UA', {
     hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Kyiv',
-  }) + ' Kyiv';
+  });
 
-  const [browser, leaflet] = await Promise.all([getOrLaunchBrowser(), getLeafletAssets()]);
+  const [browser, leaflet, fonts] = await Promise.all([getOrLaunchBrowser(), getLeafletAssets(), getMapFontCss()]);
 
   await acquireRenderSlot();
   let page;
   try {
     page = await browser.newPage();
     await page.setViewport({ width: PAGE_W, height: PAGE_H, deviceScaleFactor: 1 });
-    await page.setContent(buildSkeletonHtml(leaflet), { waitUntil: 'load', timeout: 20_000 });
+    await page.setContent(buildSkeletonHtml({ ...leaflet, fonts }), { waitUntil: 'load', timeout: 20_000 });
 
-    // Slim the payload — trails etc. are not needed for markers. In focused
-    // mode every marker gets a text label (type + locality from the feed).
+    // Slim the payload. Course, group size and the trail on every view: the
+    // national map is where the user asks "what is where, and where to". In
+    // focused mode every target also gets a text label (name + place).
     const escapeHtml = (s) => String(s)
       .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
       .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
     const slimThreats = threats.filter((t) => !isAreaOnly(t)).map((t) => {
-      const type = String(t?.type ?? 'unknown').toLowerCase();
-      const entry = { lat: t?.lat, lon: t?.lon, type };
-      // Course and group size on every view: the national map is where the
-      // user asks "what is where", and it had neither.
+      const entry = { lat: t?.lat, lon: t?.lon, cls: threatClass(t) };
       if (Number.isFinite(t?.heading) && t?.destination !== true) entry.heading = t.heading;
       const size = groupSize(t);
       if (size > 1) entry.count = size;
       if (t?.stale === true) entry.stale = true;
+      const trail = (Array.isArray(t?.trail) ? t.trail : [])
+        .map((p) => (Array.isArray(p) ? [p?.[0], p?.[1]] : [p?.lat, p?.lon]))
+        .filter((p) => Number.isFinite(p[0]) && Number.isFinite(p[1]))
+        .slice(-12);
+      if (trail.length) entry.trail = trail;
       if (focus) {
         // "Загроза балістики · Київ" for an advisory, not "Балістика · Київ" —
-        // the label is read as "what is over my city". "×5" for a group.
+        // the label is read as "what is over my city". The group size is on
+        // the badge, the age of a stale track after the place.
         const age = t?.stale === true ? threatAgeMs(t, now.getTime()) : null;
-        const label = `${threatDisplayName(t)}${size > 1 ? ' ×' + size : ''}${t?.locality ? ' · ' + t.locality : ''}${age != null ? ' · ' + formatAge(age) : ''}`.trim();
-        if (label) entry.label = escapeHtml(label);
-        const trail = (Array.isArray(t?.trail) ? t.trail : [])
-          .map((p) => (Array.isArray(p) ? [p?.[0], p?.[1]] : [p?.lat, p?.lon]))
-          .filter((p) => Number.isFinite(p[0]) && Number.isFinite(p[1]))
-          .slice(-12);
-        if (trail.length) entry.trail = trail;
+        const name = entry.cls === 'jet' ? THREAT_NAMES_UA.jet : threatDisplayName(t);
+        if (name) entry.labelName = escapeHtml(name);
+        const meta = [t?.locality, age != null ? formatAge(age) : null].filter(Boolean).join(' · ');
+        if (meta) entry.labelMeta = escapeHtml(meta);
       }
       return entry;
     });
@@ -948,7 +1025,7 @@ export async function renderNeptunMap({ threats = [], alerts = {}, geo, focus = 
       areaChips,
       typeMeta, iconDataUrls, markerColors,
       cities: CITY_LABELS,
-      timestamp,
+      clock,
       focusView,
       colors: MAP_COLORS,
       tiles,
