@@ -18,6 +18,9 @@ import {
   formatSettingsMessage,
   getChatSettingsFile,
   __resetChatSettings,
+  getChatThread,
+  setChatThread,
+  migrateChatSettings,
 } from '../neptun/chatSettings.js';
 import { stripHtml } from '../neptun/telegramFormat.js';
 
@@ -97,5 +100,37 @@ describe('formatSettingsMessage', () => {
 
   it('tells a group who may change it', () => {
     expect(stripHtml(formatSettingsMessage(getChatSettings(1), { isGroup: true }))).toContain('адміністратори');
+  });
+});
+
+describe('forum topics and group migration', () => {
+  it('remembers the topic a chat subscribed from, across a restart', async () => {
+    setChatThread(-100, 7);
+    expect(getChatThread(-100)).toBe(7);
+    await flushChatSettings();
+    __resetChatSettings();
+    await loadChatSettings();
+    expect(getChatThread(-100)).toBe(7);
+    setChatThread(-100, null);
+    expect(getChatThread(-100)).toBeNull();
+  });
+
+  it('ignores a topic id that is not a positive integer', () => {
+    setChatThread(-100, 0);
+    setChatThread(-101, 'x');
+    expect(getChatThread(-100)).toBeNull();
+    expect(getChatThread(-101)).toBeNull();
+  });
+
+  it('moves settings to the new supergroup id', () => {
+    setChatSetting(-1, 'uav', false);
+    migrateChatSettings(-1, -1001);
+    expect(getChatSettings(-1001).uav).toBe(false);
+    expect(getChatSettings(-1).uav).toBe(true);
+  });
+
+  it('keeps launch counts quiet at night by default', () => {
+    expect(isNotifyCategory('nightSilent')).toBe(true);
+    expect(getChatSettings(1).nightSilent).toBe(true);
   });
 });

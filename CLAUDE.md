@@ -54,16 +54,18 @@ renderer — it needs no Telegram token and writes a PNG you can open.
 | `neptun/nightDigest.js` | Facts for a region's night from the log (track tallies by geometry, launch waves, relevant posts), the caption line, the AI prompt body and the no-AI fallback |
 | `neptun/regionMentions.js` | Which regions a channel post mentions, via the resolver; computed once at record time |
 | `neptun/channelPoller.js` | Polls extra public channels through their t.me preview for the night log (never for pushes) |
-| `neptun/chatSettings.js` | Persisted per-chat notification categories; `/settings` |
-| `neptun/chatNotifier.js` | Last filter before fan-out: category settings + per-chat dedupe of the same warning arriving by two routes |
-| `neptun/adminGate.js` | Who may change settings: anyone in private, admins only in groups (cached `getChatMember`) |
+| `neptun/chatSettings.js` | Persisted per-chat notification categories (incl. «Тихо вночі»); `/settings`; the forum topic a chat subscribed from |
+| `neptun/chatNotifier.js` | Last filter before fan-out: category settings + per-chat dedupe of the same warning arriving by two routes; optional per-chat text (`render`) |
+| `neptun/targetDedupe.js` | Per-chat memory of live targets already announced, so a chat subscribed to a city and its oblast hears a missile once per stage |
+| `neptun/quietHours.js` | Kyiv night hours (`QUIET_HOURS`) in which drone-launch counts arrive without sound |
+| `neptun/adminGate.js` | Who may change settings and subscriptions: anyone in private, admins only in groups (cached `getChatMember`) |
 | `neptun/messageRouter.js` | Pure: message text → which reply it asks for |
 | `neptun/keyboards.js` | Inline buttons and their 64-byte callback payloads |
 | `neptun/statusReport.js` | /status — makes the deliberately-silent degradations visible (incl. the API's data age) |
 | `neptun/threatIcons.js`, `defaultIcons.js`, `threatMeta.js` | Marker icons and per-type metadata; `threatNature` tells an advisory from a tracked object; alert levels (`entryAlertLevel`), `isAreaOnly`, `groupSize` |
 | `neptun/telegramFormat.js` | HTML escaping/wrapping for every outbound message; `sanitizeAiHtml` for AI output |
 | `fetchWithTimeout.js` | Every outbound HTTP call goes through this |
-| `telegramSender.js` | Paced, retrying queue for unprompted fan-out (alert notifications) |
+| `telegramSender.js` | Queue for unprompted fan-out: a lane per chat (a 429 holds only that chat), most urgent first, TTL for live targets, send timeout, group→supergroup migration, snapshot/restore for the outbox |
 
 ## Conventions that matter here
 

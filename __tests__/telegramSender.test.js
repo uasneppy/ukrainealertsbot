@@ -8,7 +8,11 @@ import {
   createSender,
   retryAfterMs,
   isDeadChatError,
+  isNoRightsError,
+  isThreadGoneError,
+  migratedToChatId,
   DEFAULT_MIN_INTERVAL_MS,
+  PRIORITY,
 } from '../telegramSender.js';
 
 /** Virtual clock: sleep advances time instantly, so pacing is observable. */
@@ -37,6 +41,30 @@ const flood = (seconds) => {
 const blocked = () => {
   const err = new Error('ETELEGRAM: 403 Forbidden');
   err.response = { body: { error_code: 403, description: 'Forbidden: bot was blocked by the user' } };
+  return err;
+};
+
+const upgraded = (from, to) => {
+  const err = new Error('ETELEGRAM: 400 Bad Request: group chat was upgraded to a supergroup chat');
+  err.response = {
+    body: {
+      error_code: 400,
+      description: 'Bad Request: group chat was upgraded to a supergroup chat',
+      parameters: { migrate_to_chat_id: to },
+    },
+  };
+  return err;
+};
+
+const noRights = () => {
+  const err = new Error('ETELEGRAM: 400 Bad Request: have no rights to send a message');
+  err.response = { body: { error_code: 400, description: 'Bad Request: have no rights to send a message' } };
+  return err;
+};
+
+const threadGone = () => {
+  const err = new Error('ETELEGRAM: 400 Bad Request: message thread not found');
+  err.response = { body: { error_code: 400, description: 'Bad Request: message thread not found' } };
   return err;
 };
 
@@ -75,6 +103,18 @@ describe('isDeadChatError', () => {
     expect(isDeadChatError(new Error('socket hang up'))).toBe(false);
     expect(isDeadChatError({ response: { body: { error_code: 400, description: 'Bad Request: message is too long' } } })).toBe(false);
     expect(isDeadChatError({ response: { body: { error_code: 500, description: 'Internal Server Error' } } })).toBe(false);
+  });
+
+  it('an upgraded group or a muted bot is not a dead chat', () => {
+    // The upgraded group lives on under a new id; a muted bot may be unmuted
+    // tomorrow. Pruning either loses the group's subscriptions for good.
+    expect(isDeadChatError(upgraded(-1, -100))).toBe(false);
+    expect(isDeadChatError(noRights())).toBe(false);
+    expect(isNoRightsError(noRights())).toBe(true);
+    expect(migratedToChatId(upgraded(-1, -100))).toBe(-100);
+    expect(migratedToChatId(blocked())).toBeNull();
+    expect(isThreadGoneError(threadGone())).toBe(true);
+    expect(isThreadGoneError(blocked())).toBe(false);
   });
 });
 
@@ -274,5 +314,200 @@ describe('createSender', () => {
 
     await sender.drain();
     expect(sender.pending()).toBe(0);
+  });
+});
+
+describe('createSender — per-chat lanes', () => {
+  it('a flood-waited chat does not hold up anyone else', async () => {
+    // A 429 for one busy group used to stall the whole serial queue, so a
+    // missile warning for every other chat left a minute late.
+    const clock = makeClock();
+    const sentAt = {};
+    let floods = 0;
+    const sender = createSender({
+      send: async (chatId) => {
+        if (chatId === 1 && floods === 0) {
+          floods += 1;
+          throw flood(30);
+        }
+        sentAt[chatId] = clock.time;
+      },
+      ...clock,
+      log: silence,
+    });
+
+    const results = await Promise.all([sender.sendTo(1, 'a'), sender.sendTo(2, 'b')]);
+
+    expect(results).toEqual(['sent', 'sent']);
+    expect(sentAt[2]).toBeLessThan(1000);
+    expect(sentAt[1]).toBeGreaterThanOrEqual(30_000);
+  });
+
+  it('sends the most urgent message first', async () => {
+    const clock = makeClock();
+    const seen = [];
+    const sender = createSender({
+      send: async (chatId, text) => seen.push(text),
+      maxInFlight: 1,
+      ...clock,
+      log: silence,
+    });
+
+    await Promise.all([
+      sender.sendTo(1, 'event-1', { priority: PRIORITY.event }),
+      sender.sendTo(2, 'event-2', { priority: PRIORITY.event }),
+      sender.sendTo(3, 'target-3', { priority: PRIORITY.target }),
+    ]);
+
+    // event-1 was already on its way; the target overtakes event-2.
+    expect(seen).toEqual(['event-1', 'target-3', 'event-2']);
+  });
+
+  it('keeps one chat in order and paces it to Telegram\'s per-chat limit', async () => {
+    const clock = makeClock();
+    const seen = [];
+    const sender = createSender({
+      send: async (chatId, text) => seen.push([text, clock.time]),
+      ...clock,
+      log: silence,
+    });
+
+    await Promise.all([sender.sendTo(7, 'first'), sender.sendTo(7, 'second')]);
+
+    expect(seen.map(([text]) => text)).toEqual(['first', 'second']);
+    expect(seen[1][1] - seen[0][1]).toBeGreaterThanOrEqual(1000);
+  });
+
+  it('does not send a target warning that has gone stale in the queue', async () => {
+    // "A missile approaching" two minutes late has already arrived or gone.
+    const clock = makeClock();
+    let attempts = 0;
+    const sender = createSender({
+      send: async () => {
+        attempts += 1;
+        throw flood(120);
+      },
+      maxFloodWaitMs: 600_000,
+      ...clock,
+      log: silence,
+    });
+
+    await expect(sender.sendTo(1, 'ракета', { priority: PRIORITY.target, ttlMs: 90_000 })).resolves.toBe('expired');
+    expect(attempts).toBe(1);
+  });
+
+  it('follows a group to its new supergroup id instead of dropping it', async () => {
+    const clock = makeClock();
+    const onMigrate = vi.fn();
+    const onDeadChat = vi.fn();
+    const delivered = [];
+    const sender = createSender({
+      send: async (chatId) => {
+        if (chatId === -1) throw upgraded(-1, -100);
+        delivered.push(chatId);
+      },
+      onMigrate,
+      onDeadChat,
+      ...clock,
+      log: silence,
+    });
+
+    await expect(sender.sendTo(-1, 'тривога')).resolves.toBe('sent');
+    expect(delivered).toEqual([-100]);
+    expect(onMigrate).toHaveBeenCalledWith(-1, -100);
+    expect(onDeadChat).toHaveBeenCalledTimes(0);
+  });
+
+  it('falls back to the main chat when the forum topic is gone', async () => {
+    const clock = makeClock();
+    const onThreadGone = vi.fn();
+    const extras = [];
+    const sender = createSender({
+      send: async (chatId, text, extra) => {
+        extras.push(extra);
+        if (extra?.message_thread_id) throw threadGone();
+      },
+      onThreadGone,
+      ...clock,
+      log: silence,
+    });
+
+    await expect(sender.sendTo(5, 'x', { extra: { message_thread_id: 9 } })).resolves.toBe('sent');
+    expect(extras[1]?.message_thread_id).toBeUndefined();
+    expect(onThreadGone).toHaveBeenCalledWith(5);
+  });
+
+  it('keeps a muted group subscribed until refusals have lasted days', async () => {
+    const clock = makeClock();
+    const onDeadChat = vi.fn();
+    const sender = createSender({
+      send: async () => {
+        throw noRights();
+      },
+      onDeadChat,
+      softDeadAfterMs: 3 * 24 * 3600_000,
+      ...clock,
+      log: silence,
+    });
+
+    await expect(sender.sendTo(3, 'a')).resolves.toBe('failed');
+    expect(onDeadChat).toHaveBeenCalledTimes(0);
+
+    clock.advance(3 * 24 * 3600_000);
+    await expect(sender.sendTo(3, 'b')).resolves.toBe('dropped');
+    expect(onDeadChat).toHaveBeenCalledTimes(1);
+  });
+
+  it('a send that never settles times out instead of holding its slot', async () => {
+    const clock = makeClock();
+    const sender = createSender({
+      send: () => new Promise(() => {}),
+      sendTimeoutMs: 20,
+      maxRetries: 0,
+      ...clock,
+      log: silence,
+    });
+
+    await expect(sender.sendTo(1, 'x')).resolves.toBe('failed');
+  });
+
+  it('drain() gives up after timeoutMs so shutdown is bounded', async () => {
+    const clock = makeClock();
+    const sender = createSender({
+      send: () => new Promise(() => {}),
+      sendTimeoutMs: 0,
+      ...clock,
+      log: silence,
+    });
+
+    sender.sendTo(1, 'x');
+    await expect(sender.drain({ timeoutMs: 20 })).resolves.toBe(false);
+  });
+
+  it('snapshot() and restore() carry a backlog across a restart', async () => {
+    const clock = makeClock();
+    const stuck = createSender({
+      send: () => new Promise(() => {}),
+      sendTimeoutMs: 0,
+      maxInFlight: 1,
+      ...clock,
+      log: silence,
+    });
+    stuck.sendTo(1, 'in flight');
+    stuck.sendTo(2, 'waiting', { priority: PRIORITY.alert, extra: { message_thread_id: 4 } });
+    await Promise.resolve();
+
+    const saved = JSON.parse(JSON.stringify(stuck.snapshot()));
+    expect(saved.map((entry) => entry.text)).toEqual(['waiting']);
+
+    const seen = [];
+    const fresh = createSender({
+      send: async (chatId, text, extra) => seen.push([chatId, text, extra?.message_thread_id]),
+      ...clock,
+      log: silence,
+    });
+    expect(fresh.restore(saved)).toBe(1);
+    await fresh.drain();
+    expect(seen).toEqual([[2, 'waiting', 4]]);
   });
 });

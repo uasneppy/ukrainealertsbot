@@ -77,3 +77,25 @@ describe('createChatNotifier', () => {
     expect(sendTo).toHaveBeenCalledTimes(2);
   });
 });
+
+describe('per-chat text and send options', () => {
+  it('renders each chat\'s own text and skips a chat with nothing new', () => {
+    const { notifier, sendTo } = make();
+    const result = notifier.deliver({
+      category: 'targets',
+      text: 'unused',
+      chatIds: ['1', '2'],
+      render: (id) => (id === '1' ? 'для 1' : null),
+      sendOpts: { priority: 0 },
+    });
+    expect(sendTo).toHaveBeenCalledTimes(1);
+    expect(sendTo).toHaveBeenCalledWith('1', 'для 1', { priority: 0 });
+    expect(result).toMatchObject({ sent: ['1'], deduped: ['2'] });
+  });
+
+  it('keeps the two-argument call when no options are given', () => {
+    const { notifier, sendTo } = make();
+    notifier.deliver({ category: 'uav', text: 'x', chatIds: ['1'] });
+    expect(sendTo.mock.calls[0]).toEqual(['1', 'x']);
+  });
+});

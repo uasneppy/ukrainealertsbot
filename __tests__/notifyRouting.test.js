@@ -4,7 +4,19 @@
  */
 import { describe, it, expect } from 'vitest';
 
-import { advisoryRoute, parseListEnv, formatSubscribeReply, formatSubscriptionList, formatHelp, OFFICIAL_ALERTS_NOTE } from '../bot.js';
+import {
+  advisoryRoute,
+  parseListEnv,
+  formatSubscribeReply,
+  formatSubscriptionList,
+  formatHelp,
+  OFFICIAL_ALERTS_NOTE,
+  threatRoute,
+  eventPriority,
+  formatSubscribeStatus,
+} from '../bot.js';
+import { PRIORITY } from '../telegramSender.js';
+import { resolveRegion } from '../neptun/regionResolver.js';
 import { stripHtml } from '../neptun/telegramFormat.js';
 
 describe('advisoryRoute', () => {
@@ -59,5 +71,55 @@ describe('not an official warning system', () => {
   it('keeps the help text valid Telegram HTML', () => {
     // "<регіон>" unescaped would make Telegram reject the whole message.
     expect(formatHelp()).not.toMatch(/<регіон>/);
+  });
+});
+
+describe('threatRoute', () => {
+  it('files a live ballistic missile under «Балістика», everything else under targets', () => {
+    expect(threatRoute('ballistic')).toBe('ballistic');
+    expect(threatRoute('Ballistic')).toBe('ballistic');
+    expect(threatRoute('missile')).toBe('targets');
+    expect(threatRoute('kab')).toBe('targets');
+    expect(threatRoute(undefined)).toBe('targets');
+  });
+});
+
+describe('eventPriority', () => {
+  it('puts launches minutes from impact ahead of launch counts', () => {
+    expect(eventPriority('ballistic')).toBe(PRIORITY.alert);
+    expect(eventPriority('mig31k')).toBe(PRIORITY.alert);
+    expect(eventPriority('uav')).toBe(PRIORITY.event);
+    expect(eventPriority('strategic')).toBe(PRIORITY.event);
+  });
+});
+
+describe('formatSubscribeStatus', () => {
+  it('says nothing without fresh data', () => {
+    expect(formatSubscribeStatus(null)).toBe('');
+  });
+
+  it('says when there is no alert', () => {
+    expect(formatSubscribeStatus({ alertActive: false })).toContain('тривоги немає');
+  });
+
+  it('names a running alert, its level only when the feed stated it, and when it began', () => {
+    const since = '2026-12-16T10:05:00Z'; // 12:05 Kyiv
+    const red = stripHtml(formatSubscribeStatus({ alertActive: true, alertScope: 'oblast', alertSince: since, alertLevel: 'red', alertLevelKnown: true }));
+    expect(red).toContain('🔴');
+    expect(red).toContain('тривога з 12:05');
+    const unknown = formatSubscribeStatus({ alertActive: true, alertScope: 'oblast', alertSince: since, alertLevel: 'red', alertLevelKnown: false });
+    expect(unknown).toContain('🚨');
+    expect(unknown).not.toContain('🔴');
+  });
+
+  it('says when only some districts are under alert', () => {
+    expect(stripHtml(formatSubscribeStatus({ alertActive: true, alertScope: 'raions', alertSince: '' }))).toContain('в окремих районах області');
+  });
+
+  it('goes right under the confirmation in the /subscribe reply', () => {
+    const region = resolveRegion('київ');
+    const text = stripHtml(formatSubscribeReply({ ok: true, region }, 'київ', '🟢 Зараз тривоги немає.'));
+    expect(text.split('\n')[1]).toBe('🟢 Зараз тривоги немає.');
+    expect(stripHtml(formatSubscribeReply({ ok: true, region }, 'київ')).split('\n')[1]).toBe('');
   });
 });

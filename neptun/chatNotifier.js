@@ -47,9 +47,13 @@ export function createChatNotifier({
    * @param {string}   opts.text
    * @param {string[]} opts.chatIds
    * @param {string}   [opts.key]     dedupe key; omit for messages that must always go
+   * @param {Function} [opts.render]  (chatId) => text | null — per-chat text, for
+   *                                  messages whose content depends on what that
+   *                                  chat was already told; null skips the chat
+   * @param {object}   [opts.sendOpts] passed through to sendTo (priority, ttl, …)
    * @returns {{ sent: string[], muted: string[], deduped: string[] }}
    */
-  function deliver({ category, text, chatIds = [], key = null }) {
+  function deliver({ category, text, chatIds = [], key = null, render = null, sendOpts = null }) {
     const t = now();
     const result = { sent: [], muted: [], deduped: [] };
     const base = key && key.includes('|') ? key.slice(0, key.indexOf('|')) : null;
@@ -69,7 +73,13 @@ export function createChatNotifier({
         }
         record(id, key, t);
       }
-      sendTo(id, text);
+      const body = render ? render(id) : text;
+      if (body == null) {
+        result.deduped.push(id);
+        continue;
+      }
+      if (sendOpts) sendTo(id, body, sendOpts);
+      else sendTo(id, body);
       result.sent.push(id);
     }
     return result;

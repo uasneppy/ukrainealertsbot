@@ -35,6 +35,10 @@ export const NOTIFY_CATEGORIES = Object.freeze([
   { key: 'strategic', emoji: '✈️', label: 'Стратегічна авіація',   hint: 'зліт Ту-95/Ту-160 і пуски крилатих ракет' },
   { key: 'kalibr',    emoji: '🚢', label: '«Калібри»',             hint: 'носії в морі та пуски' },
   { key: 'uav',       emoji: '🛵', label: 'Пуски БпЛА',            hint: 'старт ударних дронів і їх кількість' },
+  // Not a kind of message but how one arrives: a launch count at 2 a.m. is
+  // news for the morning, not a reason to wake. On by default; tonight's
+  // alerts and targets still ring — only the launch counts go quiet.
+  { key: 'nightSilent', emoji: '🌙', label: 'Тихо вночі',          hint: 'уночі пуски БпЛА приходять без звуку; тривоги й цілі — як завжди' },
 ]);
 
 const CATEGORY_KEYS = new Set(NOTIFY_CATEGORIES.map((c) => c.key));
@@ -49,11 +53,17 @@ export function getChatSettingsFile() {
 
 /** chatId (string) → { [category]: false } — overrides only. */
 let _chats = new Map();
+/**
+ * chatId (string) → forum topic id the chat subscribed from. In a forum group
+ * a message without a topic lands in «General», which many groups close or
+ * mute; the alerts belong where the subscription was made.
+ */
+let _threads = new Map();
 let _writeChain = Promise.resolve();
 
 function persist() {
   const snapshot = JSON.stringify(
-    { version: FORMAT_VERSION, chats: Object.fromEntries(_chats) },
+    { version: FORMAT_VERSION, chats: Object.fromEntries(_chats), threads: Object.fromEntries(_threads) },
     null,
     2
   );
@@ -78,6 +88,7 @@ export function flushChatSettings() {
 /** Resets in-memory state (tests only). */
 export function __resetChatSettings() {
   _chats = new Map();
+  _threads = new Map();
   _writeChain = Promise.resolve();
 }
 
@@ -90,6 +101,9 @@ export async function loadChatSettings() {
         ([key, value]) => CATEGORY_KEYS.has(key) && value === false
       );
       if (entries.length) _chats.set(String(chatId), Object.fromEntries(entries));
+    }
+    for (const [chatId, threadId] of Object.entries(data?.threads ?? {})) {
+      if (Number.isInteger(threadId) && threadId > 0) _threads.set(String(chatId), threadId);
     }
     console.log(`[chat-settings] Loaded ${_chats.size} chat(s)`);
   } catch (err) {
@@ -118,6 +132,41 @@ export function setChatSetting(chatId, key, enabled) {
   else _chats.delete(id);
   persist();
   return getChatSettings(id);
+}
+
+/** The forum topic to post into, or null for the chat itself. */
+export function getChatThread(chatId) {
+  return _threads.get(String(chatId)) ?? null;
+}
+
+/** Remembers (or with null, forgets) the topic a chat's alerts go to. */
+export function setChatThread(chatId, threadId) {
+  const id = String(chatId);
+  const value = Number.isInteger(threadId) && threadId > 0 ? threadId : null;
+  if ((_threads.get(id) ?? null) === value) return;
+  if (value == null) _threads.delete(id);
+  else _threads.set(id, value);
+  persist();
+}
+
+/** Moves settings and topic to a group's new supergroup id (see subscriptions.migrateChat). */
+export function migrateChatSettings(oldChatId, newChatId) {
+  const from = String(oldChatId);
+  const to = String(newChatId);
+  if (from === to) return;
+  let changed = false;
+  if (_chats.has(from)) {
+    if (!_chats.has(to)) _chats.set(to, _chats.get(from));
+    _chats.delete(from);
+    changed = true;
+  }
+  if (_threads.has(from)) {
+    // A plain group has no topics; a thread id can't carry over meaningfully,
+    // but keep one the new id already has.
+    _threads.delete(from);
+    changed = true;
+  }
+  if (changed) persist();
 }
 
 export function toggleChatSetting(chatId, key) {
