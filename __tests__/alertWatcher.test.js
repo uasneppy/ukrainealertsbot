@@ -722,3 +722,225 @@ describe('destination-flagged targets', () => {
     expect(text).toContain('у районі Обухів');
   });
 });
+
+describe('notification policy fixes', () => {
+  const KYIV = resolveRegion('київ');
+  const NO_ALERTS = { oblasts: [], raions: [] };
+  const missile = (id, lat, lon, extra = {}) => ({ id, type: 'missile', title: 'Ракета', lat, lon, ...extra });
+  const yellowOblast = () => ({
+    oblasts: [{ key: 'київська', name: 'київська', since: '2026-07-20T10:00:00Z', level: 'yellow' }],
+    raions: [],
+  });
+
+  function boxWatcher({ regions, snapshot, initialStates = null, lastAliveAt = null, staleStateMs, clock: start = 10_000_000 } = {}) {
+    const notify = vi.fn();
+    let clock = start;
+    const box = { snapshot: snapshot ?? { threats: [], alerts: NO_ALERTS }, regions };
+    const watcher = createAlertWatcher({
+      getSnapshot: () => box.snapshot,
+      getGeo: async () => GEO,
+      notify,
+      initialStates,
+      lastAliveAt,
+      staleStateMs,
+      confirmOffMs: 30_000,
+      listRegions: () => box.regions,
+      now: () => clock,
+    });
+    return { watcher, notify, box, advance: (ms) => { clock += ms; }, now: () => clock };
+  }
+  const kinds = (result, kind) => result.announced.filter((a) => a.kind === kind);
+
+  it('reconciles after a short outage even if the region has been quiet for days', async () => {
+    // The state's `at` is the last transition. A region quiet since yesterday
+    // has an old `at` and perfectly current state; an alert that began during
+    // a two-minute deploy must still go out.
+    const { watcher } = boxWatcher({
+      regions: [{ region: KYIV_OBLAST, chatIds: ['1'] }],
+      initialStates: { [KYIV_OBLAST.cacheKey]: { confirmed: false, at: 0 } },
+      lastAliveAt: 10_000_000 - 120_000,
+      staleStateMs: 6 * 3600_000,
+      snapshot: { threats: [], alerts: alertsFor('київська') },
+    });
+
+    const result = await watcher.tick();
+    expect(kinds(result, 'alert')[0]).toMatchObject({ active: true, missedWhileDown: true });
+  });
+
+  it('does not reconcile after a long outage, however recent the remembered state', async () => {
+    const { watcher, notify } = boxWatcher({
+      regions: [{ region: KYIV_OBLAST, chatIds: ['1'] }],
+      initialStates: { [KYIV_OBLAST.cacheKey]: { confirmed: false, at: 10_000_000 - 60_000 } },
+      lastAliveAt: 10_000_000 - 7 * 3600_000,
+      staleStateMs: 6 * 3600_000,
+      snapshot: { threats: [], alerts: alertsFor('київська') },
+    });
+
+    await watcher.tick();
+    expect(notify).not.toHaveBeenCalled();
+  });
+
+  it('uses the remembered state only on the first tick after boot', async () => {
+    // A region first subscribed an hour after the restart is not a region the
+    // bot was watching when it went down.
+    const { watcher, notify, box, advance } = boxWatcher({
+      regions: [{ region: KYIV, chatIds: ['1'] }],
+      initialStates: { [KYIV_OBLAST.cacheKey]: { confirmed: false, at: 10_000_000 - 60_000 } },
+      lastAliveAt: 10_000_000 - 60_000,
+      snapshot: { threats: [], alerts: alertsFor('київська') },
+    });
+
+    await watcher.tick();
+    advance(3600_000);
+    box.regions = [...box.regions, { region: KYIV_OBLAST, chatIds: ['2'] }];
+    const result = await watcher.tick();
+
+    expect(kinds(result, 'alert')).toHaveLength(0);
+    expect(notify).not.toHaveBeenCalled();
+  });
+
+  it('a region re-subscribed after its alert ended starts fresh — no late відбій', async () => {
+    const { watcher, notify, box, advance } = boxWatcher({
+      regions: [{ region: KYIV_OBLAST, chatIds: ['1'] }],
+    });
+    await watcher.tick(); // seed: quiet
+    box.snapshot = { threats: [], alerts: alertsFor('київська') };
+    advance(1000);
+    await watcher.tick(); // тривога
+    expect(notify).toHaveBeenCalledTimes(1);
+
+    box.regions = []; // unsubscribed
+    advance(1000);
+    await watcher.tick();
+    box.snapshot = { threats: [], alerts: NO_ALERTS }; // the alert ends while nobody listens
+    advance(5 * 3600_000);
+    box.regions = [{ region: KYIV_OBLAST, chatIds: ['1'] }];
+    await watcher.tick();
+    advance(40_000);
+    await watcher.tick();
+
+    expect(notify).toHaveBeenCalledTimes(1);
+  });
+
+  it('a missing level on a running yellow alert is not "посилено до червоного"', async () => {
+    const { watcher, notify, box, advance } = boxWatcher({ regions: [{ region: KYIV_OBLAST, chatIds: ['1'] }] });
+    await watcher.tick();
+    box.snapshot = { threats: [], alerts: yellowOblast() };
+    advance(1000);
+    await watcher.tick();
+    expect(notify).toHaveBeenCalledTimes(1);
+    expect(notify.mock.calls[0][0]).toMatchObject({ level: 'yellow' });
+
+    box.snapshot = { threats: [], alerts: alertsFor('київська') }; // same alert, level field gone
+    for (let k = 0; k < 3; k += 1) {
+      advance(40_000);
+      await watcher.tick();
+    }
+    expect(notify).toHaveBeenCalledTimes(1);
+  });
+
+  it('never says "червоний рівень" for a level the feed did not state', () => {
+    const text = stripHtml(formatAlertNotification({
+      region: KYIV_OBLAST,
+      active: true,
+      level: 'red',
+      previousLevel: 'yellow',
+      status: { alertActive: true, alertLevel: 'red', alertLevelKnown: false, threatsIn: [] },
+    }));
+    expect(text).not.toMatch(/червон/i);
+    expect(text).toContain('Повітряна тривога');
+  });
+
+  it('names the districts when only part of the oblast is under alert', () => {
+    const text = stripHtml(formatAlertNotification({
+      region: KYIV_OBLAST,
+      active: true,
+      level: 'red',
+      status: {
+        alertActive: true,
+        alertScope: 'raions',
+        alertLevel: 'red',
+        alertLevelKnown: true,
+        alertedRaions: ['Бучанський', 'Обухівський', 'Броварський', 'Фастівський', 'Вишгородський', 'Білоцерківський', 'Бориспільський']
+          .map((name) => ({ name, key: name.toLowerCase() })),
+        threatsIn: [],
+      },
+    }));
+    expect(text).toContain('Лише райони: Бучанський, Обухівський, Броварський, Фастівський, Вишгородський');
+    expect(text).toContain('та ще 2');
+    expect(text).not.toContain('Білоцерківський');
+  });
+
+  it('does not re-announce a missile that flickers out of a read and back', async () => {
+    // Stream and REST reads alternate; a track missing from one of them, or a
+    // heading that swings out of the cone and back, is the same missile.
+    const { watcher, box, advance } = boxWatcher({ regions: [{ region: KYIV, chatIds: ['1'] }] });
+    await watcher.tick();
+
+    const near = { threats: [missile('m1', 49.546, 30.523, { heading: 0 })], alerts: NO_ALERTS };
+    box.snapshot = near;
+    expect(kinds(await watcher.tick(), 'threat')).toHaveLength(1);
+
+    box.snapshot = { threats: [], alerts: NO_ALERTS }; // dropped out of one read
+    advance(8_000);
+    await watcher.tick();
+    box.snapshot = near;
+    advance(8_000);
+    expect(kinds(await watcher.tick(), 'threat')).toHaveLength(0);
+
+    box.snapshot = { threats: [missile('m1', 49.546, 30.523, { heading: 90 })], alerts: NO_ALERTS }; // swung away
+    advance(8_000);
+    await watcher.tick();
+    box.snapshot = near; // and back
+    advance(8_000);
+    expect(kinds(await watcher.tick(), 'threat')).toHaveLength(0);
+
+    // Entering the region is still news.
+    box.snapshot = { threats: [missile('m1', 50.45, 30.523, { heading: 0 })], alerts: NO_ALERTS };
+    advance(8_000);
+    expect(kinds(await watcher.tick(), 'threat')[0].events[0].stage).toBe('in');
+  });
+
+  it('forgets a target id once it has been gone for a while', async () => {
+    const { watcher, box, advance } = boxWatcher({ regions: [{ region: KYIV, chatIds: ['1'] }] });
+    await watcher.tick();
+    const near = { threats: [missile('m9', 49.546, 30.523, { heading: 0 })], alerts: NO_ALERTS };
+    box.snapshot = near;
+    expect(kinds(await watcher.tick(), 'threat')).toHaveLength(1);
+
+    box.snapshot = { threats: [], alerts: NO_ALERTS };
+    advance(11 * 60_000);
+    await watcher.tick();
+    box.snapshot = near;
+    advance(1_000);
+    expect(kinds(await watcher.tick(), 'threat')).toHaveLength(1);
+  });
+
+  it('holds back repeat KAB messages for an oblast for ten minutes and counts them', async () => {
+    // A front-line oblast sees dozens of glide bombs an hour; one message per
+    // bomb buries everything else. The first goes out, the rest within ten
+    // minutes are counted and named in the next message.
+    const kab = (id) => ({
+      id, type: 'kab', title: 'КАБ — по області', region: 'Київська область', district: '',
+      locality: 'Київська область', lat: 50.4, lon: 30.5, heading: null, count: 1,
+      status: 'active', positionQuality: 'approx', lifecycle: 'uncertain', areaOnly: true,
+    });
+    const { watcher, box, advance } = boxWatcher({ regions: [{ region: KYIV_OBLAST, chatIds: ['1'] }] });
+    await watcher.tick(); // seed: nothing in the air yet
+
+    box.snapshot = { threats: [kab('k1')], alerts: NO_ALERTS };
+    advance(5_000);
+    expect(kinds(await watcher.tick(), 'threat')).toHaveLength(1);
+
+    box.snapshot = { threats: [kab('k1'), kab('k2')], alerts: NO_ALERTS };
+    advance(60_000);
+    expect(kinds(await watcher.tick(), 'threat')).toHaveLength(0);
+
+    box.snapshot = { threats: [kab('k1'), kab('k2'), kab('k3')], alerts: NO_ALERTS };
+    advance(10 * 60_000);
+    const later = kinds(await watcher.tick(), 'threat');
+    expect(later).toHaveLength(1);
+    expect(later[0].heldKab).toBe(1);
+    expect(formatThreatNotification(later[0])).toContain('Також 1 КАБ по області');
+  });
+});

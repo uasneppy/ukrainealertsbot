@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
+import { readFileSync } from 'node:fs';
 import path from 'node:path';
 
 import TelegramBot from 'node-telegram-bot-api';
@@ -26,7 +27,7 @@ import {
   CALLBACK_TOGGLE,
   CALLBACK_NIGHT,
 } from './neptun/keyboards.js';
-import { buildRegionStatus, formatRegionReport } from './neptun/regionContext.js';
+import { buildRegionStatus, formatRegionReport, fmtKyivTime } from './neptun/regionContext.js';
 import { getOrLaunchBrowser, closeBrowser } from './neptun/browser.js';
 import { renderNeptunMap, buildNationalReport, renderQueueStats } from './neptun/mapRenderer.js';
 import { fetchSnapshot, fetchChannelMessages } from './neptun/neptunApi.js';
@@ -40,6 +41,7 @@ import {
   listSubscriptions,
   subscribedRegions,
   subscribedChats,
+  migrateChat,
   getSubscriptionsFile,
   MAX_PER_CHAT,
 } from './neptun/subscriptions.js';
@@ -70,6 +72,9 @@ import {
   toggleChatSetting,
   flushChatSettings,
   formatSettingsMessage,
+  getChatThread,
+  setChatThread,
+  migrateChatSettings,
 } from './neptun/chatSettings.js';
 import { createAdminGate, isGroupChat } from './neptun/adminGate.js';
 import { createChatNotifier } from './neptun/chatNotifier.js';
@@ -78,7 +83,9 @@ import {
   recordAlertState,
   flushAlertState,
 } from './neptun/alertState.js';
-import { createSender } from './telegramSender.js';
+import { createSender, PRIORITY } from './telegramSender.js';
+import { parseQuietHours, isQuietHour } from './neptun/quietHours.js';
+import { createTargetDedupe } from './neptun/targetDedupe.js';
 import { createSnapshotSource, createWatcherSource } from './neptun/liveState.js';
 import { createFrameCache } from './neptun/frameCache.js';
 
@@ -501,10 +508,27 @@ export function alertRoute(event) {
   return yellowOnly ? ['alert', 'yellow'] : 'alert';
 }
 
-export function formatSubscribeReply(result, query) {
+/**
+ * One line on where the region stands right now, for the reply to /subscribe.
+ * Without it a chat that subscribes mid-alert hears nothing until the відбій,
+ * and a відбій for an alert it never heard of reads like a mistake.
+ * Empty when there's no fresh data — better nothing than a stale "спокійно".
+ */
+export function formatSubscribeStatus(status) {
+  if (!status) return '';
+  if (!status.alertActive) return '🟢 Зараз тривоги немає.';
+  const since = fmtKyivTime(status.alertSince);
+  const known = status.alertLevelKnown !== false;
+  const emoji = known && status.alertLevel === 'red' ? '🔴' : known && status.alertLevel === 'yellow' ? '🟡' : '🚨';
+  const where = status.alertScope === 'raions' ? 'в окремих районах області' : 'у регіоні';
+  return `${emoji} ${b(`Зараз ${where} тривога${since ? ` з ${since}` : ''}.`)}`;
+}
+
+export function formatSubscribeReply(result, query, statusLine = '') {
   if (result.ok) {
     return [
       `✅ ${b('Підписано на сповіщення:')} ${b(result.region.name)}`,
+      ...(statusLine ? [statusLine] : []),
       '',
       'Надсилатиму тривогу та відбій (зокрема зміну жовтого й червоного рівнів), цілі поблизу та загальнодержавні загрози (балістика, МіГ-31К, авіація, «Калібри», пуски БпЛА).',
       '',
@@ -553,6 +577,25 @@ export function advisoryRoute(threatType, regionCacheKey) {
 }
 
 /**
+ * Settings category for a live target. A ballistic missile heading for the
+ * city is exactly what a chat's «Балістика» switch is about; filing it under
+ * «Цілі поблизу» meant a chat that turned ballistics off still got them, and
+ * one that turned targets off lost the one target it most needed.
+ */
+export function threatRoute(threatType) {
+  return String(threatType ?? '').toLowerCase() === 'ballistic' ? 'ballistic' : 'targets';
+}
+
+/**
+ * Queue priority for a nationwide event. A ballistic or «Кинджал» launch is
+ * minutes from impact and goes ahead of everything but live targets; launch
+ * counts and aviation take-offs can wait behind alerts.
+ */
+export function eventPriority(category) {
+  return category === 'ballistic' || category === 'mig31k' ? PRIORITY.alert : PRIORITY.event;
+}
+
+/**
  * Parses a comma list env var for channels/types. Unset or empty → default
  * (docker compose passes "" for an unset variable, which must not disable
  * anything); "none"/"off" → disabled (empty list); otherwise the list.
@@ -580,15 +623,52 @@ if (token && !isTestEnv) {
   // Fan-out goes through a paced queue: one alert can mean a message to every
   // subscribed chat at once, and a burst past Telegram's ~30/s ceiling comes
   // back as 429s — dropping exactly the messages nobody knows to ask for again.
+  // Each chat has its own lane: a 429 or a slow chat holds only that chat, and
+  // within a free moment the most urgent message across all chats goes first
+  // (a missile over the city before a launch count somewhere else).
   const notificationSender = createSender({
-    send: (chatId, text) => bot.sendMessage(chatId, text, htmlOpts()),
+    send: (chatId, text, extra) => bot.sendMessage(chatId, text, htmlOpts(extra ?? {})),
     // A chat that blocked or deleted the bot would otherwise be retried on
     // every alert forever.
     onDeadChat: (chatId) => {
       const { removed } = unsubscribe(chatId);
       if (removed) console.log(`[alert-watcher] dropped ${removed} subscription(s) for ${chatId}`);
     },
+    // A group upgraded to a supergroup changed its id, not its mind: the
+    // subscriptions follow it instead of being dropped as a dead chat.
+    onMigrate: (oldChatId, newChatId) => {
+      const moved = migrateChat(oldChatId, newChatId);
+      migrateChatSettings(oldChatId, newChatId);
+      console.log(`[alert-watcher] chat ${oldChatId} → ${newChatId}, moved ${moved} subscription(s)`);
+    },
+    // The forum topic the chat subscribed from was deleted: post to the chat
+    // itself from now on rather than not at all.
+    onThreadGone: (chatId) => setChatThread(chatId, null),
+    onChange: () => scheduleOutboxWrite(),
   });
+
+  // What is still queued survives a deploy: written a moment after each
+  // change, re-queued on boot if it's recent. A redeploy mid-fan-out would
+  // otherwise silently skip the rest of the chats.
+  const outboxFile = process.env.OUTBOX_FILE
+    || path.join(path.dirname(getSubscriptionsFile()), 'outbox.json');
+  let outboxTimer = null;
+  let outboxChain = Promise.resolve();
+  const writeOutbox = () => {
+    const body = JSON.stringify(notificationSender.snapshot());
+    outboxChain = outboxChain
+      .then(() => fs.writeFile(outboxFile, body, 'utf8'))
+      .catch((err) => console.error('[outbox] write failed:', err?.message ?? err));
+    return outboxChain;
+  };
+  function scheduleOutboxWrite() {
+    if (outboxTimer) return;
+    outboxTimer = setTimeout(() => {
+      outboxTimer = null;
+      writeOutbox();
+    }, 2_000);
+    outboxTimer.unref?.();
+  }
 
   // Filled in by the pre-warm below, before the watcher starts ticking. Holds
   // what subscribers were last told, so a restart mid-raid doesn't swallow the
@@ -617,22 +697,76 @@ if (token && !isTestEnv) {
   // How long a regional advisory (ballistic risk over Kyiv) stays silent after
   // it was announced once, however many times the feed re-issues it.
   const advisoryQuietMs = numEnv('ADVISORY_QUIET_MS');
+  // How long further KAB messages for an oblast are held back after one went
+  // out (counted and named in the next one). 0 = every KAB, as before.
+  const kabOblastQuietMs = numEnv('KAB_OBLAST_QUIET_MS');
+  // A live target still queued after this long is no longer news ("наближається"
+  // two minutes late is worse than nothing) and is dropped instead of sent.
+  // 0 = never drop.
+  const targetTtlMs = numEnv('TARGET_TTL_MS') ?? 90_000;
+  // Kyiv hours in which drone-launch counts arrive without sound, for chats
+  // that keep «Тихо вночі» on. QUIET_HOURS=off disables it.
+  const quietHours = parseQuietHours(process.env.QUIET_HOURS);
+  const targetDedupe = createTargetDedupe();
+
+  // Recipient-side options: the forum topic the chat subscribed from, and
+  // silence at night for news that can wait.
+  const sendExtra = (chatId, { quietAtNight = false } = {}) => {
+    const extra = {};
+    const thread = getChatThread(chatId);
+    if (thread) extra.message_thread_id = thread;
+    if (quietAtNight && getChatSettings(chatId).nightSilent !== false && isQuietHour(Date.now(), quietHours)) {
+      extra.disable_notification = true;
+    }
+    return extra;
+  };
 
   // Every unprompted message passes through here: the chat's category settings
   // decide whether it wants this kind of warning, and a per-chat window keeps
   // the same warning from arriving twice by two routes.
   const chatNotifier = createChatNotifier({
-    sendTo: (chatId, text) => notificationSender.sendTo(chatId, text),
+    sendTo: (chatId, text, opts = {}) => notificationSender.sendTo(chatId, text, {
+      priority: opts.priority ?? PRIORITY.alert,
+      ttlMs: opts.ttlMs ?? null,
+      extra: sendExtra(chatId, opts),
+    }),
     getSettings: getChatSettings,
   });
 
   const notifyRegionEvent = (event) => {
     if (event.kind === 'alert') {
-      chatNotifier.deliver({ category: alertRoute(event), text: formatAlertNotification(event), chatIds: event.chatIds });
+      chatNotifier.deliver({
+        category: alertRoute(event),
+        text: formatAlertNotification(event),
+        chatIds: event.chatIds,
+        sendOpts: { priority: PRIORITY.alert },
+      });
       return;
     }
     if (event.kind === 'threat') {
-      chatNotifier.deliver({ category: 'targets', text: formatThreatNotification(event), chatIds: event.chatIds });
+      // One message per category, as for advisories. Each chat gets only the
+      // targets it hasn't already heard about at this stage — a chat
+      // subscribed to both Київ and Київщина hears a missile once, not twice.
+      const buckets = new Map();
+      for (const item of event.events) {
+        const category = threatRoute(item.threat.type);
+        if (!buckets.has(category)) buckets.set(category, []);
+        buckets.get(category).push(item);
+      }
+      for (const [category, events] of buckets) {
+        // A held-back KAB count rides with the message that has KABs in it.
+        const heldKab = events.some((e) => e.threat.type === 'kab') ? event.heldKab ?? 0 : 0;
+        chatNotifier.deliver({
+          category,
+          text: '',
+          chatIds: event.chatIds,
+          render: (chatId) => {
+            const fresh = targetDedupe.filter(chatId, events);
+            return fresh.length ? formatThreatNotification({ ...event, events: fresh, heldKab }) : null;
+          },
+          sendOpts: { priority: PRIORITY.target, ttlMs: targetTtlMs > 0 ? targetTtlMs : null },
+        });
+      }
       return;
     }
     if (event.kind === 'advisory') {
@@ -651,13 +785,29 @@ if (token && !isTestEnv) {
           key,
           text: formatAdvisoryNotification({ region: event.region, events }),
           chatIds: event.chatIds,
+          sendOpts: { priority: PRIORITY.advisory },
         });
       }
     }
   };
 
+  // When the previous process was last known alive (its final heartbeat). The
+  // remembered alert state is trusted if the outage was short, however long
+  // ago the region's last transition was. Read before this process's first
+  // beat overwrites it.
+  const heartbeatFile = process.env.HEARTBEAT_FILE
+    || path.join(path.dirname(getSubscriptionsFile()), 'heartbeat');
+  let lastAliveAt = null;
+  try {
+    const value = Number(readFileSync(heartbeatFile, 'utf8').trim());
+    if (Number.isFinite(value) && value > 0) lastAliveAt = value;
+  } catch {
+    // First boot, or no heartbeat yet: fall back to the state's own times.
+  }
+
   const alertWatcher = createAlertWatcher({
     initialStates: persistedAlertState,
+    lastAliveAt,
     onStateChange: recordAlertState,
     ...(watcherIntervalMs !== undefined ? { intervalMs: watcherIntervalMs } : {}),
     ...(confirmOffMs !== undefined ? { confirmOffMs } : {}),
@@ -669,6 +819,7 @@ if (token && !isTestEnv) {
     ...(liveAlertTypes ? { liveAlertTypes } : {}),
     ...(liveAlertKm !== undefined ? { liveAlertKm } : {}),
     ...(advisoryQuietMs !== undefined ? { advisoryQuietMs } : {}),
+    ...(kabOblastQuietMs !== undefined ? { kabOblastQuietMs } : {}),
     // Enqueue and return: the tick must not sit waiting on a fan-out that is
     // paced over seconds, or ticks would overlap during a nationwide alert.
     notify: notifyRegionEvent,
@@ -698,6 +849,8 @@ if (token && !isTestEnv) {
             key: event.kind,
             text: formatEventNotification(event),
             chatIds: subscribedChats(),
+            // Launch counts are the one push that can wait for the morning.
+            sendOpts: { priority: eventPriority(event.category), quietAtNight: event.category === 'uav' },
           });
         },
       });
@@ -713,6 +866,21 @@ if (token && !isTestEnv) {
         ...(numEnv('EXTRA_CHANNELS_POLL_MS') !== undefined ? { intervalMs: numEnv('EXTRA_CHANNELS_POLL_MS') } : {}),
       })
     : null;
+
+  // Re-queues what the previous process left unsent. Only recent messages:
+  // an alert from an hour ago would read as news.
+  const outboxMaxAgeMs = numEnv('OUTBOX_MAX_AGE_MS') ?? 10 * 60_000;
+  async function restoreOutbox() {
+    try {
+      const list = JSON.parse(await fs.readFile(outboxFile, 'utf8'));
+      const cutoff = Date.now() - outboxMaxAgeMs;
+      const recent = (Array.isArray(list) ? list : []).filter((e) => Number(e?.createdAt) >= cutoff);
+      const count = notificationSender.restore(recent);
+      if (count) console.log(`[outbox] re-queued ${count} message(s) left from the previous run`);
+    } catch (err) {
+      if (err?.code !== 'ENOENT') console.error('[outbox] could not read:', err?.message ?? err);
+    }
+  }
 
   // Settings changes in a group are an admin's call — see neptun/adminGate.js.
   const adminGate = createAdminGate({
@@ -733,6 +901,7 @@ if (token && !isTestEnv) {
       // Object.assign so the watcher's captured reference sees it — the
       // watcher is constructed before this async pre-warm finishes.
       Object.assign(persistedAlertState, alertState);
+      await restoreOutbox();
       alertWatcher.start();
       // Near-real-time: react the moment the stream reports a changed threat or
       // alert, instead of only on the periodic poll. wake() coalesces bursts.
@@ -763,6 +932,15 @@ if (token && !isTestEnv) {
 
   bot.on('message', async (msg) => {
     const chatId = msg.chat.id;
+    // A group upgraded to a supergroup: Telegram's service message names the
+    // new id. Move the chat's subscriptions now, before the next alert finds
+    // the old id dead.
+    if (msg.migrate_to_chat_id) {
+      const moved = migrateChat(chatId, msg.migrate_to_chat_id);
+      migrateChatSettings(chatId, msg.migrate_to_chat_id);
+      if (moved) console.log(`[subscriptions] chat ${chatId} → ${msg.migrate_to_chat_id}, moved ${moved}`);
+      return;
+    }
     const { kind, region: focusRegion, cooldownKey } = routeMessage(msg.text);
 
     // Ordinary chatter never consumes a cooldown slot; the slot is scoped to
@@ -921,6 +1099,21 @@ if (token && !isTestEnv) {
 
   // ── Subscription commands ───────────────────────────────────────────────────
 
+  // The region's state right now, from the same fresh snapshot the watcher
+  // reads. Empty when the feed is stale or anything fails: the subscription
+  // itself must not depend on it.
+  async function subscribeStatusLine(region) {
+    try {
+      const snapshot = await watcherSnapshot.get();
+      if (!snapshot) return '';
+      const geo = await getGeoData();
+      return formatSubscribeStatus(buildRegionStatus({ region, threats: snapshot.threats, alerts: snapshot.alerts, geo }));
+    } catch (err) {
+      console.error('[subscribe] status line failed:', err?.message ?? err);
+      return '';
+    }
+  }
+
   bot.onText(/^\/subscribe(?:@\S+)?(?:\s+(.+))?$/, async (msg, match) => {
     const chatId = msg.chat.id;
     const query = match?.[1]?.trim();
@@ -933,8 +1126,20 @@ if (token && !isTestEnv) {
       return;
     }
     try {
+      // Who gets alerted in a group is the admins' call, like its settings.
+      const { allowed } = await adminGate.canManage({ chat: msg.chat, from: msg.from, senderChat: msg.sender_chat });
+      if (!allowed) {
+        await bot.sendMessage(chatId, `🔔 ${i('Підписки в групі можуть змінювати лише адміністратори.')}`, htmlOpts());
+        return;
+      }
       const result = subscribe(chatId, query);
-      await bot.sendMessage(chatId, formatSubscribeReply(result, query), htmlOpts());
+      // Subscribed from inside a forum topic: alerts go to that topic, not to
+      // «General» (often closed or muted). From the main chat: forget it.
+      if (result.ok && msg.chat?.is_forum) {
+        setChatThread(chatId, msg.is_topic_message ? msg.message_thread_id : null);
+      }
+      const statusLine = result.ok ? await subscribeStatusLine(result.region) : '';
+      await bot.sendMessage(chatId, formatSubscribeReply(result, query, statusLine), htmlOpts());
     } catch (error) {
       console.error('Failed to subscribe:', error);
       await bot.sendMessage(chatId, 'Не вдалося оформити підписку. Спробуй пізніше.');
@@ -945,6 +1150,11 @@ if (token && !isTestEnv) {
     const chatId = msg.chat.id;
     const arg = match?.[1]?.trim();
     try {
+      const { allowed } = await adminGate.canManage({ chat: msg.chat, from: msg.from, senderChat: msg.sender_chat });
+      if (!allowed) {
+        await bot.sendMessage(chatId, `🔔 ${i('Підписки в групі можуть змінювати лише адміністратори.')}`, htmlOpts());
+        return;
+      }
       if (!arg || arg.toLowerCase() === 'all' || arg.toLowerCase() === 'всі') {
         const { removed } = unsubscribe(chatId);
         await bot.sendMessage(
@@ -1117,8 +1327,17 @@ if (token && !isTestEnv) {
           await ack('Регіон не розпізнано');
           return;
         }
+        const { allowed } = await adminGate.canManage({ chat: query.message.chat, from: query.from });
+        if (!allowed) {
+          await ack('Лише адміністратори групи можуть змінювати підписки');
+          return;
+        }
         if (action === CALLBACK_SUBSCRIBE) {
           const result = subscribe(chatId, region.name);
+          const source = query.message;
+          if (result.ok && source?.chat?.is_forum) {
+            setChatThread(chatId, source.is_topic_message ? source.message_thread_id : null);
+          }
           await ack(result.ok ? `🔔 Підписано: ${region.name}` : 'Підписка вже активна');
         } else {
           const { removed } = unsubscribe(chatId, region.cacheKey);
@@ -1219,7 +1438,12 @@ if (token && !isTestEnv) {
     stopStream();
     // Deliver whatever is still queued — an alert notification abandoned
     // mid-fan-out is one nobody will ever be told about.
-    await notificationSender.drain();
+    // Bounded, so the flushes below still fit in the 15 s budget; whatever is
+    // left goes to the outbox and is sent by the next process.
+    const drained = await notificationSender.drain({ timeoutMs: 8_000 });
+    if (!drained) console.error(`[shutdown] ${notificationSender.pending()} message(s) left for the next run`);
+    clearTimeout(outboxTimer);
+    await writeOutbox();
     // Let any queued subscription/state write land before the process goes away.
     await Promise.all([flushSubscriptions(), flushAlertState(), flushChatSettings(), nightLog.flush()]);
     await closeBrowser();
@@ -1230,8 +1454,7 @@ if (token && !isTestEnv) {
   // Liveness beacon for the container healthcheck. A crashed process is caught
   // by Docker already; this catches the nastier case of a process that is still
   // "up" while its event loop is wedged and it answers nobody.
-  const heartbeatFile = process.env.HEARTBEAT_FILE
-    || path.join(path.dirname(getSubscriptionsFile()), 'heartbeat');
+  // (heartbeatFile is defined above, next to the alert watcher.)
   const beat = () => {
     fs.writeFile(heartbeatFile, String(Date.now()), 'utf8').catch(() => {});
   };

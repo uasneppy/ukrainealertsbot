@@ -135,6 +135,33 @@ export function unsubscribe(chatId, cacheKey = null) {
   return { ok: removed > 0, removed };
 }
 
+/**
+ * A group that became a supergroup gets a new id, and the old one is dead from
+ * that moment. Its subscriptions move with it — the chat didn't leave, it
+ * changed numbers. If the new id already has subscriptions (someone
+ * re-subscribed by hand), they merge up to the usual cap.
+ *
+ * @returns {number} subscriptions moved
+ */
+export function migrateChat(oldChatId, newChatId) {
+  const from = String(oldChatId);
+  const to = String(newChatId);
+  if (from === to) return 0;
+  const old = _chats.get(from);
+  if (!old || old.size === 0) return 0;
+  const target = _chats.get(to) ?? new Map();
+  let moved = 0;
+  for (const [cacheKey, sub] of old) {
+    if (target.has(cacheKey) || target.size >= MAX_PER_CHAT) continue;
+    target.set(cacheKey, sub);
+    moved += 1;
+  }
+  _chats.delete(from);
+  if (target.size) _chats.set(to, target);
+  persist();
+  return moved;
+}
+
 /** @returns {Array<{ cacheKey, query, name, kind, since }>} */
 export function listSubscriptions(chatId) {
   const subs = _chats.get(String(chatId));

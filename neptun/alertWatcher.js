@@ -70,10 +70,22 @@ export const DEFAULT_INTERVAL_MS = 8_000;
 export const DEFAULT_MIN_TICK_GAP_MS = 1_500;
 
 /**
- * How old persisted state may be and still be worth reconciling against. After
- * a long outage the transitions people missed are history, not news.
+ * How long the bot may have been down and its persisted state still be worth
+ * reconciling against. After a long outage the transitions people missed are
+ * history, not news. Measured from `lastAliveAt` (the heartbeat before the
+ * restart), not from the state's own timestamp: a region that has been quiet
+ * since yesterday has an old `at` and perfectly current state.
  */
 export const DEFAULT_STALE_STATE_MS = 6 * 60 * 60 * 1000;
+
+/**
+ * How long a vanished target id is remembered. NEPTUN answers alternate
+ * between the stream and REST, and a track drops out of one read and back into
+ * the next; a missile that wobbles out of the approach cone comes back into
+ * it. Forgetting the id at once made each of those a second "ракета
+ * наближається" for the same missile.
+ */
+export const DEFAULT_THREAT_FORGET_MS = 10 * 60 * 1000;
 
 /**
  * Fast, dangerous types that get per-target live notifications. MiG-31K is
@@ -89,6 +101,14 @@ export const DEFAULT_LIVE_ALERT_TYPES = ['missile', 'ballistic', 'kab'];
  * is noise that teaches people to mute the bot.
  */
 export const DEFAULT_ADVISORY_QUIET_MS = 30 * 60 * 1000;
+/**
+ * For a whole-oblast subscription, KAB events are said at most this often.
+ * Along the front an oblast sees guided bombs every few minutes all day; a
+ * message for each teaches people to mute the bot, and then they miss the
+ * missile. The towns under them are covered by their own (city) subscriptions,
+ * which are not throttled. Held events are counted into the next message.
+ */
+export const DEFAULT_KAB_OBLAST_QUIET_MS = 10 * 60 * 1000;
 /** A "near" target this far or closer, and approaching, is worth announcing. */
 export const DEFAULT_LIVE_ALERT_KM = 120;
 /** Heading within this many degrees of the region counts as "approaching". */
@@ -97,8 +117,18 @@ const APPROACH_CONE_DEG = 60;
 /** A region's alert state, weakest to strongest. */
 const LEVEL_RANK = { off: 0, yellow: 1, red: 2 };
 
-/** 'off' | 'yellow' | 'red' — what the region is under right now. */
-const regionLevel = (status) => (status.alertActive ? status.alertLevel ?? 'red' : 'off');
+/**
+ * 'off' | 'yellow' | 'red' — what the region is under right now. An entry
+ * with no level counts as red (the safe reading) — except while an alert we
+ * already know the level of is running: a feed that drops the field for one
+ * read has not raised it, and "посилено до червоного" would send people to
+ * the shelter on a missing field. `known` is the level we last confirmed.
+ */
+const regionLevel = (status, known = null) => {
+  if (!status.alertActive) return 'off';
+  if (status.alertLevelKnown === false && (known === 'yellow' || known === 'red')) return known;
+  return status.alertLevel ?? 'red';
+};
 
 /**
  * Later stages of the same target are news, earlier ones are not: an
@@ -128,8 +158,11 @@ export function createAlertWatcher({
   intervalMs = DEFAULT_INTERVAL_MS,
   minTickGapMs = DEFAULT_MIN_TICK_GAP_MS,
   initialStates = null,
+  lastAliveAt = null,
   onStateChange = null,
   staleStateMs = DEFAULT_STALE_STATE_MS,
+  threatForgetMs = DEFAULT_THREAT_FORGET_MS,
+  kabOblastQuietMs = DEFAULT_KAB_OBLAST_QUIET_MS,
   liveAlertTypes = DEFAULT_LIVE_ALERT_TYPES,
   liveAlertKm = DEFAULT_LIVE_ALERT_KM,
   advisoryQuietMs = DEFAULT_ADVISORY_QUIET_MS,
@@ -142,7 +175,8 @@ export function createAlertWatcher({
   const prioritySet = new Set(liveAlertTypes);
   /**
    * cacheKey → { confirmedLevel, candidateLevel, candidateSince, peak,
-   *              threats: Map<id, stage>, advisoryAt: Map<type, epoch ms> }
+   *              threats: Map<id, { stage, lastSeenAt }>,
+   *              advisories: Set<id>, advisoryAt: Map<type, epoch ms> }
    * Levels are 'off' | 'yellow' | 'red'; `peak` is the highest confirmed level
    * of the alert now running (null when none), so its відбій can be routed to
    * the chats that heard about it.
@@ -152,6 +186,13 @@ export function createAlertWatcher({
   let ticking = false;   // re-entrancy guard: periodic + wake() must not overlap
   let lastTickAt = 0;
   let wakeTimer = null;
+  /**
+   * Persisted state describes the moment the bot went down, so it is only
+   * meaningful for the first tick that actually reads the feed. A region
+   * subscribed hours later must seed silently, not be reconciled against a
+   * state from before the restart.
+   */
+  let bootReconciled = false;
 
   /**
    * Reconciles the tracked high-priority threats for a region against the
@@ -161,7 +202,7 @@ export function createAlertWatcher({
    *
    * @returns {Array<{ stage: 'area'|'near'|'in', threat: object }>}
    */
-  function trackThreats(tracked, status, seeding) {
+  function trackThreats(tracked, status, seeding, t) {
     // Keep the strongest stage per id ("in" over "near" over "area").
     const byId = new Map();
     const consider = (threat, stage) => {
@@ -178,21 +219,25 @@ export function createAlertWatcher({
     for (const threat of status.threatsArea ?? []) consider(threat, 'area');
 
     const events = [];
-    const seen = new Set();
     for (const [id, { threat, stage }] of byId) {
-      seen.add(id);
-      const prevStage = tracked.get(id);
-      tracked.set(id, stage);
+      const prev = tracked.get(id);
+      // The stage only ever rises: a target is news when it appears and when
+      // it gets closer, never again for flickering back to a stage it already
+      // reached (gone from one read, a heading that swung out of the cone).
+      const best = prev && STAGE_RANK[prev.stage] >= STAGE_RANK[stage] ? prev.stage : stage;
+      tracked.set(id, { stage: best, lastSeenAt: t });
       if (seeding) continue; // record silently the first time we see the region
       // A track no source has updated for a while is old news: it may already
       // be down. Recorded (so it can't fire later either), never announced.
       if (threat.stale) continue;
-      if (!prevStage) events.push({ stage, threat });                                  // appeared
-      else if (STAGE_RANK[stage] > STAGE_RANK[prevStage]) events.push({ stage, threat }); // located / entered
-      // same or weaker stage → nothing (no per-tick drift spam)
+      if (!prev) events.push({ stage, threat });                                     // appeared
+      else if (STAGE_RANK[stage] > STAGE_RANK[prev.stage]) events.push({ stage, threat }); // located / entered
     }
-    // A track that's gone (passed / lost) is dropped; a new id re-notifies.
-    for (const id of [...tracked.keys()]) if (!seen.has(id)) tracked.delete(id);
+    // A track gone long enough has passed or been shot down; only then is its
+    // id forgotten (see DEFAULT_THREAT_FORGET_MS).
+    for (const [id, entry] of [...tracked]) {
+      if (!byId.has(id) && t - entry.lastSeenAt > threatForgetMs) tracked.delete(id);
+    }
     return events;
   }
 
@@ -212,8 +257,8 @@ export function createAlertWatcher({
     for (const threat of status.threatsIn) {
       if (!threat?.id || threat.nature !== 'advisory' || !prioritySet.has(threat.type)) continue;
       seen.add(threat.id);
-      const known = state.threats.has(threat.id);
-      state.threats.set(threat.id, 'advisory');
+      const known = state.advisories.has(threat.id);
+      state.advisories.add(threat.id);
       if (known) continue;
       // "Never announced" must not read as "announced at epoch 0": with a
       // small clock that would look like inside the quiet window.
@@ -228,15 +273,20 @@ export function createAlertWatcher({
       state.advisoryAt.set(threat.type, t);
       events.push({ threat });
     }
-    for (const [id, stage] of [...state.threats]) {
-      if (stage === 'advisory' && !seen.has(id)) state.threats.delete(id);
-    }
+    for (const id of [...state.advisories]) if (!seen.has(id)) state.advisories.delete(id);
     return events;
   }
 
   async function runTick() {
     const regions = listRegions();
-    if (!regions.length) return { skipped: 'no-subscribers', announced: [] };
+    if (!regions.length) {
+      // Nobody is listening, so nothing we remember can be relied on later:
+      // a region re-subscribed after an alert ended must seed, not announce
+      // a відбій for an alert it left hours ago.
+      states.clear();
+      bootReconciled = true;
+      return { skipped: 'no-subscribers', announced: [] };
+    }
 
     const snapshot = await getSnapshot();
     if (!snapshot) return { skipped: 'stale', announced: [] };
@@ -244,6 +294,13 @@ export function createAlertWatcher({
     const geo = await getGeo();
     const t = now();
     const announced = [];
+    const useInitial = !bootReconciled;
+    bootReconciled = true;
+
+    // Same reasoning per region: an unsubscribed region's state is dropped,
+    // so its next subscriber starts from what is true then.
+    const listed = new Set(regions.map(({ region }) => region.cacheKey));
+    for (const key of [...states.keys()]) if (!listed.has(key)) states.delete(key);
 
     for (const { region, chatIds } of regions) {
       const status = buildRegionStatus({
@@ -252,10 +309,9 @@ export function createAlertWatcher({
         alerts: snapshot.alerts ?? {},
         geo,
       });
-      const current = regionLevel(status);
-
       let state = states.get(region.cacheKey);
       const seeding = !state;
+      const current = regionLevel(status, state && state.confirmedLevel !== 'off' ? state.confirmedLevel : null);
       const record = (level) => onStateChange?.(region.cacheKey, level !== 'off', t, level === 'off' ? null : level);
       const announce = (from, to, extra = {}) => {
         announced.push({
@@ -271,11 +327,14 @@ export function createAlertWatcher({
 
       // ── Alert transition (тривога / level change / відбій) ──
       if (seeding) {
-        const remembered = initialStates ? initialStates[region.cacheKey] : null;
+        const remembered = useInitial && initialStates ? initialStates[region.cacheKey] : null;
+        // How long we were down decides; the state's own `at` only stands in
+        // when there is no heartbeat to tell.
+        const downSince = Number.isFinite(lastAliveAt) ? lastAliveAt : remembered?.at ?? 0;
         const usable =
           remembered &&
           typeof remembered.confirmed === 'boolean' &&
-          t - (remembered.at ?? 0) <= staleStateMs;
+          t - downSince <= staleStateMs;
         // null: an alert was on but its level wasn't recorded (state written
         // before levels existed) — the one thing we can't compare against.
         const rememberedLevel = !usable
@@ -284,39 +343,45 @@ export function createAlertWatcher({
             ? 'off'
             : remembered.level === 'yellow' || remembered.level === 'red' ? remembered.level : null;
 
+        // A level the feed didn't state is not a rise over the one we knew.
+        const seeded =
+          status.alertActive && status.alertLevelKnown === false && (rememberedLevel === 'yellow' || rememberedLevel === 'red')
+            ? rememberedLevel
+            : current;
         state = {
-          confirmedLevel: current,
-          candidateLevel: current,
+          confirmedLevel: seeded,
+          candidateLevel: seeded,
           candidateSince: t,
-          peak: current === 'off' ? null : current,
+          peak: seeded === 'off' ? null : seeded,
           threats: new Map(),
+          advisories: new Set(),
           advisoryAt: new Map(),
         };
         states.set(region.cacheKey, state);
 
         if (rememberedLevel === undefined) {
-          record(current);
+          record(seeded);
         } else if (rememberedLevel === null) {
-          if (current === 'off') {
+          if (seeded === 'off') {
             // Held like any відбій below; unknown level counts as a full alert.
             state.confirmedLevel = 'red';
             state.peak = 'red';
           } else {
-            record(current);
+            record(seeded);
           }
-        } else if (LEVEL_RANK[current] > LEVEL_RANK[rememberedLevel]) {
+        } else if (LEVEL_RANK[seeded] > LEVEL_RANK[rememberedLevel]) {
           // Тривога began, or went red, while we were down — a deploy during a
           // raid. The one case where the first tick must speak, and at once.
-          record(current);
-          announce(rememberedLevel, current, { missedWhileDown: true });
-        } else if (LEVEL_RANK[current] < LEVEL_RANK[rememberedLevel]) {
+          record(seeded);
+          announce(rememberedLevel, seeded, { missedWhileDown: true });
+        } else if (LEVEL_RANK[seeded] < LEVEL_RANK[rememberedLevel]) {
           // Відбій (or red → yellow) while we were down. Even here it must
           // survive the confirmOffMs hold: the first read after boot is exactly
           // when a flapping feed or a half-warm stream is most likely, and a
           // premature all-clear is the costly mistake. Seed the old confirmed
           // state and let the normal hold logic announce it.
           state.confirmedLevel = rememberedLevel;
-          state.peak = maxAlertLevel(rememberedLevel, current === 'off' ? null : current);
+          state.peak = maxAlertLevel(rememberedLevel, seeded === 'off' ? null : seeded);
         }
       } else {
         if (current !== state.candidateLevel) {
@@ -337,10 +402,21 @@ export function createAlertWatcher({
       }
 
       // ── Live threat events (missiles / ballistics / …) ──
-      const events = trackThreats(state.threats, status, seeding);
+      let events = trackThreats(state.threats, status, seeding, t);
+      let heldKab = 0;
+      if (region.kind === 'oblast' && kabOblastQuietMs > 0 && events.some((e) => e.threat.type === 'kab')) {
+        if (state.kabAt != null && t - state.kabAt < kabOblastQuietMs) {
+          for (const e of events) if (e.threat.type === 'kab') state.kabHeld = (state.kabHeld ?? 0) + (e.threat.count ?? 1);
+          events = events.filter((e) => e.threat.type !== 'kab');
+        } else {
+          state.kabAt = t;
+          heldKab = state.kabHeld ?? 0;
+          state.kabHeld = 0;
+        }
+      }
       if (events.length) {
         // One message per region per tick, even for several targets at once.
-        announced.push({ kind: 'threat', region, chatIds, events, status });
+        announced.push({ kind: 'threat', region, chatIds, events, status, ...(heldKab ? { heldKab } : {}) });
       }
 
       // ── Advisories (a risk announced for the region, not an object) ──
@@ -399,6 +475,7 @@ export function createAlertWatcher({
       ...v,
       confirmed: v.confirmedLevel !== 'off',
       threats: new Map(v.threats),
+      advisories: new Set(v.advisories),
       advisoryAt: new Map(v.advisoryAt),
     }])),
     start() {
@@ -439,6 +516,24 @@ const alertReasonText = (status) => {
 
 const LEVEL_UP = { yellow: 1, red: 2 };
 
+/** Raions named before "та ще N": enough to find yours, short enough for a phone. */
+const MAX_RAIONS_NAMED = 5;
+
+/**
+ * For an oblast subscription whose alert covers only some districts, which
+ * ones. "Тривога — Київщина" read as the whole oblast, so people in the
+ * districts that were quiet went to the shelter and the ones under the alert
+ * couldn't tell it was theirs.
+ */
+function alertedRaionsLine(status) {
+  if (status?.alertScope !== 'raions') return '';
+  const names = [...new Set((status.alertedRaions ?? []).map((r) => String(r?.name ?? r?.key ?? '').trim()).filter(Boolean))];
+  if (!names.length) return '';
+  const shown = names.slice(0, MAX_RAIONS_NAMED).map(esc).join(', ');
+  const more = names.length > MAX_RAIONS_NAMED ? ` ${i(`та ще ${names.length - MAX_RAIONS_NAMED}`)}` : '';
+  return `📍 Лише ${names.length === 1 ? 'район' : 'райони'}: ${shown}${more}`;
+}
+
 /**
  * Telegram-HTML text for an alert transition: тривога starting, a running
  * alert changing level, відбій. A level change is its own message because it
@@ -452,17 +547,21 @@ export function formatAlertNotification({ region, active, level, previousLevel, 
 
   const current = level ?? status?.alertLevel ?? 'red';
   const emoji = ALERT_LEVEL_EMOJI[current] ?? ALERT_LEVEL_EMOJI.red;
+  // "Червоний рівень" only when the feed said so (see CLAUDE.md, alert levels).
+  const levelStated = status?.alertLevelKnown !== false;
   const lines = [];
-  if (previousLevel && LEVEL_UP[current] > LEVEL_UP[previousLevel]) {
+  if (levelStated && previousLevel && LEVEL_UP[current] > LEVEL_UP[previousLevel]) {
     lines.push(`${emoji} ${b('Червоний рівень')} — ${b(region.name)}`);
     lines.push('Тривогу посилено до червоного рівня.');
-  } else if (previousLevel && LEVEL_UP[current] < LEVEL_UP[previousLevel]) {
+  } else if (levelStated && previousLevel && LEVEL_UP[current] < LEVEL_UP[previousLevel]) {
     lines.push(`${emoji} ${b('Жовтий рівень')} — ${b(region.name)}`);
     lines.push('Тривогу знижено до жовтого рівня — вона триває.');
   } else {
     const since = fmtKyivTime(status?.alertSince);
     lines.push(`${emoji} ${b('Повітряна тривога')} — ${b(region.name)}${since ? ` ${i(`з ${since}`)}` : ''}`);
   }
+  const raionLine = alertedRaionsLine(status);
+  if (raionLine) lines.push(raionLine);
   const reason = alertReasonText(status);
   if (reason) lines.push(i(reason));
 
@@ -500,6 +599,10 @@ const threatWhere = ({ stage, threat }) => {
 };
 // threatWhere builds from feed strings (locality); escaped at the one place it is used.
 
+// KABs held back by the oblast throttle since the last message, so the count
+// isn't lost — just not said one by one.
+const heldKabLine = (n) => (n > 0 ? [i(`Також ${n} КАБ по області з попереднього повідомлення.`)] : []);
+
 // "Ракета ×3" when one track is a salvo.
 const targetName = (threat) => (threat.count > 1 ? `${threat.name} ×${threat.count}` : threat.name);
 
@@ -508,7 +611,7 @@ const targetName = (threat) => (threat.count > 1 ? `${threat.name} ×${threat.co
  * missile is one urgent line; several at once are summarised so a raid is one
  * message per region per tick, not a burst.
  */
-export function formatThreatNotification({ region, events }) {
+export function formatThreatNotification({ region, events, heldKab = 0 }) {
   // Urgency marker, distinct from the threat's own type emoji (so a missile
   // isn't "🚀 🚀"): 🚨 once something is overhead, ⚠️ while it's inbound.
   const anyIn = events.some((e) => e.stage === 'in');
@@ -522,6 +625,7 @@ export function formatThreatNotification({ region, events }) {
     return [
       `${head} ${e.threat.emoji} ${b(`${targetName(e.threat)} — ${region.name}`)}`,
       detail,
+      ...heldKabLine(heldKab),
       '',
       mapHint(region),
     ].join('\n');
@@ -532,6 +636,7 @@ export function formatThreatNotification({ region, events }) {
     lines.push(`  • ${e.threat.emoji} ${b(targetName(e.threat))} — ${esc(threatWhere(e))}`);
   }
   if (events.length > 6) lines.push(`  ${i(`…та ще ${events.length - 6}`)}`);
+  lines.push(...heldKabLine(heldKab));
   lines.push('');
   lines.push(mapHint(region));
   return lines.join('\n');

@@ -16,6 +16,7 @@ import {
   subscribedRegions,
   getSubscriptionsFile,
   __resetSubscriptions,
+  migrateChat,
   MAX_PER_CHAT,
 } from '../neptun/subscriptions.js';
 
@@ -202,5 +203,27 @@ describe('subscribedChats', () => {
     unsubscribe(33);
 
     expect(subscribedChats().sort()).toEqual(['11', '22']);
+  });
+});
+
+describe('migrateChat', () => {
+  it('moves a group\'s subscriptions to its new supergroup id', async () => {
+    subscribe(-1, 'київ');
+    subscribe(-1, 'харківщина');
+    expect(migrateChat(-1, -1001)).toBe(2);
+    expect(listSubscriptions(-1)).toHaveLength(0);
+    expect(listSubscriptions(-1001).map((s) => s.name).sort()).toHaveLength(2);
+    await flushSubscriptions();
+    const store = await readStore();
+    expect(JSON.stringify(store)).toContain('-1001');
+    expect(JSON.stringify(store)).not.toContain('"-1"');
+  });
+
+  it('merges with what the new id already has, without duplicates', () => {
+    subscribe(-1, 'київ');
+    subscribe(-1001, 'київ');
+    expect(migrateChat(-1, -1001)).toBe(0);
+    expect(listSubscriptions(-1001)).toHaveLength(1);
+    expect(migrateChat(-5, -6)).toBe(0);
   });
 });

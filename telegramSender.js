@@ -3,27 +3,76 @@
  *
  * Answering a user is one message; announcing a raid is one message per
  * subscribed chat, all at once. Telegram allows roughly 30 messages/second
- * overall, and a burst past that comes back as 429. Those are exactly the
- * messages that must not be dropped — nobody re-asks for a notification they
- * never knew was coming — so sends are queued, paced, and retried on the
- * server's own `retry_after`.
+ * overall and about one per second into the same chat, and a burst past that
+ * comes back as 429. Those are exactly the messages that must not be dropped —
+ * nobody re-asks for a notification they never knew was coming — so sends are
+ * queued, paced, and retried on the server's own `retry_after`.
+ *
+ * The queue is per chat, not one serial line. A 429 (or a slow socket) for one
+ * group used to hold every chat behind it, so a "ракета курсом на Київ" could
+ * leave a minute late because some other group was flood-waited. Now a chat's
+ * trouble only delays that chat, a few sends run in parallel, and the most
+ * urgent message wins: a target warning jumps ahead of a queued drone-launch
+ * note, and a target warning that is minutes old is not sent at all — a
+ * missile "approaching" two minutes ago has already arrived or gone.
  *
  * Chats that reject permanently (bot blocked, kicked, chat deleted) are
  * reported to `onDeadChat` so their subscriptions can be dropped instead of
- * being retried forever on every alert.
+ * being retried forever on every alert. "Not enough rights" is *not* that: an
+ * admin muting the bot for an hour must not cost the group its subscriptions,
+ * so it only counts once refusals have lasted `softDeadAfterMs`.
  */
 
 /** ~25 msg/s — comfortably under Telegram's global ceiling. */
 export const DEFAULT_MIN_INTERVAL_MS = 40;
+/** Telegram's per-chat limit is about one message a second. */
+export const DEFAULT_PER_CHAT_INTERVAL_MS = 1000;
 export const DEFAULT_MAX_RETRIES = 3;
+/**
+ * First transient-error backoff; doubles per attempt (1 s, 2 s, 4 s). Short
+ * enough that an alert is still timely, long enough that a network blip has
+ * actually passed — 40 ms retries all landed inside the same blip.
+ */
+export const DEFAULT_RETRY_BASE_MS = 1000;
 /**
  * Total flood-wait (429 retry_after) honoured per message. 429s are the
  * expected shape of a fan-out and carry the server's own schedule, so they
- * don't burn the retry budget meant for transient errors — but the queue is
- * serial, so one chat stuck in endless flood-waits must not wedge everyone
- * behind it forever. This bounds that.
+ * don't burn the retry budget meant for transient errors — but a chat stuck
+ * in endless flood-waits must not keep its message queued forever.
  */
 export const DEFAULT_MAX_FLOOD_WAIT_MS = 60_000;
+/**
+ * One send that never settles (half-open socket) would hold its slot forever.
+ * Everything outbound needs a deadline; a timed-out send is retried like any
+ * transient error — a possible duplicate beats a missed alert.
+ */
+export const DEFAULT_SEND_TIMEOUT_MS = 20_000;
+/** Sends in flight at once. Each still respects the global pacing. */
+export const DEFAULT_MAX_IN_FLIGHT = 8;
+/** How long "no rights to send" must persist before the chat counts as dead. */
+export const DEFAULT_SOFT_DEAD_AFTER_MS = 3 * 24 * 60 * 60 * 1000;
+
+/** Lower goes first. Ties keep arrival order. */
+export const PRIORITY = Object.freeze({ target: 0, alert: 1, advisory: 2, event: 3 });
+
+/** Longest single idle sleep, so a stray long timer never outlives the queue. */
+const MAX_IDLE_MS = 1000;
+
+function errorBody(err) {
+  return err?.response?.body ?? null;
+}
+
+function errorParams(err) {
+  return errorBody(err)?.parameters ?? err?.response?.parameters ?? err?.parameters ?? null;
+}
+
+function errorCode(err) {
+  return errorBody(err)?.error_code ?? err?.code ?? err?.statusCode;
+}
+
+function errorText(err) {
+  return String(errorBody(err)?.description ?? err?.description ?? err?.message ?? '').toLowerCase();
+}
 
 /**
  * Telegram's flood-wait, in ms, or null if this isn't one.
@@ -31,141 +80,450 @@ export const DEFAULT_MAX_FLOOD_WAIT_MS = 60_000;
  * rather than trusting one.
  */
 export function retryAfterMs(err) {
-  const params =
-    err?.response?.body?.parameters ??
-    err?.response?.parameters ??
-    err?.parameters ??
-    null;
-  const seconds = params?.retry_after ?? err?.retry_after;
+  const seconds = errorParams(err)?.retry_after ?? err?.retry_after;
   const value = Number(seconds);
-  return Number.isFinite(value) && value >= 0 ? value * 1000 : null;
+  return seconds != null && Number.isFinite(value) && value >= 0 ? value * 1000 : null;
+}
+
+/**
+ * The new id of a group that became a supergroup, or null. The old id is dead
+ * from that moment, but the chat is not: the subscription has to move, not go.
+ */
+export function migratedToChatId(err) {
+  const id = errorParams(err)?.migrate_to_chat_id;
+  return id == null ? null : id;
 }
 
 /**
  * True when the chat will never accept messages again, so retrying is
  * pointless and the subscription should go. Deliberately narrow: a generic
  * 400 is not proof of a dead chat, and unsubscribing someone by mistake is
- * silent data loss.
+ * silent data loss. An upgraded group is handled by migration, and missing
+ * rights by `isNoRightsError` — neither is a dead chat.
  */
 export function isDeadChatError(err) {
-  const code = err?.response?.body?.error_code ?? err?.code ?? err?.statusCode;
-  const description = String(
-    err?.response?.body?.description ?? err?.description ?? err?.message ?? ''
-  ).toLowerCase();
-
+  if (migratedToChatId(err) != null) return false;
+  const code = errorCode(err);
   if (code !== 400 && code !== 403) return false;
-
+  const description = errorText(err);
   return (
     description.includes('bot was blocked') ||
     description.includes('bot was kicked') ||
+    description.includes('bot is not a member') ||
     description.includes('user is deactivated') ||
-    description.includes('chat not found') ||
-    description.includes('group chat was upgraded') ||
-    description.includes('have no rights to send')
+    description.includes('chat not found')
   );
+}
+
+/** An admin restricted the bot. Often temporary; see DEFAULT_SOFT_DEAD_AFTER_MS. */
+export function isNoRightsError(err) {
+  const code = errorCode(err);
+  if (code !== 400 && code !== 403) return false;
+  const description = errorText(err);
+  return description.includes('have no rights to send') || description.includes('not enough rights');
+}
+
+/** The forum topic we were posting into was deleted or closed. */
+export function isThreadGoneError(err) {
+  const code = errorCode(err);
+  if (code !== 400) return false;
+  const description = errorText(err);
+  return description.includes('message thread not found') || description.includes('topic_closed') || description.includes('topic closed');
 }
 
 const defaultSleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /**
  * @param {object} opts
- * @param {Function} opts.send        (chatId, text) => Promise
- * @param {Function} [opts.onDeadChat] (chatId, err) => void — prune the subscription
- * @returns {{ sendTo: Function, drain: Function, pending: Function }}
+ * @param {Function} opts.send          (chatId, text, extra) => Promise
+ * @param {Function} [opts.onDeadChat]  (chatId, err) => void — prune the subscription
+ * @param {Function} [opts.onMigrate]   (oldChatId, newChatId) => void — move it
+ * @param {Function} [opts.onThreadGone] (chatId) => void — forget the topic
+ * @param {Function} [opts.onChange]    () => void — the queue changed (persist it)
  */
 export function createSender({
   send,
   onDeadChat = null,
+  onMigrate = null,
+  onThreadGone = null,
+  onChange = null,
   minIntervalMs = DEFAULT_MIN_INTERVAL_MS,
+  perChatIntervalMs = DEFAULT_PER_CHAT_INTERVAL_MS,
   maxRetries = DEFAULT_MAX_RETRIES,
+  retryBaseMs = DEFAULT_RETRY_BASE_MS,
   maxFloodWaitMs = DEFAULT_MAX_FLOOD_WAIT_MS,
+  sendTimeoutMs = DEFAULT_SEND_TIMEOUT_MS,
+  maxInFlight = DEFAULT_MAX_IN_FLIGHT,
+  softDeadAfterMs = DEFAULT_SOFT_DEAD_AFTER_MS,
   sleep = defaultSleep,
   now = () => Date.now(),
   log = console,
 } = {}) {
   if (typeof send !== 'function') throw new Error('send is required');
 
-  let chain = Promise.resolve();
-  let lastSentAt = 0;
-  let queued = 0;
+  /** @type {Array<object>} queued and in-flight items */
+  let items = [];
+  let seq = 0;
+  let inFlight = 0;
+  let lastDispatchAt = -Infinity;
+  /** chat key → earliest next send (per-chat pacing and flood waits) */
+  const chatNextAt = new Map();
+  /** chat key → in flight (one message per chat at a time keeps order) */
+  const chatBusy = new Set();
+  /** chat key → first "no rights" refusal in the current streak */
+  const noRightsSince = new Map();
+  const drainWaiters = new Set();
 
-  async function deliver(chatId, text) {
-    let attempt = 0;
-    let floodWaitedMs = 0;
-    for (;;) {
-      const since = now() - lastSentAt;
-      if (since < minIntervalMs) await sleep(minIntervalMs - since);
+  let running = false;
+  let wakeUp = null;
 
-      try {
-        lastSentAt = now();
-        await send(chatId, text);
-        return 'sent';
-      } catch (err) {
-        if (isDeadChatError(err)) {
-          log.warn?.(`[sender] ${chatId} is unreachable, dropping: ${err?.message ?? err}`);
-          try {
-            onDeadChat?.(chatId, err);
-          } catch (hookErr) {
-            log.error?.('[sender] onDeadChat failed:', hookErr?.message ?? hookErr);
-          }
-          return 'dropped';
-        }
+  const key = (chatId) => String(chatId);
 
-        // Flood-waits are honoured outside the retry budget: a 429 during a
-        // fan-out is expected, and these are exactly the messages that must
-        // not be dropped after three dutiful waits. Bounded by total waited
-        // time instead (see DEFAULT_MAX_FLOOD_WAIT_MS).
-        const floodWait = retryAfterMs(err);
-        if (floodWait != null) {
-          // A floor under retry_after: a server that answers retry_after=0 in
-          // a loop must still consume the budget, not spin forever.
-          const wait = Math.max(floodWait, minIntervalMs);
-          floodWaitedMs += wait;
-          if (floodWaitedMs > maxFloodWaitMs) {
-            log.error?.(`[sender] giving up on ${chatId} after ${floodWaitedMs} ms of flood waits`);
-            return 'failed';
-          }
-          await sleep(wait);
-          continue;
-        }
+  function hook(name, fn, ...args) {
+    if (!fn) return;
+    try {
+      fn(...args);
+    } catch (hookErr) {
+      log.error?.(`[sender] ${name} failed:`, hookErr?.message ?? hookErr);
+    }
+  }
 
-        if (attempt >= maxRetries) {
-          log.error?.(`[sender] giving up on ${chatId}: ${err?.message ?? err}`);
-          return 'failed';
-        }
+  function changed() {
+    hook('onChange', onChange);
+  }
 
-        // Short exponential back-off for transient network trouble.
-        await sleep(minIntervalMs * 2 ** attempt);
-        attempt += 1;
+  function wake() {
+    const fn = wakeUp;
+    wakeUp = null;
+    fn?.();
+  }
+
+  /** Sleeps up to `ms`, or until something changes. */
+  function idle(ms) {
+    return new Promise((resolve) => {
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        if (wakeUp === finish) wakeUp = null;
+        resolve();
+      };
+      wakeUp = finish;
+      if (ms != null) Promise.resolve(sleep(Math.min(ms, MAX_IDLE_MS))).then(finish, finish);
+    });
+  }
+
+  function settleDrains() {
+    if (items.length > 0) return;
+    for (const resolve of drainWaiters) resolve(true);
+    drainWaiters.clear();
+  }
+
+  function finish(item, result) {
+    const index = items.indexOf(item);
+    if (index === -1) return;
+    items.splice(index, 1);
+    item.resolve(result);
+    changed();
+    settleDrains();
+  }
+
+  function dropExpired(t) {
+    for (const item of [...items]) {
+      if (!item.busy && item.expiresAt != null && t > item.expiresAt) {
+        log.warn?.(`[sender] ${item.chatId}: message expired before it could go out`);
+        finish(item, 'expired');
       }
     }
   }
 
-  return {
-    /** Queues a message. Never rejects — resolves 'sent' | 'dropped' | 'failed'. */
-    sendTo(chatId, text) {
-      queued += 1;
-      const result = chain.then(() => deliver(chatId, text));
-      // Keep the chain alive regardless of outcome, and don't let it retain
-      // each result: this queue runs for the lifetime of the process.
-      chain = result.then(
-        () => {
-          queued -= 1;
-        },
-        () => {
-          queued -= 1;
+  /** The next message of each idle chat: most urgent first, then oldest. */
+  function heads() {
+    const byChat = new Map();
+    for (const item of items) {
+      if (item.busy || chatBusy.has(item.key)) continue;
+      const best = byChat.get(item.key);
+      if (!best || item.priority < best.priority || (item.priority === best.priority && item.seq < best.seq)) {
+        byChat.set(item.key, item);
+      }
+    }
+    return [...byChat.values()];
+  }
+
+  function readyAt(item) {
+    return Math.max(chatNextAt.get(item.key) ?? -Infinity, item.notBefore);
+  }
+
+  function withTimeout(promise) {
+    if (!(sendTimeoutMs > 0)) return promise;
+    let timer;
+    const timeout = new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error(`send timed out after ${sendTimeoutMs} ms`)), sendTimeoutMs);
+    });
+    return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+  }
+
+  function forChat(chatKey) {
+    return items.filter((item) => item.key === chatKey);
+  }
+
+  function handleFailure(item, err) {
+    const t = now();
+
+    const migratedTo = migratedToChatId(err);
+    if (migratedTo != null && key(migratedTo) !== item.key) {
+      const oldId = item.chatId;
+      log.warn?.(`[sender] ${oldId} became supergroup ${migratedTo}, moving`);
+      hook('onMigrate', onMigrate, oldId, migratedTo);
+      const oldKey = item.key;
+      for (const other of forChat(oldKey)) {
+        other.chatId = migratedTo;
+        other.key = key(migratedTo);
+      }
+      chatNextAt.delete(oldKey);
+      item.notBefore = t;
+      changed();
+      return;
+    }
+
+    if (isThreadGoneError(err) && item.extra?.message_thread_id != null) {
+      log.warn?.(`[sender] ${item.chatId}: topic is gone, posting to the main chat`);
+      hook('onThreadGone', onThreadGone, item.chatId);
+      for (const other of forChat(item.key)) {
+        if (other.extra) {
+          const { message_thread_id: _gone, ...rest } = other.extra;
+          other.extra = rest;
         }
-      );
-      return result;
+      }
+      item.notBefore = t;
+      changed();
+      return;
+    }
+
+    if (isDeadChatError(err)) {
+      log.warn?.(`[sender] ${item.chatId} is unreachable, dropping: ${err?.message ?? err}`);
+      hook('onDeadChat', onDeadChat, item.chatId, err);
+      for (const other of forChat(item.key)) if (other !== item && !other.busy) finish(other, 'dropped');
+      finish(item, 'dropped');
+      return;
+    }
+
+    if (isNoRightsError(err)) {
+      const since = noRightsSince.get(item.key) ?? t;
+      noRightsSince.set(item.key, since);
+      if (t - since >= softDeadAfterMs) {
+        log.warn?.(`[sender] ${item.chatId} has refused us for ${Math.round((t - since) / 3_600_000)} h, dropping`);
+        noRightsSince.delete(item.key);
+        hook('onDeadChat', onDeadChat, item.chatId, err);
+        for (const other of forChat(item.key)) if (other !== item && !other.busy) finish(other, 'dropped');
+        finish(item, 'dropped');
+        return;
+      }
+      log.warn?.(`[sender] ${item.chatId}: no rights to post, keeping the subscription`);
+      for (const other of forChat(item.key)) if (other !== item && !other.busy) finish(other, 'failed');
+      finish(item, 'failed');
+      return;
+    }
+
+    // Flood-waits are honoured outside the retry budget: a 429 during a
+    // fan-out is expected, and these are exactly the messages that must not be
+    // dropped after three dutiful waits. They pause this chat only.
+    const floodWait = retryAfterMs(err);
+    if (floodWait != null) {
+      // A floor under retry_after: a server that answers retry_after=0 in a
+      // loop must still consume the budget, not spin forever.
+      const wait = Math.max(floodWait, minIntervalMs);
+      item.floodWaitedMs += wait;
+      if (item.floodWaitedMs > maxFloodWaitMs) {
+        log.error?.(`[sender] giving up on ${item.chatId} after ${item.floodWaitedMs} ms of flood waits`);
+        finish(item, 'failed');
+        return;
+      }
+      chatNextAt.set(item.key, Math.max(chatNextAt.get(item.key) ?? 0, t + wait));
+      return;
+    }
+
+    if (item.attempts >= maxRetries) {
+      log.error?.(`[sender] giving up on ${item.chatId}: ${err?.message ?? err}`);
+      finish(item, 'failed');
+      return;
+    }
+    item.notBefore = t + retryBaseMs * 2 ** item.attempts;
+    item.attempts += 1;
+  }
+
+  async function attempt(item) {
+    try {
+      // Called synchronously so a send is timed where it was dispatched.
+      await withTimeout(Promise.resolve(send(item.chatId, item.text, item.extra)));
+      noRightsSince.delete(item.key);
+      finish(item, 'sent');
+    } catch (err) {
+      handleFailure(item, err);
+    }
+  }
+
+  function dispatch(item) {
+    const t = now();
+    lastDispatchAt = t;
+    item.busy = true;
+    chatBusy.add(item.key);
+    inFlight += 1;
+    const chatKey = item.key;
+    attempt(item).finally(() => {
+      inFlight -= 1;
+      item.busy = false;
+      chatBusy.delete(chatKey);
+      // A migrated item now lives under the new key; pace that one.
+      chatNextAt.set(item.key, Math.max(chatNextAt.get(item.key) ?? 0, t + perChatIntervalMs));
+      wake();
+    });
+  }
+
+  async function loop() {
+    running = true;
+    try {
+      for (;;) {
+        if (items.length === 0) return;
+        const t = now();
+        dropExpired(t);
+        if (items.length === 0) return;
+
+        if (inFlight >= maxInFlight) {
+          await idle(null);
+          continue;
+        }
+
+        const candidates = heads();
+        const ready = candidates
+          .filter((item) => readyAt(item) <= t)
+          .sort((a, b) => a.priority - b.priority || a.seq - b.seq);
+
+        if (ready.length > 0) {
+          const since = t - lastDispatchAt;
+          if (since < minIntervalMs) {
+            await idle(minIntervalMs - since);
+            continue;
+          }
+          dispatch(ready[0]);
+          continue;
+        }
+
+        if (candidates.length === 0) {
+          // Everything left is in flight; its completion wakes us.
+          await idle(null);
+          continue;
+        }
+
+        const next = Math.min(...candidates.map(readyAt));
+        await idle(Math.max(1, next - t));
+      }
+    } finally {
+      running = false;
+      if (items.some((item) => !item.busy)) startLoop();
+    }
+  }
+
+  function startLoop() {
+    if (running) {
+      wake();
+      return;
+    }
+    loop().catch((err) => log.error?.('[sender] loop failed:', err?.message ?? err));
+  }
+
+  function enqueue(chatId, text, { priority = PRIORITY.alert, ttlMs = null, extra = null, createdAt = null } = {}) {
+    let resolve;
+    const result = new Promise((r) => {
+      resolve = r;
+    });
+    const t = now();
+    const born = createdAt ?? t;
+    items.push({
+      chatId,
+      key: key(chatId),
+      text,
+      extra: extra ? { ...extra } : null,
+      priority,
+      seq: seq++,
+      createdAt: born,
+      expiresAt: ttlMs != null ? born + ttlMs : null,
+      notBefore: -Infinity,
+      attempts: 0,
+      floodWaitedMs: 0,
+      busy: false,
+      resolve,
+    });
+    changed();
+    startLoop();
+    return result;
+  }
+
+  return {
+    /**
+     * Queues a message. Never rejects — resolves 'sent' | 'dropped' |
+     * 'failed' | 'expired'.
+     * @param {object} [opts] { priority, ttlMs, extra } — extra goes to send()
+     */
+    sendTo(chatId, text, opts) {
+      return enqueue(chatId, text, opts);
     },
 
-    /** Resolves once the queue is empty (shutdown path). */
-    drain() {
-      return chain;
+    /**
+     * Resolves true once the queue is empty, or false when `timeoutMs` passes
+     * first (shutdown: don't hold the process hostage to a flood-waited chat).
+     */
+    drain({ timeoutMs = null } = {}) {
+      if (items.length === 0) return Promise.resolve(true);
+      return new Promise((resolve) => {
+        drainWaiters.add(resolve);
+        if (timeoutMs != null) {
+          setTimeout(() => {
+            drainWaiters.delete(resolve);
+            resolve(false);
+          }, timeoutMs);
+        }
+      });
     },
 
     pending() {
-      return queued;
+      return items.length;
+    },
+
+    /**
+     * What is still waiting to go out, for persisting across a restart.
+     * In-flight sends are excluded: they may already have been delivered.
+     */
+    snapshot() {
+      return items
+        .filter((item) => !item.busy)
+        .map(({ chatId, text, extra, priority, createdAt, expiresAt }) => ({
+          chatId,
+          text,
+          extra,
+          priority,
+          createdAt,
+          expiresAt,
+        }));
+    },
+
+    /** Re-queues a snapshot. Returns how many were queued (expired ones are not). */
+    restore(list = []) {
+      const t = now();
+      let count = 0;
+      for (const entry of Array.isArray(list) ? list : []) {
+        if (entry?.chatId == null || typeof entry.text !== 'string') continue;
+        if (entry.expiresAt != null && t > entry.expiresAt) continue;
+        const createdAt = Number.isFinite(entry.createdAt) ? entry.createdAt : t;
+        enqueue(entry.chatId, entry.text, {
+          priority: Number.isFinite(entry.priority) ? entry.priority : PRIORITY.alert,
+          ttlMs: entry.expiresAt != null ? entry.expiresAt - createdAt : null,
+          extra: entry.extra ?? null,
+          createdAt,
+        });
+        count += 1;
+      }
+      return count;
     },
   };
 }

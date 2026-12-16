@@ -70,6 +70,10 @@ services:
       - LIVE_ALERT_TYPES=${LIVE_ALERT_TYPES:-}
       - LIVE_ALERT_KM=${LIVE_ALERT_KM:-}
       - ADVISORY_QUIET_MS=${ADVISORY_QUIET_MS:-}
+      - KAB_OBLAST_QUIET_MS=${KAB_OBLAST_QUIET_MS:-}
+      - TARGET_TTL_MS=${TARGET_TTL_MS:-}
+      - QUIET_HOURS=${QUIET_HOURS:-}
+      - OUTBOX_MAX_AGE_MS=${OUTBOX_MAX_AGE_MS:-}
       # Nationwide events from the monitoring-channel feed (see .env.example).
       - EVENT_CHANNELS=${EVENT_CHANNELS:-}
       - EVENT_POLL_MS=${EVENT_POLL_MS:-}

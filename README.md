@@ -70,7 +70,11 @@ Data comes from the [NEPTUN](https://neptun.in.ua) live feed: a WebSocket for re
 - **Live target alerts.** A missile, ballistic missile or guided bomb (KAB) gets its own message when it **approaches** a subscribed region (within 120 km by default, heading roughly toward it) and again when it **enters** the region. Drones are covered by the alert itself and the map, so a drone-heavy night doesn't become a flood of messages.
 - **Area-only targets are not points.** If the sources only named an oblast («Ракета на Одеську область», "missile toward Odesa oblast"), the bot shows no distance and no course, only "по області · точне місце невідоме" ("somewhere in the oblast, exact position unknown").
 - **A warning is not a missile.** A NEPTUN *risk* marker, such as a ballistic threat over a city, is sent as a clearly worded advisory once per region per 30 minutes (`ADVISORY_QUIET_MS`). It is never presented as an inbound missile.
-- **Reconciles after restart.** The bot remembers what it last told each region. If an alert started while it was down, it announces that on the next start. It never re-sends alerts that were already announced.
+- **One target, one message per stage.** A target that drops out of one feed read and comes back, or swings its heading, is not announced again. A chat subscribed to both a city and its oblast hears a missile once, not once per region. A live ballistic missile goes under the «Балістика» setting, everything else under «Цілі поблизу».
+- **KABs on a front-line oblast are grouped.** After one KAB message for an oblast, further ones are held back for 10 minutes (`KAB_OBLAST_QUIET_MS`) and counted in the next message.
+- **Partial alerts say so.** When only some districts of an oblast are under alert, the message names them.
+- **Reconciles after restart.** The bot remembers what it last told each region. If an alert started or ended while it was down, it announces that on the next start, as long as the bot was down for less than 6 hours (measured from its last heartbeat). It never re-sends alerts that were already announced.
+- **Says where things stand.** The reply to `/subscribe` includes whether the region is under alert right now.
 
 ### Nationwide events
 
@@ -80,15 +84,20 @@ Data comes from the [NEPTUN](https://neptun.in.ua) live feed: a WebSocket for re
 
 ### Per-chat settings and group safety
 
-- **`/settings`** has toggle buttons for 8 notification categories. A chat can, for example, mute yellow alerts and only hear about red ones.
+- **`/settings`** has toggle buttons for 9 notification settings (8 categories plus «Тихо вночі»). A chat can, for example, mute yellow alerts and only hear about red ones.
 - **Admins only in groups.** In a group, only admins can change settings (anonymous admins included).
+- **Admins only in groups**, for `/subscribe`, `/unsubscribe` and the subscribe buttons too.
 - **No duplicates.** If the same warning arrives by two routes (a NEPTUN marker and an Air Force post), the chat gets it only once.
+- **Quiet at night.** Between 23:00 and 07:00 Kyiv time (`QUIET_HOURS`) drone-launch counts arrive without sound. Alerts and targets always ring. A chat can turn this off with «🌙 Тихо вночі» in `/settings`.
+- **Forum topics.** In a group with topics, alerts go to the topic `/subscribe` was sent from.
+- **Group upgrades.** When a group becomes a supergroup, its subscriptions and settings move to the new chat id.
 
 ### Built to be trusted
 
 - **Never serves stale data as live.** User-facing answers read the REST API, and the WebSocket is only the fallback. An API response that NEPTUN built more than 90 s ago counts as no response. If no trustworthy data is available, the alert watcher skips its check instead of guessing. A dead socket never reads as "all clear".
 - **Rendered maps are reused only while the data is identical**, for at most 15 s.
-- **Fan-out is paced** at about 25 msg/s and retried on Telegram's own flood-wait. Chats that blocked the bot are unsubscribed automatically.
+- **Fan-out is paced** at about 25 msg/s, with a lane per chat: a flood-wait or a slow chat holds only that chat, and the most urgent message goes first. A live target still unsent after 90 s is dropped (`TARGET_TTL_MS`). Chats that blocked the bot are unsubscribed automatically; a chat where the bot lost the right to post is unsubscribed after 3 days of failures.
+- **Nothing queued is lost on a deploy.** Unsent messages are kept in `data/outbox.json` and sent by the next process if they are under 10 minutes old (`OUTBOX_MAX_AGE_MS`).
 - **Persistent state** (subscriptions, settings, alert state, night log) is written atomically to `/app/data`.
 - **Liveness.** A heartbeat file feeds a container healthcheck, `/status` exposes otherwise-silent problems, and shutdown on `SIGTERM` is graceful.
 
@@ -337,6 +346,10 @@ All configuration is via environment variables, read from the process environmen
 | `ADVISORY_QUIET_MS` | no | `1800000` (30 min) | ✓ | After a regional advisory (e.g. ballistic risk over a city), how long the same advisory stays silent. |
 | `WATCHER_INTERVAL_MS` | no | `8000` | ✓ | Fallback check interval for subscribed regions. The WebSocket also wakes the watcher instantly on changes. |
 | `CONFIRM_OFF_MS` | no | `30000` | ✓ | How long an all-clear (or red → yellow) must hold before it is announced. `0` announces it at once. |
+| `KAB_OBLAST_QUIET_MS` | no | `600000` (10 min) | ✓ | After a KAB message for an oblast, how long further KABs are held back and counted. `0` = every KAB. |
+| `TARGET_TTL_MS` | no | `90000` | ✓ | A live-target message still unsent after this long is dropped. `0` = never drop. |
+| `QUIET_HOURS` | no | `23-7` | ✓ | Kyiv hours in which drone-launch counts arrive silently (for chats with «Тихо вночі» on). `off` disables. |
+| `OUTBOX_MAX_AGE_MS` | no | `600000` (10 min) | ✓ | On start, unsent messages from the previous run younger than this are sent. |
 
 <details>
 <summary><b>Nationwide events and night digest</b></summary>
@@ -359,9 +372,10 @@ All configuration is via environment variables, read from the process environmen
 | --- | :---: | --- | :---: | --- |
 | `SUBSCRIPTIONS_FILE` | no | `data/subscriptions.json` | — | Per-chat region subscriptions. |
 | `CHAT_SETTINGS_FILE` | no | `data/chatSettings.json` | — | Per-chat notification categories. |
-| `ALERT_STATE_FILE` | no | `data/alertState.json` | — | Last announced alert state per region, used to reconcile after a restart (if it is no older than 6 h). |
+| `ALERT_STATE_FILE` | no | `data/alertState.json` | — | Last announced alert state per region, used to reconcile after a restart (if the bot was down for less than 6 h, judged by the heartbeat). |
 | `NIGHT_LOG_FILE` | no | `data/nightLog.json` | — | The night log (about 26 h of tracks and posts). |
-| `HEARTBEAT_FILE` | no | `heartbeat` next to `SUBSCRIPTIONS_FILE` | — | Liveness file, rewritten every 30 s. The Compose/CasaOS healthcheck reads `/app/data/heartbeat`. |
+| `HEARTBEAT_FILE` | no | `heartbeat` next to `SUBSCRIPTIONS_FILE` | — | Liveness file, rewritten every 30 s; its last value tells the next start how long the bot was down. The Compose/CasaOS healthcheck reads `/app/data/heartbeat`. |
+| `OUTBOX_FILE` | no | `outbox.json` next to `SUBSCRIPTIONS_FILE` | — | Unsent notifications, kept across a restart. |
 | `NEPTUN_GEO_DIR` | no | `neptun/geo` | — | GeoJSON boundary cache. |
 
 </details>
@@ -501,7 +515,7 @@ ukrainealertsbot/
 ├── bot.js                  # Entry point: Telegram handlers, caches, cooldowns, watchers, shutdown
 ├── channelMessages.js      # Reads t.me/s/<channel> previews (@kpszsu, extra channels)
 ├── aiAnalysis.js           # Claude prompts: «чому тривога», region "why", night digest
-├── telegramSender.js       # Paced, retrying fan-out queue for notifications
+├── telegramSender.js       # Per-chat lanes, priorities, retries, outbox snapshot
 ├── fetchWithTimeout.js     # Deadline wrapper used by every outbound HTTP call
 ├── neptun/
 │   ├── neptunStream.js     # WebSocket client with reconnect and freshness watchdog
@@ -529,6 +543,8 @@ ukrainealertsbot/
 │   ├── subscriptions.js    # Persisted per-chat subscriptions
 │   ├── chatSettings.js     # Per-chat notification categories
 │   ├── chatNotifier.js     # Category filter + per-chat dedupe before sending
+│   ├── targetDedupe.js     # One message per target and stage per chat
+│   ├── quietHours.js       # Kyiv night hours for silent launch counts
 │   ├── adminGate.js        # Who may change settings (admins only in groups)
 │   ├── keyboards.js        # Inline buttons and their 64-byte callback payloads
 │   ├── statusReport.js     # /status
