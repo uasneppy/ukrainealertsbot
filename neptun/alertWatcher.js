@@ -405,13 +405,22 @@ export function createAlertWatcher({
       let events = trackThreats(state.threats, status, seeding, t);
       let heldKab = 0;
       if (region.kind === 'oblast' && kabOblastQuietMs > 0 && events.some((e) => e.threat.type === 'kab')) {
+        // Counted by target, not by event: a KAB already announced that only
+        // gets located more precisely is not another bomb.
+        const kabs = events.filter((e) => e.threat.type === 'kab');
+        state.kabAnnounced ??= new Set();
+        state.kabHeld ??= new Map();
         if (state.kabAt != null && t - state.kabAt < kabOblastQuietMs) {
-          for (const e of events) if (e.threat.type === 'kab') state.kabHeld = (state.kabHeld ?? 0) + (e.threat.count ?? 1);
+          for (const e of kabs) {
+            if (!state.kabAnnounced.has(e.threat.id)) state.kabHeld.set(e.threat.id, e.threat.count ?? 1);
+          }
           events = events.filter((e) => e.threat.type !== 'kab');
         } else {
           state.kabAt = t;
-          heldKab = state.kabHeld ?? 0;
-          state.kabHeld = 0;
+          const now = new Set(kabs.map((e) => e.threat.id));
+          for (const [id, count] of state.kabHeld) if (!now.has(id)) heldKab += count;
+          state.kabHeld = new Map();
+          state.kabAnnounced = now;
         }
       }
       if (events.length) {

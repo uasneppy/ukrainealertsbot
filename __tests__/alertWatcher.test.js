@@ -732,13 +732,13 @@ describe('notification policy fixes', () => {
     raions: [],
   });
 
-  function boxWatcher({ regions, snapshot, initialStates = null, lastAliveAt = null, staleStateMs, clock: start = 10_000_000 } = {}) {
+  function boxWatcher({ regions, snapshot, initialStates = null, lastAliveAt = null, staleStateMs, geo = GEO, clock: start = 10_000_000 } = {}) {
     const notify = vi.fn();
     let clock = start;
     const box = { snapshot: snapshot ?? { threats: [], alerts: NO_ALERTS }, regions };
     const watcher = createAlertWatcher({
       getSnapshot: () => box.snapshot,
-      getGeo: async () => GEO,
+      getGeo: async () => geo,
       notify,
       initialStates,
       lastAliveAt,
@@ -925,7 +925,16 @@ describe('notification policy fixes', () => {
       locality: 'Київська область', lat: 50.4, lon: 30.5, heading: null, count: 1,
       status: 'active', positionQuality: 'approx', lifecycle: 'uncertain', areaOnly: true,
     });
-    const { watcher, box, advance } = boxWatcher({ regions: [{ region: KYIV_OBLAST, chatIds: ['1'] }] });
+    // A square standing in for Київська область, so a located KAB is "in" it.
+    const geo = {
+      ...GEO,
+      oblasts: { type: 'FeatureCollection', features: [{
+        type: 'Feature',
+        properties: { key: 'київська' },
+        geometry: { type: 'Polygon', coordinates: [[[29.5, 49.5], [32, 49.5], [32, 51.5], [29.5, 51.5], [29.5, 49.5]]] },
+      }] },
+    };
+    const { watcher, box, advance } = boxWatcher({ regions: [{ region: KYIV_OBLAST, chatIds: ['1'] }], geo });
     await watcher.tick(); // seed: nothing in the air yet
 
     box.snapshot = { threats: [kab('k1')], alerts: NO_ALERTS };
@@ -933,6 +942,11 @@ describe('notification policy fixes', () => {
     expect(kinds(await watcher.tick(), 'threat')).toHaveLength(1);
 
     box.snapshot = { threats: [kab('k1'), kab('k2')], alerts: NO_ALERTS };
+    advance(60_000);
+    expect(kinds(await watcher.tick(), 'threat')).toHaveLength(0);
+
+    // k1 located more precisely inside the window: the same bomb, not another.
+    box.snapshot = { threats: [{ ...kab('k1'), areaOnly: false, positionQuality: 'exact' }, kab('k2')], alerts: NO_ALERTS };
     advance(60_000);
     expect(kinds(await watcher.tick(), 'threat')).toHaveLength(0);
 
