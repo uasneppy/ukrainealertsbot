@@ -45,16 +45,34 @@ const THREAT_RE   = re(`${B}загроз|${B}угроз|${B}ризик|${B}ри�
 const COURSE_RE   = re(`${B}курс|${B}на (?:київ|ки[їі]в|одес|дн${I}пр|харк${I}в|запор|микола|льв${I}в|полтав|черн|суми|житомир|в${I}нниц|кременчу|кривий)`);
 
 // A sentence that says it did NOT happen, or that it is over, is dropped whole.
-const NEGATION_RE = re(`${B}не (?:заф${I}ксов|було|п${I}дтвердж|спостер|зазнач|фиксир|было|подтвержд|активн)|${B}неактивн|${B}без (?:за)?пуск|в${I}дсутн|отсутств|спростов|опроверг|фейк|${B}минул|${B}знят|${B}в${I}дб${I}й|${B}отбой|скасов|отмен|${B}зак${I}нч|${B}заверш|${B}посадк|${B}приземл|${B}с${I}в на|${B}сели на|${B}сіли на|${B}повернул|${B}вернул`);
+const NEGATION_RE = re(`${B}не (?:заф${I}ксов|було|п${I}дтверд|спостер|зазнач|фиксир|было|подтвержд|активн)|${B}неактивн|${B}без (?:за)?пуск|в${I}дсутн|отсутств|спростов|опроверг|фейк|${B}минул|${B}знят|${B}в${I}дб${I}й|${B}отбой|скасов|отмен|${B}зак${I}нч|${B}заверш|${B}посадк|${B}приземл|${B}с${I}в на|${B}сели на|${B}сіли на|${B}повернул|${B}вернул`);
 
 const SENTENCE_SPLIT_RE = /[.!?\n]+|(?<=\S)\s+[—–-]\s+(?=[А-ЯІЇЄҐ])/u;
 
-// Periodic situation digests («Ситуація станом на 00:00», «Підсумок доби»)
-// restate the whole night every hour: "пуски ударних БпЛА зафіксовано" in
-// one is a summary of launches already announced, not a new launch. Quoting
-// it also produced a truncated wall of bullet points. Digests are not an
-// event source; the same channels post the events themselves separately.
-const DIGEST_RE = /ситуац[іi][яї].{0,60}станом на|станом на \d{1,2}[:.]\d{2}|п[іi]дсум|впродовж доби|за (?:минулу )?добу|за н[іi]ч\b/iu;
+// «Відбій по Харкову, але новий пуск балістики на Дніпро» retracts one thing
+// and reports another. A retraction cancels its own clause; the other side of
+// a contrast is judged on its own. Only a contrast splits — «Загроза
+// балістики, відбій» has none and stays cancelled whole.
+const CONTRAST_SPLIT_RE = /\s*;\s*|,?\s+(?:але|однак|проте|зате|натомість|но|однако)\s+|,\s+а\s+/iu;
+
+const NOT_LETTER = '(?![а-яіїєґa-z])';
+
+// A digest is a look back, and what marks one is its grammar, not a clock.
+// «Станом на 02:15 зафіксовано пуски балістики курсом на Київ» is a live
+// report with a timestamp; «Станом на 08:00 … збито 35» is a summary. So a
+// timestamp alone no longer hides a post: it needs the «Ситуація» heading, a
+// tally of results, or the bullet-list shape of the hourly digest.
+const DIGEST_HEADING_RE = re(`ситуац${I}[яї].{0,60}станом на|п${I}дсум|впродовж доби|за (?:минулу )?добу${NOT_LETTER}`);
+const AS_OF_RE = /станом на \d{1,2}[:.]\d{2}/iu;
+// Words that only ever look back. JS \b never matches at a Cyrillic letter,
+// which is why «за ніч\b» used to match nothing at all.
+const RETROSPECTIVE_RE = re(`${B}за (?:минулу |цю )?н${I}ч${NOT_LETTER}|${B}минуло[їі] ноч${I}|${B}(?:впродовж|протягом|упродовж) (?:ноч${I}|доби|вечора)`);
+// «Вночі» / «цієї ночі» can be now. They are a look back only next to a
+// tally: what was shot down, how many the enemy fired.
+// «Вчора» is the same: «як і вчора, зліт Ту-95» is happening now.
+const TONIGHT_RE = re(`${B}у?вноч${I}${NOT_LETTER}|${B}ц${I}є[їі] ноч${I}|${B}ночью${NOT_LETTER}|${B}у?вчора${NOT_LETTER}|${B}вчера${NOT_LETTER}|${B}напередодн${I}`);
+const WAS_RE = re(`${B}бу(?:в|ла|ло|ли)${NOT_LETTER}|${B}был[аио]?${NOT_LETTER}`);
+const RESULT_RE = re(`${B}збит|${B}знищ|${B}подавлен|${B}сбит|${B}уничтож|${B}випустив|${B}запустив|${B}застосував|${B}атакував|${B}завдав|${B}не досягли|локац${I}йно втрачен`);
 
 // Leading bullets and emoji on a quoted sentence are the channel's layout,
 // not its words.
@@ -118,8 +136,16 @@ export function normalizeText(text) {
 }
 
 function detectInSentence(s) {
-  if (!s || NEGATION_RE.test(s)) return [];
+  if (!s) return [];
+  if (NEGATION_RE.test(s)) {
+    const clauses = s.split(CONTRAST_SPLIT_RE).filter(Boolean);
+    if (clauses.length < 2) return [];
+    return clauses.filter((c) => !NEGATION_RE.test(c)).flatMap((c) => detectInClause(c));
+  }
+  return detectInClause(s);
+}
 
+function detectInClause(s) {
   const subj = Object.fromEntries(Object.entries(SUBJECT).map(([k, r]) => [k, r.test(s)]));
   const launch = LAUNCH_RE.test(s);
   const takeoff = TAKEOFF_RE.test(s);
@@ -162,7 +188,16 @@ function detectInSentence(s) {
 
 /** True for a periodic status summary, which restates rather than reports. */
 export function isDigest(text) {
-  return DIGEST_RE.test(String(text ?? '').slice(0, 200));
+  const raw = String(text ?? '');
+  const head = raw.slice(0, 200);
+  if (DIGEST_HEADING_RE.test(head) || RETROSPECTIVE_RE.test(head)) return true;
+  const tally = RESULT_RE.test(raw);
+  if (TONIGHT_RE.test(head) && (tally || WAS_RE.test(raw))) return true;
+  if (AS_OF_RE.test(head)) {
+    const lines = raw.split('\n').filter((l) => l.trim()).length;
+    return tally || lines >= 4;
+  }
+  return false;
 }
 
 /**
