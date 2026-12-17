@@ -259,14 +259,25 @@ const areaConcerns = (t, region, geo) => {
  * @param {Array}  opts.threats  NEPTUN threat objects
  * @param {object} opts.alerts   { oblasts: [], raions: [] }
  * @param {object} opts.geo      { oblasts, raions, ukraine } GeoJSON
+ * @param {(threat: object) => number} [opts.reachKm]
+ *        How far beyond the usual "nearby" range a given threat is still worth
+ *        listing — a ballistic missile 300 km out is minutes away, a drone is
+ *        not. Threats in that extra band are returned as `threatsFar`, apart
+ *        from `threatsNear`, so reports and captions that print "nearby" keep
+ *        meaning what they did.
  */
-export function buildRegionStatus({ region, threats = [], alerts = {}, geo = {} }) {
+export function buildRegionStatus({ region, threats = [], alerts = {}, geo = {}, reachKm = null }) {
   const oblastEntries = alerts.oblasts ?? [];
   const raionEntries = alerts.raions ?? [];
   const raionKeySet = new Set(extractAlertKeys(raionEntries));
 
   const threatsIn = [];
   const threatsNear = [];
+  const threatsFar = [];
+  const reachOf = (t) => {
+    const km = typeof reachKm === 'function' ? reachKm(t) : 0;
+    return Number.isFinite(km) ? km : 0;
+  };
   // Area-only tracks that name this region's oblast. Kept apart from in/near
   // so nothing that sorts, frames or measures by distance ever sees them.
   const threatsArea = [];
@@ -316,12 +327,15 @@ export function buildRegionStatus({ region, threats = [], alerts = {}, geo = {} 
       if (inside) {
         const d = refPoint ? haversineKm(refPoint.lat, refPoint.lon, t.lat, t.lon) : 0;
         threatsIn.push(describeThreat(t, { distanceKm: d, direction: '', directionShort: '', inRegion: true }));
-      } else if (bbox && distanceToBboxKm(t.lat, t.lon, bbox) <= NEARBY_KM) {
+        continue;
+      }
+      const limit = Math.max(NEARBY_KM, reachOf(t));
+      if (bbox && distanceToBboxKm(t.lat, t.lon, bbox) <= limit) {
         // Cheap bbox prefilter, then honest distance to the oblast border.
         const d = distanceToFeatureKm(t.lat, t.lon, feature);
-        if (d <= NEARBY_KM) {
+        if (d <= limit) {
           const b = refPoint ? bearingDeg(refPoint.lat, refPoint.lon, t.lat, t.lon) : NaN;
-          threatsNear.push(describeThreat(t, {
+          (d <= NEARBY_KM ? threatsNear : threatsFar).push(describeThreat(t, {
             distanceKm: d,
             direction: bearingToWord(b),
             directionShort: bearingToWord(b, { short: true }),
@@ -376,7 +390,7 @@ export function buildRegionStatus({ region, threats = [], alerts = {}, geo = {} 
 
     for (const t of validThreats) {
       const d = haversineKm(region.lat, region.lon, t.lat, t.lon);
-      if (d > nearKm) continue;
+      if (d > Math.max(nearKm, reachOf(t))) continue;
       const b = bearingDeg(region.lat, region.lon, t.lat, t.lon);
       const desc = describeThreat(t, {
         distanceKm: d,
@@ -385,12 +399,13 @@ export function buildRegionStatus({ region, threats = [], alerts = {}, geo = {} 
         bearingFromRegion: b,
         inRegion: d <= inKm,
       });
-      (desc.inRegion ? threatsIn : threatsNear).push(desc);
+      (desc.inRegion ? threatsIn : d <= nearKm ? threatsNear : threatsFar).push(desc);
     }
   }
 
   threatsIn.sort((a, b) => a.distanceKm - b.distanceKm);
   threatsNear.sort((a, b) => a.distanceKm - b.distanceKm);
+  threatsFar.sort((a, b) => a.distanceKm - b.distanceKm);
 
   const level = alertScope != null ? summariseLevel(applicable) : { level: null, levelKnown: false, reasons: [] };
 
@@ -407,6 +422,8 @@ export function buildRegionStatus({ region, threats = [], alerts = {}, geo = {} 
     alertedRaions,
     threatsIn,
     threatsNear,
+    // Only filled when `reachKm` asks for it (the alert watcher).
+    threatsFar,
     threatsArea,
     refPoint,
   };

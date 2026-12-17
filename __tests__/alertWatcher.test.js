@@ -469,12 +469,23 @@ describe('live threat events (missiles / ballistics)', () => {
     expect(threatEvents(await watcher.tick())).toHaveLength(0);
   });
 
-  it('ignores an approaching missile still beyond the live-alert distance', async () => {
+  it('announces a missile on course beyond the distance gate — minutes count, not kilometres', async () => {
     const { watcher, box } = cityWatcher();
     await watcher.tick();
 
-    // ~128 km south — within the "nearby" radius but past the 120 km live gate.
+    // ~128 km south, past the 120 km gate — and about five minutes from the
+    // city at a cruise missile's speed. The distance gate alone kept this quiet.
     box.snapshot = { threats: [missile('m5', 49.293, 30.523, { heading: 0 })], alerts: NO_ALERTS };
+    const events = threatEvents(await watcher.tick());
+    expect(events).toHaveLength(1);
+    expect(events[0].events[0].stage).toBe('near');
+  });
+
+  it('ignores a missile beyond the distance gate whose course leads away', async () => {
+    const { watcher, box } = cityWatcher();
+    await watcher.tick();
+
+    box.snapshot = { threats: [missile('m5', 49.293, 30.523, { heading: 180 })], alerts: NO_ALERTS };
     expect(threatEvents(await watcher.tick())).toHaveLength(0);
   });
 
@@ -653,25 +664,63 @@ describe('advisories — a warning is not a missile', () => {
     expect(notify).toHaveBeenCalledTimes(2);
   });
 
-  it('seeds silently and starts the quiet window at boot', async () => {
+  it('seeds silently, and does not start a quiet window nobody was warned in', async () => {
     const { watcher, notify, box, advance } = cityWatcher({ advisoryQuietMs: 60_000 });
     box.snapshot = { threats: [advisory('adv1')], alerts: NO_ALERTS };
     await watcher.tick(); // seed
     expect(notify).not.toHaveBeenCalled();
 
-    // Re-issued a minute after the restart: subscribers were told before it.
+    // The same track a tick later is still not news…
+    advance(5_000);
+    await watcher.tick();
+    expect(notify).not.toHaveBeenCalled();
+
+    // …but a new warning is: nothing shows the earlier one ever went out, and
+    // starting the window at boot silenced it for half an hour after a restart.
     box.snapshot = { threats: [advisory('adv2')], alerts: NO_ALERTS };
     advance(5_000);
+    await watcher.tick();
+    expect(notify).toHaveBeenCalledTimes(1);
+    expect(notify.mock.calls[0][0]).toMatchObject({ kind: 'advisory' });
+  });
+
+  it('offers an advisory for a neighbouring place as nearby — further out only to the maximum mode', async () => {
+    const { watcher, notify, box } = cityWatcher();
+    await watcher.tick();
+    box.snapshot = { threats: [advisory('far', { lat: 49.55, lon: 30.52, locality: 'Біла Церква' })], alerts: NO_ALERTS }; // ~100 km south
+    await watcher.tick();
+    expect(notify).toHaveBeenCalledTimes(1);
+    const event = notify.mock.calls[0][0];
+    expect(event.events[0]).toMatchObject({ tier: 'max', nearby: true });
+    expect(stripHtml(formatAdvisoryNotification(event))).toContain('Оголошено поруч: Біла Церква');
+  });
+
+  it('offers an advisory just outside the region to everyone but the calm mode', async () => {
+    const { watcher, notify, box } = cityWatcher();
+    await watcher.tick();
+    box.snapshot = { threats: [advisory('close', { lat: 49.75, lon: 30.52 })], alerts: NO_ALERTS }; // ~78 km south
+    await watcher.tick();
+    expect(notify.mock.calls[0][0].events[0]).toMatchObject({ tier: 'standard', nearby: true });
+  });
+
+  it('ignores an advisory far from the region — a Kharkiv risk is not Kyiv news', async () => {
+    const { watcher, notify, box } = cityWatcher();
+    await watcher.tick();
+    box.snapshot = { threats: [advisory('kharkiv', { lat: 49.99, lon: 36.23 })], alerts: NO_ALERTS };
     await watcher.tick();
     expect(notify).not.toHaveBeenCalled();
   });
 
-  it('ignores an advisory that is merely nearby — a Kharkiv risk is not Kyiv news', async () => {
-    const { watcher, notify, box } = cityWatcher();
+  it('says a warning for the region itself even after a nearby one', async () => {
+    const { watcher, notify, box, advance } = cityWatcher();
     await watcher.tick();
-    box.snapshot = { threats: [advisory('far', { lat: 49.55, lon: 30.52 })], alerts: NO_ALERTS }; // ~100 km south
+    box.snapshot = { threats: [advisory('close', { lat: 49.75, lon: 30.52 })], alerts: NO_ALERTS };
     await watcher.tick();
-    expect(notify).not.toHaveBeenCalled();
+    advance(5_000);
+    box.snapshot = { threats: [advisory('close', { lat: 49.75, lon: 30.52 }), advisory('here')], alerts: NO_ALERTS };
+    await watcher.tick();
+    expect(notify).toHaveBeenCalledTimes(2);
+    expect(notify.mock.calls[1][0].events[0]).toMatchObject({ tier: 'calm' });
   });
 
   it('no longer treats a MiG-31K as a target approaching the region', async () => {
