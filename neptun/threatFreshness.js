@@ -58,15 +58,19 @@ export function threatAgeMs(threat, now = Date.now()) {
 }
 
 /**
+ * @param {number} [seenAtMs] for a track with no timestamp of its own: when it
+ *        was first seen in its present form (createFirstSeen below)
  * @returns {'live'|'stale'|'gone'}
- * A track without any timestamp is 'live': we can't age what isn't dated, and
- * dropping it would hide a threat on a feed-format change.
+ * A track without any timestamp and without a first-seen time is 'live': we
+ * can't age what isn't dated, and dropping it would hide a threat on a
+ * feed-format change.
  */
-export function threatFreshness(threat, now = Date.now()) {
+export function threatFreshness(threat, now = Date.now(), seenAtMs) {
   if (!threat || typeof threat !== 'object') return 'gone';
   const status = String(threat.status ?? '').toLowerCase();
   if (status === 'resolved') return 'gone';
-  const age = threatAgeMs(threat, now);
+  let age = threatAgeMs(threat, now);
+  if (age == null && Number.isFinite(seenAtMs)) age = Math.max(0, now - seenAtMs);
   const { staleMs, dropMs } = windowFor(threat.type);
   if (age != null && age > dropMs) return 'gone';
   if (status === 'stale') return 'stale';
@@ -75,15 +79,59 @@ export function threatFreshness(threat, now = Date.now()) {
 }
 
 /**
+ * A clock for tracks that carry none.
+ *
+ * A track without `updatedAt`/`confirmedAt` could not be aged, so it was live
+ * until NEPTUN itself removed it — the one kind of target the "already gone"
+ * rule above never reached. It is aged instead from the moment the bot first
+ * saw it *as it is now*: any change to it (position, course, status, count,
+ * wording) is a source saying something, and starts the clock again. So a
+ * feed that stops sending timestamps but keeps updating its tracks loses
+ * nothing; only a track that sits unchanged for as long as a dated one may
+ * stay quiet fades and then goes.
+ */
+export function createFirstSeen({ forgetMs = 60 * MIN } = {}) {
+  /** @type {Map<string, {shape: string, at: number, lastAt: number}>} */
+  const seen = new Map();
+  const shapeOf = (t) =>
+    [t.lat, t.lon, t.heading, t.course, t.status, t.count, t.title, t.locality].map((v) => v ?? '').join('|');
+
+  /** When the track was first seen in its present form; undefined for a dated one. */
+  function at(threat, now) {
+    if (!threat || typeof threat !== 'object' || threat.id == null) return undefined;
+    if (Number.isFinite(lastSeenAt(threat))) return undefined;
+    const shape = shapeOf(threat);
+    let entry = seen.get(threat.id);
+    if (!entry || entry.shape !== shape) {
+      entry = { shape, at: now, lastAt: now };
+      seen.set(threat.id, entry);
+    }
+    entry.lastAt = now;
+    return entry.at;
+  }
+
+  /** Drop what has not been listed for forgetMs, so the map cannot grow for ever. */
+  function prune(now) {
+    for (const [id, entry] of seen) {
+      if (now - entry.lastAt > forgetMs) seen.delete(id);
+    }
+  }
+
+  return { at, prune };
+}
+
+/**
  * The threats that still belong on a "right now" answer. Stale ones come back
  * as copies with `stale: true`; live ones are returned untouched (and any
  * `stale` flag a previous pass set is cleared, so a track that was updated
  * again is live again).
+ *
+ * @param {{at: Function, prune: Function}} [firstSeen] dates undated tracks
  */
-export function freshThreats(threats, now = Date.now()) {
+export function freshThreats(threats, now = Date.now(), firstSeen) {
   const out = [];
   for (const t of threats ?? []) {
-    const state = threatFreshness(t, now);
+    const state = threatFreshness(t, now, firstSeen?.at(t, now));
     if (state === 'gone') continue;
     if (state === 'stale') out.push(t.stale === true ? t : { ...t, stale: true });
     else if (t.stale) {
@@ -91,6 +139,7 @@ export function freshThreats(threats, now = Date.now()) {
       out.push(rest);
     } else out.push(t);
   }
+  firstSeen?.prune(now);
   return out;
 }
 

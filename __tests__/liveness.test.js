@@ -100,6 +100,28 @@ describe('neptunStream freshness', () => {
     expect(hasSnapshot()).toBe(false);
   });
 
+  it('stops vouching for its state when the connection is lost, until a new snapshot', () => {
+    // After a reconnect the old targets were still in memory and the traffic
+    // clock had just been reset by the new socket: a picture from before the
+    // gap, served as fresh. Updates and removals sent during the gap are gone
+    // for good — only a full snapshot makes the state whole again.
+    __testables.handleMessage(raw({ type: 'snapshot', data: { threats: [{ id: 'old', lat: 1, lon: 2 }] } }));
+    expect(hasSnapshot()).toBe(true);
+
+    __testables.connectionLost();
+    expect(hasSnapshot()).toBe(false);
+
+    // Partial traffic on the new socket is not a full picture either.
+    __testables.handleMessage(raw({ type: 'heartbeat' }));
+    __testables.handleMessage(raw({ type: 'upsert', data: { id: 'new', lat: 3, lon: 4 } }));
+    __testables.handleMessage(raw({ type: 'alerts', data: { raions: [], oblasts: [] } }));
+    expect(hasSnapshot()).toBe(false);
+
+    __testables.handleMessage(raw({ type: 'snapshot', data: { threats: [{ id: 'new', lat: 3, lon: 4 }] } }));
+    expect(hasSnapshot()).toBe(true);
+    expect(getState().threats.map((t) => t.id)).toEqual(['new']);
+  });
+
   it('unparseable payloads do not update the freshness clock', () => {
     __testables.handleMessage(Buffer.from('not-json'));
     expect(streamAgeMs()).toBe(Infinity);

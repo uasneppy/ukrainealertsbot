@@ -227,3 +227,85 @@ describe('createSnapshotSource — alerts from the newer side', () => {
     expect((await source.get()).alerts).toBe(rest);
   });
 });
+
+describe('createSnapshotSource — a server clock that disagrees with NEPTUN', () => {
+  const NOW = Date.parse('2026-12-17T20:00:00Z');
+  const SKEW = 180_000; // our clock is three minutes ahead of NEPTUN's
+  const feedIso = (localMs, agoMs = 0) => new Date(localMs - SKEW - agoMs).toISOString();
+
+  function skewed() {
+    let clock = NOW;
+    const source = make({
+      // A ballistic NEPTUN updated one minute ago by its own clock.
+      fetchSnapshot: async () => ({
+        threats: [{ id: 'b1', type: 'ballistic', lat: 50, lon: 30, updatedAt: feedIso(clock, 60_000) }],
+        alerts: { oblasts: [], raions: [] },
+        serverTime: feedIso(clock, 1_000),
+      }),
+      now: () => clock,
+      streamHasData: false,
+    });
+    return { source, advance: (ms) => { clock += ms; } };
+  }
+
+  it('still rejects the first answer: one copy cannot tell skew from staleness', async () => {
+    const { source } = skewed();
+    await expect(source.get()).rejects.toThrow(/s old/);
+  });
+
+  it('serves the API again once the feed is seen to move, ages by NEPTUN\'s clock and says how far off ours is', async () => {
+    const { source, advance } = skewed();
+    await source.get().catch(() => {});
+    advance(5_000);
+
+    const snapshot = await source.get();
+
+    expect(snapshot.source).toBe('api');
+    expect(snapshot.skewMs).toBe(SKEW + 1_000);
+    // By our clock the missile was last heard of four minutes ago — past the
+    // three-minute mark where it would fade and stop being announced.
+    expect(snapshot.threats[0].stale).toBeUndefined();
+    expect(source.skewMs()).toBe(SKEW + 1_000);
+  });
+
+  it('is not fooled by a CDN that repeats one old copy', async () => {
+    let clock = NOW;
+    const frozen = new Date(NOW - 1_000).toISOString();
+    const source = make({
+      fetchSnapshot: async () => ({ ...API_STATE, serverTime: frozen }),
+      now: () => clock,
+      streamHasData: false,
+    });
+    await expect(source.get()).resolves.toMatchObject({ source: 'api' });
+    clock += DEFAULT_REST_STALE_MS + 5_000;
+    await expect(source.get()).rejects.toThrow(/s old/);
+  });
+});
+
+describe('createSnapshotSource — what the answer says about itself', () => {
+  const NOW = Date.parse('2026-12-17T20:00:00Z');
+
+  it('carries when NEPTUN built it and how old that is', async () => {
+    const source = make({
+      fetchSnapshot: async () => ({ ...API_STATE, serverTime: new Date(NOW - 7_000).toISOString() }),
+      now: () => NOW,
+    });
+    await expect(source.get()).resolves.toMatchObject({ source: 'api', dataAt: NOW - 7_000, dataAgeMs: 7_000, skewMs: 0 });
+  });
+
+  it('dates the fallback by the last traffic on the socket', async () => {
+    const source = make({
+      fetchSnapshot: async () => { throw new Error('down'); },
+      now: () => NOW,
+      streamAge: 12_000,
+    });
+    await expect(source.get()).resolves.toMatchObject({ source: 'stream', dataAt: NOW - 12_000, dataAgeMs: 12_000 });
+  });
+
+  it('leaves the time out when the API gives none', async () => {
+    const source = make({ now: () => NOW });
+    const snapshot = await source.get();
+    expect(snapshot.dataAt).toBeNull();
+    expect(snapshot.dataAgeMs).toBeNull();
+  });
+});

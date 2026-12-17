@@ -32,7 +32,7 @@ import { buildRegionStatus, formatRegionReport, fmtKyivTime } from './neptun/reg
 import { getOrLaunchBrowser, closeBrowser } from './neptun/browser.js';
 import { renderNeptunMap, buildNationalReport, renderQueueStats } from './neptun/mapRenderer.js';
 import { fetchSnapshot, fetchChannelMessages } from './neptun/neptunApi.js';
-import { startStream, stopStream, getState, hasSnapshot, streamAgeMs, onUpdate as onStreamUpdate } from './neptun/neptunStream.js';
+import { startStream, stopStream, getState, hasSnapshot, awaitingSnapshot, streamAgeMs, onUpdate as onStreamUpdate } from './neptun/neptunStream.js';
 import { getGeoData, geoCacheAgeMs } from './neptun/fetchGeo.js';
 import {
   loadSubscriptions,
@@ -1248,7 +1248,7 @@ if (token && !isTestEnv) {
         // A fast answer can still be an old one: the CDN in front of the API
         // may serve a cached snapshot, and on an origin error a stale one.
         const serverTime = Date.parse(snapshot?.serverTime ?? '');
-        if (Number.isFinite(serverTime)) apiDataAgeMs = Math.max(0, Date.now() - serverTime);
+        if (Number.isFinite(serverTime)) apiDataAgeMs = Math.max(0, Date.now() - liveSnapshot.skewMs() - serverTime);
       } catch (err) {
         apiError = err?.message ?? String(err);
       }
@@ -1256,6 +1256,8 @@ if (token && !isTestEnv) {
       await bot.sendMessage(chatId, formatStatusReport({
         streamConnected: hasSnapshot(),
         streamAgeMs: streamAgeMs(),
+        streamAwaitingSnapshot: awaitingSnapshot(),
+        clockSkewMs: liveSnapshot.skewMs(),
         apiOk,
         apiLatencyMs,
         apiDataAgeMs,

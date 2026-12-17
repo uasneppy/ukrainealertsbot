@@ -72,6 +72,34 @@ describe('stopStream', () => {
     expect(sockets).toHaveLength(1);
   });
 
+  it('a dropped connection takes the state out of trust until the next snapshot', async () => {
+    // The old targets stay in memory across a reconnect and the new socket's
+    // first traffic resets the freshness clock — a picture from before the gap
+    // that looked seconds old.
+    const { startStream, stopStream, hasSnapshot, getState } = await import('../neptun/neptunStream.js');
+    const frame = (obj) => Buffer.from(JSON.stringify(obj));
+
+    startStream();
+    sockets[0].emit('open');
+    sockets[0].emit('message', frame({ type: 'snapshot', data: { threats: [{ id: 'before', lat: 1, lon: 2 }] } }));
+    expect(hasSnapshot()).toBe(true);
+
+    sockets[0].emit('close', 1006);
+    expect(hasSnapshot()).toBe(false);
+
+    vi.advanceTimersByTime(1_000);
+    expect(sockets).toHaveLength(2);
+    sockets[1].emit('open');
+    sockets[1].emit('message', frame({ type: 'heartbeat' }));
+    expect(hasSnapshot()).toBe(false);
+
+    sockets[1].emit('message', frame({ type: 'snapshot', data: { threats: [{ id: 'after', lat: 3, lon: 4 }] } }));
+    expect(hasSnapshot()).toBe(true);
+    expect(getState().threats.map((t) => t.id)).toEqual(['after']);
+
+    stopStream();
+  });
+
   it('leaves the watchdog pinging while the stream is running', async () => {
     const { startStream, stopStream } = await import('../neptun/neptunStream.js');
 
