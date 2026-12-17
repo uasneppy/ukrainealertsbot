@@ -26,12 +26,13 @@ import {
   normalizeAlertKey,
   isAreaOnly,
   groupSize,
-  threatDisplayName,
   threatClass,
 } from './threatMeta.js';
 import { esc, b, i } from './telegramFormat.js';
-import { buildRegionStatus, buildFocusCaption } from './regionContext.js';
-import { threatAgeMs, formatAge } from './threatFreshness.js';
+import { buildRegionStatus, buildFocusCaption, footerLine } from './regionContext.js';
+import {
+  describeDataTime, slimTarget, buildAreaChips, offFrameTargets, PAGE_HELPERS, COURSE_AHEAD_MIN,
+} from './mapScene.js';
 
 const require = createRequire(import.meta.url);
 
@@ -253,8 +254,8 @@ export function computeTypeMeta(threats = []) {
  * answer when a render fails: the facts are known even when Chromium isn't
  * available to draw them.
  */
-export function buildNationalReport({ threats = [], alerts = {}, date = new Date() } = {}) {
-  return buildCaption(computeTypeMeta(threats), alerts, date);
+export function buildNationalReport({ threats = [], alerts = {}, date = new Date(), data = null } = {}) {
+  return buildCaption(computeTypeMeta(threats), alerts, date, data);
 }
 
 function buildSkeletonHtml({ js, css, fonts = '' }) {
@@ -321,6 +322,32 @@ function buildSkeletonHtml({ js, css, fonts = '' }) {
   /* No source has updated the track for a while (threatFreshness.js): still
      shown — it may still be there — but dimmed, so it never reads as "now". */
   .tgt-stale { opacity: 0.55; }
+  /* The feed's point is where the target is heading, not where it is: a
+     dashed ring around a faint icon — never an object standing over that town. */
+  .tgt-dest .tgt-sil { opacity: 0.45; }
+  .tgt-dest .tgt::after {
+    content: ''; position: absolute; inset: -7px; border: 1.5px dashed var(--c, #9aa3a0); border-radius: 50%;
+  }
+  /* Approximate position with no stated margin: a "≈" on the icon. */
+  .tgt-q {
+    position: absolute; right: 72%; bottom: 62%;
+    font: 700 12px/1 ${MONO}; color: var(--c, #9aa3a0);
+    text-shadow: 0 0 2px ${C.halo}, 0 0 3px ${C.halo}, 1px 1px 0 ${C.halo}, -1px -1px 0 ${C.halo};
+  }
+
+  /* A target beyond the frame: a chip on the edge, its arrow pointing at it. */
+  .edge-arrow {
+    position: fixed; z-index: 900; transform: translate(-50%, -50%);
+    display: flex; align-items: center; gap: 6px; white-space: nowrap;
+    font: 600 11px/1 ${MONO}; color: ${C.text}; letter-spacing: 0.04em;
+    background: rgba(16,20,18,0.94); border: 1px solid var(--c, ${C.text2});
+    padding: 4px 7px; border-radius: 2px;
+  }
+  .edge-arrow .ar {
+    width: 0; height: 0; flex-shrink: 0;
+    border-left: 5px solid transparent; border-right: 5px solid transparent;
+    border-bottom: 9px solid var(--c, ${C.text2}); transform: rotate(var(--r, 0deg));
+  }
 
   /* Region view: a label under each target. Name in the class colour, the
      place and the age in the secondary text colour. */
@@ -355,6 +382,9 @@ function buildSkeletonHtml({ js, css, fonts = '' }) {
   .led { width: 8px; height: 8px; background: var(--led, ${C.ok}); }
   .clock { font: 600 15px/1 ${MONO}; color: ${C.text}; letter-spacing: 0.06em; }
   .clock-tz { font-size: 10px; color: ${C.text3}; margin-left: 6px; }
+  .clock-pre { font-size: 10px; color: ${C.text3}; margin-right: 7px; }
+  /* Late data, or data from the backup source: said in the warning colour. */
+  .data-badge { font-size: 10px; color: ${C.warn}; border: 1px solid ${C.warn}; padding: 3px 6px; border-radius: 2px; }
   .counters { display: flex; gap: 12px; }
   .counter { display: flex; align-items: center; gap: 5px; font: 600 13px/1 ${MONO}; color: ${C.text}; }
   .sq { width: 9px; height: 9px; background: var(--c, ${C.text3}); flex-shrink: 0; }
@@ -379,7 +409,13 @@ function buildSkeletonHtml({ js, css, fonts = '' }) {
   .key-mark { width: 22px; height: 10px; flex-shrink: 0; display: flex; align-items: center; justify-content: center; }
   .key-trail { width: 22px; height: 0; border-top: 2px solid ${C.text2}; }
   .key-course { width: 22px; height: 0; border-top: 2px dashed ${C.course}; }
+  .key-course.ahead { position: relative; }
+  .key-course.ahead::after { content: ''; position: absolute; right: -3px; top: -4px; width: 6px; height: 6px; border-radius: 50%; background: ${C.course}; }
   .key-dim { width: 10px; height: 10px; background: ${C.text2}; opacity: 0.55; }
+  .key-ring { width: 11px; height: 11px; border: 1.5px dashed ${C.text2}; border-radius: 50%; }
+  .key-unc { width: 14px; height: 10px; border: 1px dashed ${C.text2}; border-radius: 50%; background: rgba(255,255,255,0.06); }
+  .key-q { font: 700 12px/1 ${MONO}; color: ${C.text2}; }
+  .key-edge { width: 0; height: 0; border-left: 5px solid transparent; border-right: 5px solid transparent; border-bottom: 9px solid ${C.text2}; }
   .key-n { font: 600 10px/1 ${MONO}; color: ${C.bg}; background: ${C.text2}; padding: 1px 3px; }
   .swatch { width: 18px; height: 10px; flex-shrink: 0; }
   .swatch-red    { background: rgba(255,42,38,0.35); border: 1px solid ${C.redAlertBorder}; }
@@ -405,13 +441,25 @@ function buildSkeletonHtml({ js, css, fonts = '' }) {
 // ── Page-side render function (serialised & sent to Puppeteer) ───────────────
 // NOTE: no outer-scope references allowed — everything must come through `payload`.
 
-async function _renderOnPage(payload) {
+// Exported only so mapPage.test.js can run it against a stand-in page: in
+// production it is serialised into Chromium by page.evaluate, and neither the
+// unit tests nor CI start a browser.
+export async function _renderOnPage(payload) {
   const {
     ukraine, oblasts, raions,
     threats, alertedOblastKeys, alertedRaionKeys, alertLevels, raionsOverAlert, areaChips,
     typeMeta, iconDataUrls, markerColors = {}, cities, clock, focusView, colors, tiles,
+    offFrame = [], helpers = {}, classNames = {}, courseMinutes = 4,
   } = payload;
   const C = colors;
+
+  // Helpers from neptun/mapScene.js, shipped as source text so the code that
+  // runs here is the code the unit tests ran. A helper that fails to build is
+  // simply absent: every use below checks for it and keeps the old behaviour.
+  const H = {};
+  Object.keys(helpers || {}).forEach((name) => {
+    try { H[name] = (0, eval)('(' + helpers[name] + ')'); } catch (e) { /* feature off */ }
+  });
 
   // Text is measured below (label placement), so the web fonts must be in
   // before anything is laid out. A font that fails to load just falls back.
@@ -643,7 +691,25 @@ async function _renderOnPage(payload) {
   //     fill); the probable course is a white dashed line drawn a fixed number
   //     of pixels long, so it reads the same at every zoom.
   let drewTrail = false;
-  let drewCourse = false;
+  let drewStub = false;
+  let drewAhead = false;
+  let drewUncertainty = false;
+  // 6b. How sure the place is. NEPTUN's own margin as a dashed circle, when it
+  //     is wider than the icon — a sharp icon for a position good to ±15 km
+  //     reads as a measurement it isn't.
+  try {
+    visible.forEach((t) => {
+      if (!(t.unc > 0) || t.dest) return;
+      const p = map.latLngToContainerPoint([t.lat, t.lon]);
+      const edge = map.latLngToContainerPoint([t.lat + t.unc / 110.574, t.lon]);
+      if (Math.abs(p.y - edge.y) < size / 2 + 5) return;
+      L.circle([t.lat, t.lon], {
+        radius: t.unc * 1000, color: colorOf(t), weight: 1.2, opacity: t.stale ? 0.4 : 0.75,
+        dashArray: '3 5', fillColor: colorOf(t), fillOpacity: 0.07, interactive: false,
+      }).addTo(map);
+      drewUncertainty = true;
+    });
+  } catch (e) { /* circles are an extra: the targets below still draw */ }
   visible.forEach((t) => {
     const color = colorOf(t);
     const op = t.stale ? 0.55 : 1;
@@ -659,10 +725,35 @@ async function _renderOnPage(payload) {
       const dy = -Math.cos(rad);
       const p = map.latLngToContainerPoint([t.lat, t.lon]);
       const from = map.containerPointToLatLng([p.x + dx * (size / 2 + 3), p.y + dy * (size / 2 + 3)]);
-      const to = map.containerPointToLatLng([p.x + dx * courseLen, p.y + dy * courseLen]);
+      // Two different lines, drawn so they cannot be confused. Where the
+      // target would be in a few minutes at the usual speed of its type
+      // (t.to, from mapScene.courseAhead) is known and clears the icon: the
+      // line runs to that point and ends in a dot, so "will it reach me" can
+      // be read off the map. Otherwise (no such point, or a drone on the
+      // national map whose few kilometres hide under its own icon) it is a
+      // fixed-length stub with no dot, which shows direction and nothing
+      // about distance. The legend names each kind that is on the picture.
+      let to = map.containerPointToLatLng([p.x + dx * courseLen, p.y + dy * courseLen]);
+      let ahead = false;
+      try {
+        if (Array.isArray(t.to) && typeof t.to[0] === 'number' && typeof t.to[1] === 'number') {
+          const q = map.latLngToContainerPoint(t.to);
+          if (Math.hypot(q.x - p.x, q.y - p.y) >= size / 2 + 12) {
+            to = L.latLng(t.to[0], t.to[1]);
+            ahead = true;
+          }
+        }
+      } catch (e) { ahead = false; /* keep the stub */ }
       L.polyline([from, to], { color: C.halo, weight: 3.6, opacity: 0.6 * op, interactive: false }).addTo(map);
       L.polyline([from, to], { color: C.course, weight: 1.6, opacity: 0.95 * op, dashArray: '5 4', interactive: false }).addTo(map);
-      drewCourse = true;
+      if (ahead) {
+        try {
+          L.circleMarker(to, { radius: 2.8, color: C.halo, weight: 1.2, opacity: 0.9 * op, fillColor: C.course, fillOpacity: op, interactive: false }).addTo(map);
+          drewAhead = true;
+        } catch (e) { drewStub = true; /* no dot drawn, so the legend must not promise one */ }
+      } else {
+        drewStub = true;
+      }
     }
   });
 
@@ -673,17 +764,25 @@ async function _renderOnPage(payload) {
   const silStyle = (url, deg) => (deg ? 'transform:rotate(' + deg + 'deg);' : '')
     + (url ? '-webkit-mask-image:url(' + url + ');mask-image:url(' + url + ')' : '');
   let drewGroup = false;
+  let drewApprox = false;
+  let drewDest = false;
   visible.forEach((t) => {
     const color = colorOf(t);
     const hasOwnIcon = !!icons[t.cls];
     const deg = typeof t.heading === 'number' && hasOwnIcon && !NO_NOSE[t.cls] ? Math.round(t.heading) : 0;
     const count = t.count > 1 ? '<div class="tgt-n">×' + t.count + '</div>' : '';
     if (count) drewGroup = true;
-    const body = '<div class="tgt"><div class="tgt-sil" style="' + silStyle(silOf(t.cls), deg) + '"></div>' + count + '</div>';
+    // "≈" only when the place is approximate and no margin was drawn for it.
+    const approxMark = t.approx && !t.dest && !(t.unc > 0) ? '<div class="tgt-q">≈</div>' : '';
+    if (approxMark) drewApprox = true;
+    if (t.dest) drewDest = true;
+    const body = '<div class="tgt"><div class="tgt-sil" style="' + silStyle(silOf(t.cls), deg) + '"></div>' + count + approxMark + '</div>';
+    const sev = (SEVERITY[t.cls] || 0) * 10 - (t.stale ? 100 : 0);
     const label = t.labelName
-      ? '<div class="tgt-label"><b>' + t.labelName + '</b>' + (t.labelMeta ? ' · ' + t.labelMeta : '') + '</div>'
+      ? '<div class="tgt-label" data-sev="' + sev + '"><b>' + t.labelName + '</b>' + (t.labelMeta ? ' · ' + t.labelMeta : '') + '</div>'
       : '';
-    const html = '<div class="tgt-wrap' + (t.stale ? ' tgt-stale' : '') + '" style="--c:' + color + ';--s:' + size + 'px">' + body + label + '</div>';
+    const html = '<div class="tgt-wrap' + (t.stale ? ' tgt-stale' : '') + (t.dest ? ' tgt-dest' : '')
+      + '" style="--c:' + color + ';--s:' + size + 'px">' + body + label + '</div>';
     const icon = label
       ? L.divIcon({ className: '', iconSize: [260, size + 26], iconAnchor: [130, size / 2], html })
       : L.divIcon({ className: '', iconSize: [size, size], iconAnchor: [size / 2, size / 2], html });
@@ -694,8 +793,10 @@ async function _renderOnPage(payload) {
   // 7b. Area-only tracks — one chip per oblast at its middle, which is all the
   //     feed's lat/lon means for them. Above the markers: the middle of an
   //     oblast is often under a cluster of them during a raid.
+  const chipsDrawn = [];
   (areaChips || []).forEach((chip) => {
     if (typeof chip.lat !== 'number' || typeof chip.lon !== 'number' || !inView(chip)) return;
+    chipsDrawn.push(chip);
     L.marker([chip.lat, chip.lon], {
       interactive: false,
       keyboard: false,
@@ -703,19 +804,56 @@ async function _renderOnPage(payload) {
       icon: L.divIcon({ className: '', iconSize: [0, 0], html: '<div class="area-chip">' + chip.label + '</div>' }),
     }).addTo(map);
   });
+
+  // 7c. Beyond the frame. A city frame is tight on purpose, and a missile
+  //     sixty kilometres out is not in it: the picture looked calm. Each such
+  //     target gets a chip on the edge, in its direction, with the distance.
+  //     Arrows that would overlap become one (nearest distance, every object
+  //     counted, the most dangerous kind shown) — nothing is dropped.
+  let edgeObjects = 0;
+  let edgeHtml = '';
+  try {
+    if (focusView && focusView.kind === 'city' && H.edgePoint && H.mergeEdgeArrows && offFrame.length) {
+      const origin = map.latLngToContainerPoint([focusView.lat, focusView.lon]);
+      const rect = { left: 78, top: TOP + 20, right: window.innerWidth - LEGEND - 78, bottom: window.innerHeight - BOTTOM - 20 };
+      const items = offFrame
+        .filter((t) => typeof t.lat === 'number' && typeof t.lon === 'number' && !inView(t))
+        .map((t) => {
+          const at = H.edgePoint(origin.x, origin.y, t.bearing, rect);
+          return { x: at.x, y: at.y, km: t.km, count: t.count || 1, cls: t.cls, label: t.label, sev: t.sev || 0, bearing: t.bearing };
+        });
+      H.mergeEdgeArrows(items, 96, 10).forEach((a) => {
+        edgeObjects += a.count;
+        // `label` is escaped on the Node side.
+        const text = H.edgeArrowText ? H.edgeArrowText(a) : a.label + (a.count > 1 ? ' · цілей: ' + a.count : '') + ' · ' + a.km + ' км';
+        edgeHtml += '<div class="edge-arrow" style="left:' + Math.round(a.x) + 'px;top:' + Math.round(a.y) + 'px;--c:'
+          + colorOf(a) + ';--r:' + Math.round(a.bearing) + 'deg"><div class="ar"></div><span>' + text + '</span></div>';
+      });
+    }
+  } catch (e) { edgeObjects = 0; edgeHtml = ''; }
   /* eslint-enable no-undef */
 
   // ── Legend ──
+  // It counts what is on the picture: drawn targets and area chips
+  // (mapScene.tallyDrawn). It used to count the region's lists, and said
+  // "Загрози 3" over a frame that showed one. Without the helper it falls back
+  // to those lists.
   // Display names for unknown types come from the feed's `title`, i.e.
   // untrusted input: escaped.
-  const classes = Object.keys(typeMeta);
-  const total = classes.reduce((s, k) => s + typeMeta[k].count, 0);
-  const legendItems = classes.map((cls) => {
-    const meta = typeMeta[cls];
-    return '<div class="legend-item"><div class="legend-sil" style="--c:' + meta.color + '">'
+  let tally = null;
+  try { tally = H.tallyDrawn ? H.tallyDrawn(visible, chipsDrawn) : null; } catch (e) { tally = null; }
+  const classes = tally ? Object.keys(tally.byCls) : Object.keys(typeMeta);
+  const countOf = (cls) => (tally ? tally.byCls[cls] : typeMeta[cls].count);
+  const nameOf = (cls) => (typeMeta[cls] && typeMeta[cls].name) || classNames[cls] || cls;
+  const total = classes.reduce((s, k) => s + countOf(k), 0);
+  const legendItems = classes.map((cls) =>
+    '<div class="legend-item"><div class="legend-sil" style="--c:' + colorOf({ cls }) + '">'
       + '<div class="tgt-sil" style="' + silStyle(silOf(cls), 0) + '"></div></div>'
-      + '<span>' + esc(meta.name) + '</span><span class="n">' + meta.count + '</span></div>';
-  }).join('') || '<div class="legend-key">Активних цілей не видно</div>';
+      + '<span>' + esc(nameOf(cls)) + '</span><span class="n">' + countOf(cls) + '</span></div>'
+  ).join('') || '<div class="legend-key">' + (edgeObjects ? 'У кадрі цілей немає' : 'Активних цілей не видно') + '</div>';
+  const beyondRow = edgeObjects
+    ? '<div class="legend-item"><div class="legend-sil"><div class="key-edge"></div></div><span>За межами кадру</span><span class="n">' + edgeObjects + '</span></div>'
+    : '';
 
   // One row per level on the map. With no level in the feed at all there is
   // one plain "Тривога" row — the legend doesn't claim a colour it wasn't told.
@@ -735,13 +873,17 @@ async function _renderOnPage(payload) {
   // The conventions key lists only what this map actually draws.
   const keyRow = (mark, text) => '<div class="legend-key"><div class="key-mark">' + mark + '</div><span>' + text + '</span></div>';
   const keyRows = (drewTrail ? keyRow('<div class="key-trail"></div>', 'Пройдений шлях') : '')
-    + (drewCourse ? keyRow('<div class="key-course"></div>', 'Ймовірний курс') : '')
+    + (drewAhead ? keyRow('<div class="key-course ahead"></div>', 'Де буде за ~' + courseMinutes + ' хв') : '')
+    + (drewStub ? keyRow('<div class="key-course"></div>', 'Напрямок руху') : '')
+    + (drewUncertainty ? keyRow('<div class="key-unc"></div>', 'Можлива похибка місця') : '')
+    + (drewApprox ? keyRow('<div class="key-q">≈</div>', 'Місце приблизне') : '')
+    + (drewDest ? keyRow('<div class="key-ring"></div>', 'Куди прямує, не де є') : '')
     + (drewGroup ? keyRow('<div class="key-n">×3</div>', 'Кілька цілей поруч') : '')
     + (visible.some((t) => t.stale) ? keyRow('<div class="key-dim"></div>', 'Давно без оновлень') : '');
 
   const section = (title, rows) => (rows ? '<div class="legend-sec"><div class="legend-sec-title mono">' + title + '</div>' + rows + '</div>' : '');
   const legendHtml = '<div class="legend"><div class="legend-head mono"><span>Загрози</span><span>' + total + '</span></div>'
-    + '<div class="legend-sec">' + legendItems + '</div>'
+    + '<div class="legend-sec">' + legendItems + beyondRow + '</div>'
     + section('Тривога', alertRows)
     + section('Позначення', keyRows)
     + '</div>';
@@ -757,9 +899,17 @@ async function _renderOnPage(payload) {
     : 'Тривога: ' + [nOblasts ? nOblasts + ' обл.' : '', nRaions ? nRaions + ' р-н' + (nRaions === 1 ? '' : 'ів') : ''].filter(Boolean).join(' · '));
   // One counter per colour: drones, FPVs and recon planes are one amber class.
   const byColor = {};
-  classes.forEach((cls) => { byColor[typeMeta[cls].color] = (byColor[typeMeta[cls].color] || 0) + typeMeta[cls].count; });
+  classes.forEach((cls) => { const color = colorOf({ cls }); byColor[color] = (byColor[color] || 0) + countOf(cls); });
   const counters = Object.keys(byColor).map((color) =>
     '<div class="counter"><div class="sq" style="--c:' + color + '"></div>' + byColor[color] + '</div>').join('');
+  // The clock is the time of the data. Late data and the backup source are
+  // said next to it, in the warning colour — a picture that looks current
+  // over minute-old data is the thing this guards against.
+  const ck = typeof clock === 'string' ? { time: clock } : (clock || {});
+  const clockHtml = (ck.backup ? '<div class="data-badge mono">Запасне джерело</div>' : '')
+    + (ck.lag ? '<div class="data-badge mono">' + esc(ck.lag) + '</div>' : '')
+    + '<div class="clock">' + (ck.known ? '<span class="clock-pre mono">Дані на</span>' : '')
+    + esc(ck.time || '') + '<span class="clock-tz mono">Київ</span></div>';
   const topHtml = '<div class="topbar">'
     + '<div class="brand">Карта загроз</div>'
     + '<div class="brand-sub mono">' + esc(focusView && focusView.name ? focusView.name : 'Україна') + '</div>'
@@ -768,7 +918,7 @@ async function _renderOnPage(payload) {
     + '<div class="brand-sub mono" style="color:' + C.text2 + '">' + alertText + '</div>'
     + '<div class="topbar-spacer"></div>'
     + (counters ? '<div class="counters">' + counters + '</div><div class="topbar-sep"></div>' : '')
-    + '<div class="clock">' + esc(clock) + '<span class="clock-tz mono">Київ</span></div>'
+    + clockHtml
     + '</div>';
 
   // Tile attribution is a licence requirement, not decoration — always shown
@@ -777,7 +927,7 @@ async function _renderOnPage(payload) {
     + (hasTiles ? '<span class="attr">' + esc(tiles.attribution || '© OpenStreetMap') + '</span>' : '')
     + '</div>';
 
-  document.body.insertAdjacentHTML('beforeend', legendHtml + topHtml + footerHtml);
+  document.body.insertAdjacentHTML('beforeend', legendHtml + topHtml + footerHtml + edgeHtml);
 
   // Keep city names readable. Leaflet has no label collision, so a name parked
   // to the right of its dot lands under whatever marker or panel happens to be
@@ -788,8 +938,32 @@ async function _renderOnPage(payload) {
     !(a.right <= b.left || a.left >= b.right || a.bottom <= b.top || a.top >= b.bottom);
   const grow = (r, p) => ({ left: r.left - p, top: r.top - p, right: r.right + p, bottom: r.bottom + p });
 
+  // Target labels first: in a raid a dozen of them land on each other and on
+  // neighbouring icons. Each moves down a line or two, or above its icon, to
+  // the first clear spot (mapScene.nudgeLabels) — the most dangerous kinds
+  // choose first, and a label with no clear spot stays where it was. It is
+  // never hidden.
+  try {
+    if (H.nudgeLabels) {
+      const labelEls = Array.prototype.slice.call(document.querySelectorAll('.tgt-label'))
+        .sort((a, b) => Number(b.getAttribute('data-sev')) - Number(a.getAttribute('data-sev')));
+      if (labelEls.length > 1) {
+        const plain = (r) => ({ left: r.left, top: r.top, right: r.right, bottom: r.bottom });
+        const fixed = [];
+        document.querySelectorAll('.tgt, .area-chip, .edge-arrow, .legend, .topbar, .footer').forEach((el) => {
+          fixed.push(plain(el.getBoundingClientRect()));
+        });
+        const h = labelEls[0].offsetHeight || 20;
+        const offsets = [0, h + 2, 2 * (h + 2), -(size + h + 6), -(size + 2 * h + 8)];
+        H.nudgeLabels(labelEls.map((el) => plain(el.getBoundingClientRect())), fixed, offsets).forEach((dy, k) => {
+          if (dy) labelEls[k].style.transform = 'translateY(' + dy + 'px)';
+        });
+      }
+    }
+  } catch (e) { /* labels stay where Leaflet put them */ }
+
   const obstacles = [];
-  document.querySelectorAll('.tgt, .tgt-n, .tgt-label, .area-chip, .legend, .topbar, .footer').forEach((el) => {
+  document.querySelectorAll('.tgt, .tgt-n, .tgt-label, .area-chip, .edge-arrow, .legend, .topbar, .footer').forEach((el) => {
     obstacles.push(grow(el.getBoundingClientRect(), 3));
   });
 
@@ -859,17 +1033,17 @@ async function _renderOnPage(payload) {
 // ── Public API ────────────────────────────────────────────────────────────────
 
 /**
- * @param {object} opts
- * @param {Array}  opts.threats  Array of threat objects from NEPTUN
- * @param {object} opts.alerts   { raions: Array, oblasts: Array } — entries are
- *                               NEPTUN objects ({ key, name, oblast, … }) or strings
- * @param {object} [opts.geo]    Pre-loaded geo data (skips disk read when provided)
- * @param {object} [opts.focus]  Region descriptor from resolveRegion() — renders a
- *                               zoomed oblast/city view with per-threat labels
- * @returns {Promise<{ buffer: Buffer, caption: string }>}
+ * Everything the page needs to draw one map, and what the caption needs to
+ * describe it. Apart from reading the icons folder it touches nothing outside
+ * its arguments — no browser — so a test can hand the result straight to the
+ * page function (mapPage.test.js) and check the picture that the real inputs
+ * produce.
+ *
+ * @returns {Promise<{ payload: object, typeMeta: object, focusStatus: object|null, dataTime: object, tiles: object|null }>}
  */
-export async function renderNeptunMap({ threats = [], alerts = {}, geo, focus = null, captionExtra = '' } = {}) {
-  const geoData = geo ?? (await getGeoData());
+export async function buildMapPayload({
+  threats = [], alerts = {}, geo: geoData, focus = null, dataAt, dataAgeMs, source, now = new Date(),
+} = {}) {
   const { ukraine, oblasts, raions } = geoData;
 
   const { oblastKeys, raionKeys } = computeAlertKeySets(alerts);
@@ -936,17 +1110,97 @@ export async function renderNeptunMap({ threats = [], alerts = {}, geo, focus = 
   // Every class on the map gets its icon and colour, also tracks just outside
   // the focus area that the legend doesn't count.
   const markerColors = {};
+  // …and its name: the legend counts what is drawn, which can include a class
+  // the focus lists (typeMeta) don't.
+  const classNames = {};
   for (const t of threats) {
     const cls = threatClass(t);
     markerColors[cls] = THREAT_COLORS[cls] ?? THREAT_COLORS.unknown;
+    classNames[cls] ??= THREAT_NAMES_UA[cls] ?? (t?.title || t?.name || cls);
   }
   for (const cls of new Set([...Object.keys(typeMeta), ...Object.keys(markerColors), 'unknown'])) {
     if (allIcons[cls]) iconDataUrls[cls] = allIcons[cls];
   }
 
+  // The clock shows when the data was true, not when the picture was drawn
+  // (the render clock over minute-old data read as "now"). Without a data
+  // time — a caller that has none — it is the render time, as before.
+  const dataTime = describeDataTime({ dataAt, dataAgeMs, source, now: now.getTime() });
+  const clock = {
+    time: dataTime.known ? dataTime.clock : dataTime.time,
+    known: dataTime.known,
+    lag: dataTime.lag,
+    backup: dataTime.backup,
+  };
+
+
+  // Slim the payload (mapScene.js). Course, group size and the trail on
+  // every view: the national map is where the user asks "what is where, and
+  // where to". In focused mode every target also gets a text label.
+  const slimThreats = threats
+    .filter((t) => !isAreaOnly(t))
+    .map((t) => slimTarget(t, { focus: Boolean(focus), now: now.getTime() }));
+
+  // Area-only tracks: one chip per oblast at the centroid the feed gives.
+  const areaChips = buildAreaChips(threats);
+
+  let focusView = null;
+  if (focus && focus.kind === 'oblast') {
+    focusView = { kind: 'oblast', key: focus.geoKey, name: focus.name };
+  } else if (focus) {
+    focusView = {
+      kind: 'city', name: focus.name, lat: focus.lat, lon: focus.lon,
+      radiusKm: focus.radiusKm ?? 60, frameKm: cityFrameKm ?? computeCityFrameKm({}),
+    };
+  }
+
+  // City view: what the tight frame leaves out, for arrows on its edge.
+  const offFrame = focusView && focusView.kind === 'city'
+    ? offFrameTargets({ centre: focusView, frameKm: focusView.frameKm, threats })
+    : [];
+
+  const payload = {
+    ukraine, oblasts, raions,
+    threats: slimThreats,
+    alertedOblastKeys: oblastKeys,
+    alertedRaionKeys: raionKeys,
+    alertLevels: { oblast: oblastLevels, raion: raionLevels, known: levelsKnown },
+    raionsOverAlert,
+    areaChips,
+    offFrame,
+    typeMeta, iconDataUrls, markerColors, classNames,
+    cities: CITY_LABELS,
+    clock,
+    courseMinutes: COURSE_AHEAD_MIN,
+    helpers: PAGE_HELPERS,
+    focusView,
+    colors: MAP_COLORS,
+    tiles,
+  };
+  return { payload, typeMeta, focusStatus, dataTime, tiles };
+}
+
+/**
+ * @param {object} opts
+ * @param {Array}  opts.threats  Array of threat objects from NEPTUN
+ * @param {object} opts.alerts   { raions: Array, oblasts: Array } — entries are
+ *                               NEPTUN objects ({ key, name, oblast, … }) or strings
+ * @param {object} [opts.geo]    Pre-loaded geo data (skips disk read when provided)
+ * @param {object} [opts.focus]  Region descriptor from resolveRegion() — renders a
+ *                               zoomed oblast/city view with per-threat labels
+ * @param {number} [opts.dataAt]     When the data was true (ms), from the snapshot;
+ *                               the clock on the map and in the caption shows this
+ * @param {number} [opts.dataAgeMs]  How old the data was when fetched
+ * @param {'api'|'stream'} [opts.source]  'stream' is the backup source and is badged
+ * @returns {Promise<{ buffer: Buffer, caption: string }>}
+ */
+export async function renderNeptunMap({
+  threats = [], alerts = {}, geo, focus = null, captionExtra = '', dataAt, dataAgeMs, source,
+} = {}) {
+  const geoData = geo ?? (await getGeoData());
   const now = new Date();
-  const clock = now.toLocaleTimeString('uk-UA', {
-    hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Kyiv',
+  const { payload, typeMeta, focusStatus, dataTime, tiles } = await buildMapPayload({
+    threats, alerts, geo: geoData, focus, dataAt, dataAgeMs, source, now,
   });
 
   const [browser, leaflet, fonts] = await Promise.all([getOrLaunchBrowser(), getLeafletAssets(), getMapFontCss()]);
@@ -958,78 +1212,7 @@ export async function renderNeptunMap({ threats = [], alerts = {}, geo, focus = 
     await page.setViewport({ width: PAGE_W, height: PAGE_H, deviceScaleFactor: 1 });
     await page.setContent(buildSkeletonHtml({ ...leaflet, fonts }), { waitUntil: 'load', timeout: 20_000 });
 
-    // Slim the payload. Course, group size and the trail on every view: the
-    // national map is where the user asks "what is where, and where to". In
-    // focused mode every target also gets a text label (name + place).
-    const escapeHtml = (s) => String(s)
-      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
-    const slimThreats = threats.filter((t) => !isAreaOnly(t)).map((t) => {
-      const entry = { lat: t?.lat, lon: t?.lon, cls: threatClass(t) };
-      if (Number.isFinite(t?.heading) && t?.destination !== true) entry.heading = t.heading;
-      const size = groupSize(t);
-      if (size > 1) entry.count = size;
-      if (t?.stale === true) entry.stale = true;
-      const trail = (Array.isArray(t?.trail) ? t.trail : [])
-        .map((p) => (Array.isArray(p) ? [p?.[0], p?.[1]] : [p?.lat, p?.lon]))
-        .filter((p) => Number.isFinite(p[0]) && Number.isFinite(p[1]))
-        .slice(-12);
-      if (trail.length) entry.trail = trail;
-      if (focus) {
-        // "Загроза балістики · Київ" for an advisory, not "Балістика · Київ" —
-        // the label is read as "what is over my city". The group size is on
-        // the badge, the age of a stale track after the place.
-        const age = t?.stale === true ? threatAgeMs(t, now.getTime()) : null;
-        const name = entry.cls === 'jet' ? THREAT_NAMES_UA.jet : threatDisplayName(t);
-        if (name) entry.labelName = escapeHtml(name);
-        const meta = [t?.locality, age != null ? formatAge(age) : null].filter(Boolean).join(' · ');
-        if (meta) entry.labelMeta = escapeHtml(meta);
-      }
-      return entry;
-    });
-
-    // Area-only tracks: one chip per oblast, "БпЛА ×2, Ракета · по області",
-    // at the centroid the feed gives — the one thing that point is good for.
-    const areaGroups = new Map();
-    for (const t of threats) {
-      if (!isAreaOnly(t) || !Number.isFinite(t?.lat) || !Number.isFinite(t?.lon)) continue;
-      const key = normalizeAlertKey(t.region) || `${t.lat},${t.lon}`;
-      const group = areaGroups.get(key) ?? { lat: t.lat, lon: t.lon, names: new Map() };
-      const name = threatDisplayName(t);
-      group.names.set(name, (group.names.get(name) ?? 0) + groupSize(t));
-      areaGroups.set(key, group);
-    }
-    const areaChips = [...areaGroups.values()].map((g) => ({
-      lat: g.lat,
-      lon: g.lon,
-      label: escapeHtml(`${[...g.names].map(([n, c]) => (c > 1 ? `${n} ×${c}` : n)).join(', ')} · по області`),
-    }));
-
-    let focusView = null;
-    if (focus && focus.kind === 'oblast') {
-      focusView = { kind: 'oblast', key: focus.geoKey, name: focus.name };
-    } else if (focus) {
-      focusView = {
-        kind: 'city', name: focus.name, lat: focus.lat, lon: focus.lon,
-        radiusKm: focus.radiusKm ?? 60, frameKm: cityFrameKm ?? computeCityFrameKm({}),
-      };
-    }
-
-    await page.evaluate(_renderOnPage, {
-      ukraine, oblasts, raions,
-      threats: slimThreats,
-      alertedOblastKeys: oblastKeys,
-      alertedRaionKeys: raionKeys,
-      alertLevels: { oblast: oblastLevels, raion: raionLevels, known: levelsKnown },
-      raionsOverAlert,
-      areaChips,
-      typeMeta, iconDataUrls, markerColors,
-      cities: CITY_LABELS,
-      clock,
-      focusView,
-      colors: MAP_COLORS,
-      tiles,
-    });
+    await page.evaluate(_renderOnPage, payload);
 
     // Tiles load over the network in headless Chromium, so allow more time; the
     // page caps its own wait, so this is only an upper bound.
@@ -1037,8 +1220,8 @@ export async function renderNeptunMap({ threats = [], alerts = {}, geo, focus = 
 
     const buffer = await page.screenshot({ type: 'png', fullPage: false });
     const caption = focusStatus
-      ? buildFocusCaption(focusStatus, now, { extra: captionExtra })
-      : buildCaption(typeMeta, alerts, now);
+      ? buildFocusCaption(focusStatus, now, { extra: captionExtra, data: dataTime })
+      : buildCaption(typeMeta, alerts, now, dataTime);
 
     return { buffer, caption };
   } finally {
@@ -1047,7 +1230,7 @@ export async function renderNeptunMap({ threats = [], alerts = {}, geo, focus = 
   }
 }
 
-function buildCaption(typeMeta, alerts, date) {
+function buildCaption(typeMeta, alerts, date, data = null) {
   // Blocks joined by a blank line — one comma-joined blob of threat types was
   // the hard-to-scan part. One type per line reads at a glance.
   // Telegram HTML: the caption is only ever read there. `meta.name` can be a
@@ -1083,10 +1266,7 @@ function buildCaption(typeMeta, alerts, date) {
   }
   if (alertLines.length) blocks.push(alertLines.join('\n'));
 
-  const timeStr = date.toLocaleTimeString('uk-UA', {
-    hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Kyiv',
-  });
-  blocks.push(i(`🕐 ${timeStr} за Києвом · © neptun.in.ua`));
+  blocks.push(footerLine(date, { esc, b, i }, data));
 
   return blocks.join('\n\n');
 }

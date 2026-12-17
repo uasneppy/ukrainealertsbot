@@ -549,7 +549,7 @@ const threatLineArea = (t, { f = PLAIN } = {}) =>
  * together (the alert line, the in-region list, the nearby list); the callers
  * join blocks with a blank line so the sections breathe.
  */
-const statusBlocks = (status, { maxIn = 8, maxNear = 5, maxArea = 3, short = false, html = false } = {}) => {
+const statusBlocks = (status, { maxIn = 8, maxNear = 5, maxArea = 3, short = false, html = false, data = null } = {}) => {
   const f = fmt(html);
   const blocks = [alertLine(status, f)];
   const area = status.threatsArea ?? [];
@@ -576,13 +576,28 @@ const statusBlocks = (status, { maxIn = 8, maxNear = 5, maxArea = 3, short = fal
   }
 
   if (!status.threatsIn.length && !status.threatsNear.length && !area.length) {
-    blocks.push('✅ Загроз у регіоні та поблизу не зафіксовано');
+    // "Nothing seen" is the line people decide to stay in bed on, so it says
+    // as of when — and how late that is — rather than reading as a standing
+    // fact. Without a data time it stays the plain line.
+    blocks.push(data?.known
+      ? `✅ Станом на ${data.time}${data.lag ? ` (${data.lag})` : ''} загроз у регіоні та поблизу не зафіксовано`
+      : '✅ Загроз у регіоні та поблизу не зафіксовано');
   }
 
   return blocks;
 };
 
-const footerLine = (date, f = PLAIN) => {
+/**
+ * The last line of a caption: the time, and whose data it is. With `data`
+ * (mapScene.describeDataTime) it is the time the data was true, and a late or
+ * backup-source answer is flagged; without it, the time the caption was built,
+ * as before.
+ */
+export const footerLine = (date, f = PLAIN, data = null) => {
+  if (data?.known) {
+    const notes = [data.lag, data.backup ? 'запасне джерело' : ''].filter(Boolean);
+    return f.i([`${notes.length ? '⚠️' : '🕐'} Дані на ${data.time} за Києвом`, ...notes, '© neptun.in.ua'].join(' · '));
+  }
   const timeStr = date.toLocaleTimeString('uk-UA', {
     hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Kyiv',
   });
@@ -605,16 +620,16 @@ export function formatRegionReport(status, opts = {}) {
  * and it takes part in the shrink loop, so a long night never pushes the
  * caption over the limit.
  */
-export function buildFocusCaption(status, date = new Date(), { extra = '' } = {}) {
+export function buildFocusCaption(status, date = new Date(), { extra = '', data = null } = {}) {
   // Captions are only ever read by Telegram, so they are always HTML.
   const header = `🗺 ${b(`NEPTUN — ${status.region.name}`)}`;
-  const footer = footerLine(date, RICH);
+  const footer = footerLine(date, RICH, data);
 
   let maxIn = 7;
   let maxNear = 4;
   let maxArea = 3;
   const build = () =>
-    [header, ...statusBlocks(status, { maxIn, maxNear, maxArea, short: true, html: true }), extra, footer].filter(Boolean).join('\n\n');
+    [header, ...statusBlocks(status, { maxIn, maxNear, maxArea, short: true, html: true, data }), extra, footer].filter(Boolean).join('\n\n');
   let caption = build();
   while (caption.length > 1000 && (maxIn > 1 || maxNear > 0 || maxArea > 1)) {
     if (maxIn > 1) maxIn -= 1;

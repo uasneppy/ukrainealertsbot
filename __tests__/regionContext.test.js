@@ -279,3 +279,47 @@ describe('buildFocusCaption extra block', () => {
     expect(caption.length).toBeLessThanOrEqual(1024);
   });
 });
+
+describe('data time in reports and captions (D1, D2)', () => {
+  // 02:14 Kyiv time; the picture is asked for a little later.
+  const fresh = { known: true, time: '02:14', clock: '02:14:05', lag: '', backup: false };
+  const late = { known: true, time: '02:14', clock: '02:14:05', lag: 'затримка 3 хв', backup: false };
+  const backup = { known: true, time: '02:14', clock: '02:14:05', lag: '', backup: true };
+  const calm = () => buildRegionStatus({ region: oblastRegion, threats: [], alerts: {}, geo });
+
+  it('says as of when nothing was seen, instead of a timeless "не зафіксовано"', () => {
+    const report = formatRegionReport(calm(), { data: fresh });
+    expect(report).toContain('✅ Станом на 02:14 загроз у регіоні та поблизу не зафіксовано');
+  });
+
+  it('keeps the plain line when the data carries no time', () => {
+    expect(formatRegionReport(calm(), { data: { known: false, time: '02:20', lag: '', backup: false } }))
+      .toContain('✅ Загроз у регіоні та поблизу не зафіксовано');
+  });
+
+  it('gives the caption the time of the data, not of the render', () => {
+    const caption = buildFocusCaption(calm(), new Date('2026-12-18T00:20:00Z'), { data: fresh });
+    expect(caption).toContain('🕐 Дані на 02:14 за Києвом · © neptun.in.ua');
+    expect(caption).not.toContain('02:20');
+  });
+
+  it('warns in the caption when the data is late', () => {
+    const caption = buildFocusCaption(calm(), new Date('2026-12-18T00:20:00Z'), { data: late });
+    expect(caption).toContain('⚠️ Дані на 02:14 за Києвом · затримка 3 хв · © neptun.in.ua');
+  });
+
+  it('names the backup source in the caption', () => {
+    const caption = buildFocusCaption(calm(), new Date('2026-12-18T00:20:00Z'), { data: backup });
+    expect(caption).toContain('⚠️ Дані на 02:14 за Києвом · запасне джерело · © neptun.in.ua');
+  });
+
+  it('a late "nothing seen" says how late right on the line people act on', () => {
+    expect(formatRegionReport(calm(), { data: late }))
+      .toContain('✅ Станом на 02:14 (затримка 3 хв) загроз у регіоні та поблизу не зафіксовано');
+  });
+
+  it('leaves the caption as it was without data time', () => {
+    const caption = buildFocusCaption(calm(), new Date('2026-12-18T00:20:00Z'));
+    expect(caption).toContain('🕐 02:20 за Києвом · © neptun.in.ua');
+  });
+});

@@ -31,6 +31,7 @@ import {
 import { buildRegionStatus, formatRegionReport, fmtKyivTime } from './neptun/regionContext.js';
 import { getOrLaunchBrowser, closeBrowser } from './neptun/browser.js';
 import { renderNeptunMap, buildNationalReport, renderQueueStats } from './neptun/mapRenderer.js';
+import { describeDataTime } from './neptun/mapScene.js';
 import { fetchSnapshot, fetchChannelMessages } from './neptun/neptunApi.js';
 import { startStream, stopStream, getState, hasSnapshot, awaitingSnapshot, streamAgeMs, onUpdate as onStreamUpdate } from './neptun/neptunStream.js';
 import { getGeoData, geoCacheAgeMs } from './neptun/fetchGeo.js';
@@ -171,6 +172,10 @@ async function getNeptunMapData() {
   return data;
 }
 
+/** When a snapshot's data was true and where it came from — for the map's clock and captions. */
+const dataStamp = (snap) => ({ dataAt: snap?.dataAt, dataAgeMs: snap?.dataAgeMs, source: snap?.source });
+const dataTimeOf = (snap) => describeDataTime({ ...dataStamp(snap), now: Date.now() });
+
 async function nightFactsFor(region, geo) {
   return buildNightFacts({ region, log: nightLog, geo: geo ?? (await getGeoData()), eventChannels: eventChannelSet });
 }
@@ -192,13 +197,20 @@ const jsonCompare = (a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b))
  * with the same threats + alerts produce the same hash, so a cached image may
  * be reused ONLY while the underlying data is truly unchanged.
  */
-export function dataFingerprint({ threats = [], alerts = {} } = {}) {
+export function dataFingerprint({ threats = [], alerts = {}, source, dataAgeMs } = {}) {
+  // The picture also says when its data is late or from the backup source, so
+  // that is part of what "the same picture" means: a frame drawn without the
+  // warning is not reused once the same data has gone late. The data time
+  // itself is not in the key — it moves with every poll, and unchanged data
+  // drawn a few seconds ago is still the same picture.
+  const note = describeDataTime({ dataAt: Number.isFinite(dataAgeMs) ? 0 : null, dataAgeMs, source });
   const stable = {
     t: [...threats].sort((a, b) => String(a?.id).localeCompare(String(b?.id))),
     a: {
       raions: [...(alerts.raions ?? [])].sort(jsonCompare),
       oblasts: [...(alerts.oblasts ?? [])].sort(jsonCompare),
     },
+    ...(note.lag || note.backup ? { n: [note.lag, note.backup] } : {}),
   };
   return createHash('sha1').update(JSON.stringify(stable)).digest('hex');
 }
@@ -214,14 +226,15 @@ const MAP_REUSE_MS = 15_000;
 // reused while nothing has moved. See neptun/frameCache.js for why coalescing
 // on "a render is running" (without checking the data) served stale maps.
 const mapFrames = createFrameCache({
-  render: ({ threats, alerts, geo }) => renderNeptunMap({ threats, alerts, geo }),
+  render: ({ threats, alerts, geo, stamp }) => renderNeptunMap({ threats, alerts, geo, ...stamp }),
   reuseMs: MAP_REUSE_MS,
 });
 
 async function getLiveNeptunMap() {
-  const [{ threats, alerts }, geo] = await Promise.all([getNeptunMapData(), getGeoData()]);
-  const fp = dataFingerprint({ threats, alerts });
-  return mapFrames.get(fp, { threats, alerts, geo });
+  const [snap, geo] = await Promise.all([getNeptunMapData(), getGeoData()]);
+  const { threats, alerts } = snap;
+  const fp = dataFingerprint(snap);
+  return mapFrames.get(fp, { threats, alerts, geo, stamp: dataStamp(snap) });
 }
 
 // ── «чому тривога» — live NEPTUN state + only fresh, dated posts ─────────────
@@ -256,8 +269,9 @@ async function gatherWhyPosts(region = null, now = Date.now()) {
 
 async function getWhyInputs() {
   const now = Date.now();
-  const [{ threats, alerts }, posts] = await Promise.all([getNeptunMapData(), gatherWhyPosts(null, now)]);
-  return { threats, alerts, posts, now, situation: describeNationalSituation({ threats, alerts, now }) };
+  const [snap, posts] = await Promise.all([getNeptunMapData(), gatherWhyPosts(null, now)]);
+  const { threats, alerts } = snap;
+  return { threats, alerts, posts, now, data: dataTimeOf(snap), situation: describeNationalSituation({ threats, alerts, now }) };
 }
 
 async function getLiveAnalysis() {
@@ -286,8 +300,8 @@ async function getLiveAnalysis() {
 
 /** The same facts without the model: NEPTUN summary, then the fresh posts. */
 async function buildWhyFallbackText() {
-  const { threats, alerts, posts, now } = await getWhyInputs();
-  return `${formatWhyFallback({ neptunHtml: buildNationalReport({ threats, alerts }), posts, now })}\n\n${i('⚠️ AI-аналіз тимчасово недоступний — вище живі дані NEPTUN і свіжі повідомлення.')}`;
+  const { threats, alerts, posts, now, data } = await getWhyInputs();
+  return `${formatWhyFallback({ neptunHtml: buildNationalReport({ threats, alerts, data }), posts, now })}\n\n${i('⚠️ AI-аналіз тимчасово недоступний — вище живі дані NEPTUN і свіжі повідомлення.')}`;
 }
 
 // ── Region-scoped queries ─────────────────────────────────────────────────────
@@ -327,7 +341,7 @@ function regionMarkup(chatId, region) {
  * unchanged. Shared by the message path (sendRegionMap) and the 🔄 refresh
  * button, so both get the same fingerprint-gated reuse.
  */
-async function renderRegionFrame(region, { threats, alerts, geo, fp }) {
+async function renderRegionFrame(region, { threats, alerts, geo, fp, stamp }) {
   // The night summary is part of the caption, so it is part of the key: a
   // new track over the region must refresh the line even if the live map is
   // unchanged.
@@ -338,17 +352,18 @@ async function renderRegionFrame(region, { threats, alerts, geo, fp }) {
   if (cached && cached.fp === fp && Date.now() - cached.takenAt < REGION_MAP_REUSE_MS) {
     return { buffer: cached.buffer, caption: cached.caption };
   }
-  const { buffer, caption } = await renderNeptunMap({ threats, alerts, geo, focus: region, captionExtra });
+  const { buffer, caption } = await renderNeptunMap({ threats, alerts, geo, focus: region, captionExtra, ...stamp });
   setCacheEntry(regionMapCache, region.cacheKey, { buffer, caption, fp, takenAt: Date.now() });
   return { buffer, caption };
 }
 
 async function sendRegionMap(botInstance, chatId, region) {
   botInstance.sendChatAction(chatId, 'upload_photo').catch(() => {});
-  const [{ threats, alerts }, geo] = await Promise.all([getNeptunMapData(), getGeoData()]);
-  const fp = dataFingerprint({ threats, alerts });
+  const [snap, geo] = await Promise.all([getNeptunMapData(), getGeoData()]);
+  const { threats, alerts } = snap;
+  const fp = dataFingerprint(snap);
   try {
-    const { buffer, caption } = await renderRegionFrame(region, { threats, alerts, geo, fp });
+    const { buffer, caption } = await renderRegionFrame(region, { threats, alerts, geo, fp, stamp: dataStamp(snap) });
     await botInstance.sendPhoto(chatId, buffer, {
       caption: caption ?? undefined,
       ...HTML,
@@ -364,7 +379,7 @@ async function sendRegionMap(botInstance, chatId, region) {
     const nightLine = formatNightLine(await nightFactsFor(region, geo));
     await botInstance.sendMessage(
       chatId,
-      `${formatRegionReport(status, { html: true })}\n\n${nightLine}\n\n${i('🗺 Мапу зараз не вдалося побудувати.')}`,
+      `${formatRegionReport(status, { html: true, data: dataTimeOf(snap) })}\n\n${nightLine}\n\n${i('🗺 Мапу зараз не вдалося побудувати.')}`,
       htmlOpts({ reply_markup: regionMarkup(chatId, region) })
     );
   }
@@ -406,13 +421,15 @@ async function sendNightDigest(botInstance, chatId, region) {
 async function sendRegionWhy(botInstance, chatId, region, userQuery) {
   botInstance.sendChatAction(chatId, 'typing').catch(() => {});
   const now = Date.now();
-  const [{ threats, alerts }, geo, posts] = await Promise.all([
+  const [snap, geo, posts] = await Promise.all([
     getNeptunMapData(),
     getGeoData(),
     gatherWhyPosts(region, now),
   ]);
+  const { threats, alerts } = snap;
+  const data = dataTimeOf(snap);
   const fp =
-    dataFingerprint({ threats, alerts }) +
+    dataFingerprint(snap) +
     ':' +
     createHash('sha1').update(postsFingerprint(posts)).digest('hex');
   const cached = regionWhyCache.get(region.cacheKey);
@@ -426,7 +443,7 @@ async function sendRegionWhy(botInstance, chatId, region, userQuery) {
     text = sanitizeAiHtml(await analyzeRegionQuery({
       userQuery,
       regionName: region.name,
-      regionReport: formatRegionReport(status),
+      regionReport: formatRegionReport(status, { data }),
       posts,
       now,
     }));
@@ -434,7 +451,7 @@ async function sendRegionWhy(botInstance, chatId, region, userQuery) {
     // No ANTHROPIC_API_KEY or an API error — the live NEPTUN report and the
     // fresh posts still answer the question factually.
     console.error('Region AI analysis failed, sending NEPTUN report:', error?.message ?? error);
-    text = `${formatWhyFallback({ neptunHtml: formatRegionReport(status, { html: true }), posts, now })}\n\n${i('⚠️ AI-аналіз тимчасово недоступний — вище живі дані NEPTUN і свіжі повідомлення.')}`;
+    text = `${formatWhyFallback({ neptunHtml: formatRegionReport(status, { html: true, data }), posts, now })}\n\n${i('⚠️ AI-аналіз тимчасово недоступний — вище живі дані NEPTUN і свіжі повідомлення.')}`;
   }
   setCacheEntry(regionWhyCache, region.cacheKey, { text, fp, takenAt: Date.now() });
   await botInstance.sendMessage(chatId, text, htmlOpts());
@@ -1096,10 +1113,10 @@ if (token && !isTestEnv) {
         // can't be drawn, so answer in text rather than apologising.
         console.error('Failed to send NEPTUN map (тривога):', error?.message ?? error);
         try {
-          const { threats, alerts } = await getNeptunMapData();
+          const snap = await getNeptunMapData();
           await bot.sendMessage(
             chatId,
-            `${buildNationalReport({ threats, alerts })}\n\n${i('🗺 Мапу зараз не вдалося побудувати.')}`,
+            `${buildNationalReport({ threats: snap.threats, alerts: snap.alerts, data: dataTimeOf(snap) })}\n\n${i('🗺 Мапу зараз не вдалося побудувати.')}`,
             htmlOpts()
           );
         } catch {
@@ -1141,8 +1158,8 @@ if (token && !isTestEnv) {
     bot.sendChatAction(chatId, 'upload_photo').catch(() => {});
     try {
       // Same source as every other reply, so /map can't disagree with «тривога».
-      const [{ threats, alerts }, geo] = await Promise.all([getNeptunMapData(), getGeoData()]);
-      const { buffer, caption } = await renderNeptunMap({ threats, alerts, geo });
+      const [snap, geo] = await Promise.all([getNeptunMapData(), getGeoData()]);
+      const { buffer, caption } = await renderNeptunMap({ threats: snap.threats, alerts: snap.alerts, geo, ...dataStamp(snap) });
       await bot.sendPhoto(chatId, buffer, { caption: caption ?? undefined, ...HTML });
     } catch (error) {
       console.error('Failed to send NEPTUN map (/map):', error);
@@ -1456,9 +1473,10 @@ if (token && !isTestEnv) {
         let buffer;
         let caption;
         if (region) {
-          const [{ threats, alerts }, geo] = await Promise.all([getNeptunMapData(), getGeoData()]);
-          const fp = dataFingerprint({ threats, alerts });
-          ({ buffer, caption } = await renderRegionFrame(region, { threats, alerts, geo, fp }));
+          const [snap, geo] = await Promise.all([getNeptunMapData(), getGeoData()]);
+          const { threats, alerts } = snap;
+          const fp = dataFingerprint(snap);
+          ({ buffer, caption } = await renderRegionFrame(region, { threats, alerts, geo, fp, stamp: dataStamp(snap) }));
         } else {
           ({ buffer, caption } = await getLiveNeptunMap());
         }

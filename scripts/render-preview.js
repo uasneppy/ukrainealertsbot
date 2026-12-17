@@ -8,6 +8,9 @@
  * Examples:
  *   node scripts/render-preview.js mock /tmp/kyiv.png "київ"
  *   node scripts/render-preview.js live /tmp/kharkiv.png "харківська область"
+ *
+ * To see the map's warnings about its own data (mock mode):
+ *   PREVIEW_DATA_AGE_S=200 PREVIEW_SOURCE=stream node scripts/render-preview.js mock /tmp/late.png
  */
 
 import fs from 'fs/promises';
@@ -45,6 +48,18 @@ const MOCK = {
       lat: 48.27085836179639, lon: 34.78592104996836, heading: null, uncertaintyKm: 70, positionQuality: 'approx', areaOnly: true },
     { id: 'a2', type: 'missile', title: 'Ракета — по області', region: 'Дніпропетровська область', locality: 'Дніпропетровська область',
       lat: 48.27085836179639, lon: 34.78592104996836, heading: null, uncertaintyKm: 70, positionQuality: 'approx', areaOnly: true },
+    // Where it is known only to within tens of kilometres: drawn with a
+    // dashed circle of that radius around the icon.
+    { id: 'u1', type: 'missile', title: 'Крилата ракета', lat: 48.95, lon: 29.40, locality: 'Гайсин', region: 'Вінницька область', heading: 350,
+      uncertaintyKm: 35, positionQuality: 'approx' },
+    // Approximate, with no margin given: the icon carries "≈".
+    { id: 'q1', type: 'uav', title: 'БпЛА', lat: 46.95, lon: 31.99, locality: 'Миколаїв', region: 'Миколаївська область', positionQuality: 'approx' },
+    // "Курсом на Вінницю": the point is where it is heading, not where it is —
+    // a faint icon in a dashed ring, no course line.
+    { id: 'd1', type: 'uav', title: 'БпЛА', lat: 49.23, lon: 28.47, locality: 'Вінниця', region: 'Вінницька область', destination: true },
+    // Beyond a Kyiv city frame, to the north and to the east: arrows on its edge.
+    { id: 'f1', type: 'uav', title: 'Група БпЛА', count: 3, lat: 51.12, lon: 30.65, locality: 'Славутич', region: 'Київська область', heading: 185 },
+    { id: 'f2', type: 'missile', title: 'Крилата ракета', lat: 50.59, lon: 32.39, locality: 'Прилуки', region: 'Чернігівська область', heading: 265 },
     // Kyiv-area scenario for region previews (with trails, as in the live feed):
     {
       id: 'k1', type: 'uav', title: 'БпЛА', lat: 50.5111, lon: 30.7909,
@@ -97,7 +112,21 @@ if (regionArg && (!focus || focus.kind === 'country')) {
   process.exit(1);
 }
 
-const data = mode === 'live' ? await fetchSnapshot() : MOCK;
+// The clock on the map is the time of the data. Live: the feed's own stamp.
+// Mock: a few seconds ago from the main source, unless told otherwise.
+let data;
+if (mode === 'live') {
+  const snapshot = await fetchSnapshot();
+  const builtAt = Date.parse(snapshot.serverTime ?? '');
+  data = {
+    ...snapshot,
+    source: 'api',
+    ...(Number.isFinite(builtAt) ? { dataAt: builtAt, dataAgeMs: Math.max(0, Date.now() - builtAt) } : {}),
+  };
+} else {
+  const ageMs = (Number(process.env.PREVIEW_DATA_AGE_S) || 8) * 1000;
+  data = { ...MOCK, dataAt: Date.now() - ageMs, dataAgeMs: ageMs, source: process.env.PREVIEW_SOURCE === 'stream' ? 'stream' : 'api' };
+}
 const { buffer, caption } = await renderNeptunMap({ ...data, focus });
 await fs.writeFile(out, buffer);
 console.log('WROTE', out, `(${buffer.length} bytes)`);
