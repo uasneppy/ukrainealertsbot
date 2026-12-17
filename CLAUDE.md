@@ -37,16 +37,24 @@ renderer — it needs no Telegram token and writes a PNG you can open.
 | `bot.js` | Telegram handlers, caching, flood control, shutdown. Pure helpers are exported for tests; the live bot is wrapped in `if (token && !isTestEnv)` |
 | `neptun/neptunStream.js` | WebSocket client, freshness watchdog, reconnect |
 | `neptun/neptunApi.js` | REST endpoints |
-| `neptun/liveState.js` | The authority for "what is happening now": API first, stream as fallback |
+| `neptun/liveState.js` | The authority for "what is happening now": API first, stream as fallback. A snapshot carries `source`, `dataAt`, `dataAgeMs` |
+| `neptun/feedClock.js` | NEPTUN's clock against ours, learnt from `serverTime`; ages are measured by the feed's clock |
 | `neptun/frameCache.js` | Fingerprint-gated reuse and coalescing of rendered frames |
-| `neptun/mapRenderer.js` | Puppeteer + Leaflet render, legend, captions, render concurrency cap, label placement |
+| `neptun/mapRenderer.js` | Puppeteer + Leaflet render, legend, captions, render concurrency cap, label placement. `buildMapPayload` prepares everything without a browser; `_renderOnPage` is the function serialised into the page |
+| `neptun/mapScene.js` | Pure decisions for the map: data time and delay note, course line, uncertainty, off-frame arrows, legend counts, label nudging. `PAGE_HELPERS` ships some of them to the page as source text |
 | `neptun/regionResolver.js` | Free-text Ukrainian region/city → region descriptor |
 | `neptun/regionContext.js` | Per-region threat/alert analysis, report and caption builders |
 | `neptun/threatFreshness.js` | Ages threats by `updatedAt`/`status`: live, stale (shown faded, never announced), gone; applied in `liveState.js` |
 | `neptun/whyContext.js` | What «чому тривога» may know: live alerts/threats and only posts from the last 45 min, each with its time |
 | `aiAnalysis.js` | Every Claude call (`ANTHROPIC_API_KEY`, `ANTHROPIC_MODEL`); prompts and `/status` health |
 | `neptun/subscriptions.js` | Persisted per-chat region subscriptions |
-| `neptun/alertWatcher.js` | Polls subscribed regions; emits alert/all-clear transitions, live per-target events (missiles/ballistics appearing near / entering a region) and once-per-window advisories (a ballistic *risk* over a city) |
+| `neptun/alertWatcher.js` | Polls subscribed regions; emits alert/all-clear transitions, live per-target events (by distance or by time to the region; stages `far`, `near`, `dest`, `in`), once-per-window advisories (a ballistic *risk* over a city), opt-in drone events and one `data` lost/restored event |
+| `neptun/kinematics.js` | Typical speeds by type, time to a circle or a boundary, where a target with an old report probably is by now (brings a warning forward, never cancels one) |
+| `neptun/trackLinking.js` | Links a target that reappears under a new id to the one that vanished (`TRACK_LINKING`, off by default; never ballistic) |
+| `neptun/notifyPolicy.js` | Pure: category of an alert/advisory/target message, message lifetime by type, urgency order |
+| `neptun/regionNotifier.js` | Turns watcher events into per-chat messages: chat mode, target dedupe, catch-up summary for a chat whose message expired |
+| `neptun/liveMessages.js` | One target warning per chat and region kept current by silent edits (`LIVE_MESSAGES`, off by default) |
+| `neptun/recorder.js`, `neptun/replay.js` | `RECORD_FILE` writes what the watcher was shown; `scripts/replay.js` runs it through the same watcher and notifiers and prints what would have been sent |
 | `neptun/alertState.js` | Last announced state per region, so a restart doesn't swallow transitions |
 | `neptun/eventDetector.js` | Pure: monitoring-channel text → nationwide event kinds (strategic take-off, MiG-31K, Kalibr, drone launch counts) |
 | `neptun/eventWatcher.js` | Polls NEPTUN's channel feed (`/api/v1/messages`) and the MiG-31K marker; announces each kind once per cooldown |
@@ -54,7 +62,7 @@ renderer — it needs no Telegram token and writes a PNG you can open.
 | `neptun/nightDigest.js` | Facts for a region's night from the log (track tallies by geometry, launch waves, relevant posts), the caption line, the AI prompt body and the no-AI fallback |
 | `neptun/regionMentions.js` | Which regions a channel post mentions, via the resolver; computed once at record time |
 | `neptun/channelPoller.js` | Polls extra public channels through their t.me preview for the night log (never for pushes) |
-| `neptun/chatSettings.js` | Persisted per-chat notification categories (incl. «Тихо вночі»); `/settings`; the forum topic a chat subscribed from |
+| `neptun/chatSettings.js` | Persisted per-chat notification categories (incl. «Тихо вночі»; `drones` is off unless switched on) and the chat mode (calm / standard / max); `/settings`; the forum topic a chat subscribed from |
 | `neptun/chatNotifier.js` | Last filter before fan-out: category settings + per-chat dedupe of the same warning arriving by two routes; optional per-chat text (`render`) |
 | `neptun/targetDedupe.js` | Per-chat memory of live targets already announced, so a chat subscribed to a city and its oblast hears a missile once per stage |
 | `neptun/quietHours.js` | Kyiv night hours (`QUIET_HOURS`) in which drone-launch counts arrive without sound |
@@ -171,11 +179,24 @@ user actually asked for.
 that starts polling, a browser, or a timer must stay behind the
 `token && !isTestEnv` check.
 
+**Nothing at startup may gate the warnings.** `startLiveServices` in `bot.js`
+runs each start-up step on its own: a browser that will not launch, or
+boundaries that will not download, costs the maps and nothing else. A new
+start-up step goes in as its own `attempt`, never ahead of `startWatchers` in a
+shared `try`.
+
 ## Testing
 
 Vitest, tests in `__tests__/`. Dependencies are injected (`fetchFn`, `getSnapshot`,
 `getGeo`, `notify`, directory overrides via env) precisely so tests don't need a
 socket, a browser or the network — keep new code injectable the same way.
+
+The code that runs inside the map page (`_renderOnPage`) has no access to the
+module scope and is never run in a browser by the tests. `__tests__/mapPage.test.js`
+runs all of it against a stand-in page (`__tests__/support/fakeMapPage.js`: a fake
+Leaflet and DOM with a simple box layout). It catches a broken reference, a wrong
+count or a label over an icon; it cannot tell what the picture looks like, so
+open one with `render-preview.js` after touching the renderer.
 
 Before trusting a test that passes, check it fails when the behaviour breaks.
 Several tests here pin bug-specific behaviour (a leaked render slot, a stale
