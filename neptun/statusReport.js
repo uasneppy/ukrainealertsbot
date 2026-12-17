@@ -11,6 +11,9 @@
 import { esc, b } from './telegramFormat.js';
 import { DEFAULT_REST_STALE_MS as REST_STALE_MS } from './liveState.js';
 
+/** A CDN copy alone is up to ~30 s old; below this the gap is not a clock fault. */
+const CLOCK_SKEW_NOTE_MS = 30_000;
+
 const ago = (timestamp, now) => {
   if (!timestamp) return 'ніколи';
   const seconds = Math.max(0, Math.round((now - timestamp) / 1000));
@@ -23,6 +26,8 @@ const ago = (timestamp, now) => {
  * @param {object} facts
  * @param {boolean} facts.streamConnected
  * @param {number}  facts.streamAgeMs
+ * @param {boolean} [facts.streamAwaitingSnapshot] reconnected, full snapshot not in yet
+ * @param {number|null} [facts.clockSkewMs] our clock minus NEPTUN's (feedClock.js)
  * @param {number|null} [facts.apiDataAgeMs] age of the API snapshot by its serverTime
  * @param {number}  facts.geoAgeMs
  * @param {object}  facts.ai            from getAiHealth()
@@ -39,13 +44,19 @@ export function formatStatusReport(facts = {}) {
   const lines = [`🩺 ${b('Стан бота')}`, ''];
 
   const streamOk = facts.streamConnected && facts.streamAgeMs < 90_000;
-  lines.push(
-    `${streamOk ? '🟢' : '🔴'} NEPTUN потік: ${
-      Number.isFinite(facts.streamAgeMs)
-        ? `дані ${Math.round(facts.streamAgeMs / 1000)} с тому`
-        : 'немає зʼєднання'
-    }`
-  );
+  if (facts.streamAwaitingSnapshot && Number.isFinite(facts.streamAgeMs) && facts.streamAgeMs < 90_000) {
+    // Alive, but its state is from before the gap: the bot reads the API until
+    // the snapshot arrives. Not an outage, and not to be mistaken for one.
+    lines.push('🟠 NEPTUN потік: перепідключено, чекає повного знімка (поки дані з API)');
+  } else {
+    lines.push(
+      `${streamOk ? '🟢' : '🔴'} NEPTUN потік: ${
+        Number.isFinite(facts.streamAgeMs)
+          ? `дані ${Math.round(facts.streamAgeMs / 1000)} с тому`
+          : 'немає зʼєднання'
+      }`
+    );
+  }
 
   // The map path reads the API on every request, so this is what actually
   // decides whether a reply is possible. The data age is the other half: a
@@ -60,6 +71,16 @@ export function formatStatusReport(facts = {}) {
         : `недоступний — ${esc(facts.apiError ?? '?')}`
     }`
   );
+
+  // Ages are corrected by this offset, so nothing breaks — but a clock half a
+  // minute out is a fault in the host that only shows here.
+  if (Number.isFinite(facts.clockSkewMs) && Math.abs(facts.clockSkewMs) >= CLOCK_SKEW_NOTE_MS) {
+    const seconds = Math.round(Math.abs(facts.clockSkewMs) / 1000);
+    const span = seconds >= 60 ? `${Math.floor(seconds / 60)} хв${seconds % 60 ? ` ${seconds % 60} с` : ''}` : `${seconds} с`;
+    lines.push(
+      `🟠 Годинник сервера: ${facts.clockSkewMs > 0 ? 'спішить' : 'відстає'} на ${span} відносно NEPTUN (вік даних рахується з поправкою)`
+    );
+  }
 
   const ai = facts.ai ?? {};
   if (!ai.configured) {

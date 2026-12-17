@@ -23,7 +23,8 @@
  * the region text and the watcher can't disagree about what "now" means.
  */
 
-import { freshThreats } from './threatFreshness.js';
+import { freshThreats, createFirstSeen } from './threatFreshness.js';
+import { createFeedClock } from './feedClock.js';
 
 /** How stale stream state may be before it stops being an acceptable fallback. */
 export const DEFAULT_STREAM_FALLBACK_MS = 60_000;
@@ -46,6 +47,8 @@ export function createSnapshotSource({
   fallbackMs = DEFAULT_STREAM_FALLBACK_MS,
   restStaleMs = DEFAULT_REST_STALE_MS,
   now = () => Date.now(),
+  clock = createFeedClock(),
+  firstSeen = createFirstSeen(),
   log = console,
 } = {}) {
   if (typeof fetchSnapshot !== 'function') throw new Error('fetchSnapshot is required');
@@ -84,8 +87,25 @@ export function createSnapshotSource({
     return rest;
   }
 
+  /** Our clock minus NEPTUN's, ms (feedClock.js); 0 until it is known. */
+  const skewMs = () => clock.skewMs() ?? 0;
+
   /**
-   * @returns {Promise<{threats: Array, alerts: object, source: 'api'|'stream'}>}
+   * Ages a list by NEPTUN's clock. One place, and one memory of when undated
+   * tracks were first seen, for the API, the fallback and the watcher's
+   * stream reads alike — or they would disagree about what is still there.
+   */
+  const fresh = (threats) => freshThreats(threats ?? [], now() - skewMs(), firstSeen);
+
+  /**
+   * `dataAt` is when the answer was true (NEPTUN's clock for the API, the last
+   * socket traffic for the fallback) and `dataAgeMs` how long ago that is —
+   * so a map can say "дані на 02:14, 12 с тому" instead of looking equally
+   * fresh whatever it was drawn from. `skewMs` travels with the data because
+   * whoever ages a target afterwards has to use the same clock.
+   *
+   * @returns {Promise<{threats: Array, alerts: object, source: 'api'|'stream',
+   *   dataAt: number|null, dataAgeMs: number|null, skewMs: number}>}
    * @throws when the API fails and no usable stream state exists — the caller
    *         must say "не вдалося" rather than show something outdated.
    */
@@ -93,20 +113,35 @@ export function createSnapshotSource({
     try {
       const snapshot = await fetchOnce();
       const builtAt = Date.parse(snapshot?.serverTime ?? '');
-      if (Number.isFinite(builtAt) && now() - builtAt > restStaleMs) {
+      clock.observe(builtAt, now());
+      const skew = skewMs();
+      const feedNow = now() - skew;
+      if (Number.isFinite(builtAt) && feedNow - builtAt > restStaleMs) {
         // Answered, but from the past: handled exactly like an unreachable API.
-        throw new Error(`NEPTUN API snapshot is ${Math.round((now() - builtAt) / 1000)} s old`);
+        throw new Error(`NEPTUN API snapshot is ${Math.round((feedNow - builtAt) / 1000)} s old`);
       }
       return {
-        threats: freshThreats(snapshot?.threats ?? [], now()),
+        threats: fresh(snapshot?.threats),
         alerts: newerAlerts(snapshot?.alerts ?? { oblasts: [], raions: [] }),
         source: 'api',
+        dataAt: Number.isFinite(builtAt) ? builtAt : null,
+        dataAgeMs: Number.isFinite(builtAt) ? Math.max(0, feedNow - builtAt) : null,
+        skewMs: skew,
       };
     } catch (err) {
       if (hasSnapshot() && streamAgeMs() < fallbackMs) {
         log.warn?.('[neptun] API unavailable, falling back to stream state:', err?.message ?? err);
         const state = getState();
-        return { threats: freshThreats(state.threats, now()), alerts: state.alerts, source: 'stream' };
+        const skew = skewMs();
+        const age = streamAgeMs();
+        return {
+          threats: fresh(state.threats),
+          alerts: state.alerts,
+          source: 'stream',
+          dataAt: now() - age,
+          dataAgeMs: age,
+          skewMs: skew,
+        };
       }
       throw err;
     }
@@ -122,7 +157,7 @@ export function createSnapshotSource({
     }
   }
 
-  return { get, getOrNull };
+  return { get, getOrNull, skewMs, fresh };
 }
 
 /**
@@ -161,7 +196,18 @@ export function createWatcherSource({
   let lastReconcileAt = 0;
   const fromStream = () => {
     const s = getState();
-    return { threats: freshThreats(s?.threats ?? [], now()), alerts: s?.alerts ?? { oblasts: [], raions: [] } };
+    // The offset is learnt from the API (the socket carries no server time),
+    // but the targets on the socket are stamped by the same NEPTUN clock.
+    const skew = apiSource.skewMs?.() ?? 0;
+    const age = streamAgeMs();
+    return {
+      threats: apiSource.fresh ? apiSource.fresh(s?.threats) : freshThreats(s?.threats ?? [], now() - skew),
+      alerts: s?.alerts ?? { oblasts: [], raions: [] },
+      source: 'stream',
+      dataAt: now() - age,
+      dataAgeMs: age,
+      skewMs: skew,
+    };
   };
 
   async function get() {

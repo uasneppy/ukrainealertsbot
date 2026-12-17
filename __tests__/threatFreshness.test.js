@@ -12,6 +12,7 @@ import {
   threatAgeMs,
   formatAge,
   FRESHNESS_BY_TYPE,
+  createFirstSeen,
 } from '../neptun/threatFreshness.js';
 import { createSnapshotSource, createWatcherSource } from '../neptun/liveState.js';
 import { buildRegionStatus, formatRegionReport } from '../neptun/regionContext.js';
@@ -136,5 +137,40 @@ describe('region text says how old a quiet track is', () => {
     } finally {
       Date.now = realNow;
     }
+  });
+});
+
+describe('a track that carries no time at all', () => {
+  // It used to be live for ever: nothing to subtract from, so it never aged —
+  // until NEPTUN itself removed it, however long that took.
+  const undated = (extra = {}) => ({ id: 'u1', type: 'ballistic', lat: 50.45, lon: 30.52, ...extra });
+  const MIN = 60_000;
+
+  it('is aged from the moment the bot first saw it', () => {
+    const seen = createFirstSeen();
+    expect(freshThreats([undated()], NOW, seen)).toEqual([undated()]);
+    expect(freshThreats([undated()], NOW + 4 * MIN, seen)).toEqual([{ ...undated(), stale: true }]);
+    expect(freshThreats([undated()], NOW + 9 * MIN, seen)).toEqual([]);
+  });
+
+  it('is young again whenever anything about it changes', () => {
+    const seen = createFirstSeen();
+    freshThreats([undated()], NOW, seen);
+    freshThreats([undated({ lat: 50.4 })], NOW + 3 * MIN, seen);
+    expect(freshThreats([undated({ lat: 50.4 })], NOW + 5 * MIN, seen)).toEqual([undated({ lat: 50.4 })]);
+  });
+
+  it('leaves dated tracks to their own timestamps', () => {
+    const seen = createFirstSeen();
+    const dated = threat('ballistic', 0.5);
+    freshThreats([dated], NOW - 20 * MIN, seen);
+    expect(freshThreats([dated], NOW, seen)).toEqual([dated]);
+  });
+
+  it('forgets a track that left the feed, so a reused id starts young', () => {
+    const seen = createFirstSeen({ forgetMs: 10 * MIN });
+    freshThreats([undated()], NOW, seen);
+    freshThreats([], NOW + 11 * MIN, seen);
+    expect(freshThreats([undated()], NOW + 12 * MIN, seen)).toEqual([undated()]);
   });
 });

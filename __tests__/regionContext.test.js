@@ -7,6 +7,7 @@ import {
   featureBbox,
   pointInFeature,
   distanceToBboxKm,
+  distanceToFeatureKm,
   findOblastFeature,
   fmtKyivTime,
   buildRegionStatus,
@@ -58,6 +59,31 @@ describe('geometry helpers', () => {
     expect(bbox).toEqual({ minLat: 50, maxLat: 51, minLon: 30, maxLon: 31 });
     expect(distanceToBboxKm(50.5, 30.5, bbox)).toBe(0);
     expect(distanceToBboxKm(50.5, 31.5, bbox)).toBeGreaterThan(30);
+  });
+
+  // W18: the distance used to be to the nearest vertex. Off the middle of a
+  // long straight border that reads tens of kilometres too far, and a warning
+  // decided by distance comes that much later.
+  it('distanceToFeatureKm measures to the border line, not to its nearest corner', () => {
+    // 0.1° south of the middle of the southern edge: ~11 km from the line,
+    // ~37 km from either corner.
+    const d = distanceToFeatureKm(49.9, 30.5, squareFeature);
+    expect(d).toBeGreaterThan(10.5);
+    expect(d).toBeLessThan(11.7);
+  });
+
+  it('distanceToFeatureKm is the distance to the corner when the corner is nearest', () => {
+    const d = distanceToFeatureKm(49.9, 29.9, squareFeature);
+    const corner = haversineKm(49.9, 29.9, 50, 30);
+    expect(Math.abs(d - corner)).toBeLessThan(0.2);
+  });
+
+  it('distanceToFeatureKm walks every ring of a MultiPolygon and survives an empty feature', () => {
+    const far = [[[40, 60], [41, 60], [41, 61], [40, 61], [40, 60]]];
+    const multi = { geometry: { type: 'MultiPolygon', coordinates: [far, squareFeature.geometry.coordinates] } };
+    expect(distanceToFeatureKm(49.9, 30.5, multi)).toBeLessThan(11.7);
+    expect(distanceToFeatureKm(49.9, 30.5, null)).toBe(Infinity);
+    expect(distanceToFeatureKm(49.9, 30.5, { geometry: { type: 'Point', coordinates: [30.5, 50] } })).toBeLessThan(11.7);
   });
 
   it('findOblastFeature matches normalised keys', () => {
@@ -277,5 +303,49 @@ describe('buildFocusCaption extra block', () => {
     expect(caption).toContain(extra);
     expect(caption.indexOf(extra)).toBeLessThan(caption.indexOf('за Києвом'));
     expect(caption.length).toBeLessThanOrEqual(1024);
+  });
+});
+
+describe('data time in reports and captions (D1, D2)', () => {
+  // 02:14 Kyiv time; the picture is asked for a little later.
+  const fresh = { known: true, time: '02:14', clock: '02:14:05', lag: '', backup: false };
+  const late = { known: true, time: '02:14', clock: '02:14:05', lag: 'затримка 3 хв', backup: false };
+  const backup = { known: true, time: '02:14', clock: '02:14:05', lag: '', backup: true };
+  const calm = () => buildRegionStatus({ region: oblastRegion, threats: [], alerts: {}, geo });
+
+  it('says as of when nothing was seen, instead of a timeless "не зафіксовано"', () => {
+    const report = formatRegionReport(calm(), { data: fresh });
+    expect(report).toContain('✅ Станом на 02:14 загроз у регіоні та поблизу не зафіксовано');
+  });
+
+  it('keeps the plain line when the data carries no time', () => {
+    expect(formatRegionReport(calm(), { data: { known: false, time: '02:20', lag: '', backup: false } }))
+      .toContain('✅ Загроз у регіоні та поблизу не зафіксовано');
+  });
+
+  it('gives the caption the time of the data, not of the render', () => {
+    const caption = buildFocusCaption(calm(), new Date('2026-12-18T00:20:00Z'), { data: fresh });
+    expect(caption).toContain('🕐 Дані на 02:14 за Києвом · © neptun.in.ua');
+    expect(caption).not.toContain('02:20');
+  });
+
+  it('warns in the caption when the data is late', () => {
+    const caption = buildFocusCaption(calm(), new Date('2026-12-18T00:20:00Z'), { data: late });
+    expect(caption).toContain('⚠️ Дані на 02:14 за Києвом · затримка 3 хв · © neptun.in.ua');
+  });
+
+  it('names the backup source in the caption', () => {
+    const caption = buildFocusCaption(calm(), new Date('2026-12-18T00:20:00Z'), { data: backup });
+    expect(caption).toContain('⚠️ Дані на 02:14 за Києвом · запасне джерело · © neptun.in.ua');
+  });
+
+  it('a late "nothing seen" says how late right on the line people act on', () => {
+    expect(formatRegionReport(calm(), { data: late }))
+      .toContain('✅ Станом на 02:14 (затримка 3 хв) загроз у регіоні та поблизу не зафіксовано');
+  });
+
+  it('leaves the caption as it was without data time', () => {
+    const caption = buildFocusCaption(calm(), new Date('2026-12-18T00:20:00Z'));
+    expect(caption).toContain('🕐 02:20 за Києвом · © neptun.in.ua');
   });
 });

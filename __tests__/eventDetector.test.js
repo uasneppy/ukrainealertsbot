@@ -191,3 +191,43 @@ describe('quoteMessage / formatEventNotification', () => {
     expect(text).toContain('&amp;');
   });
 });
+
+describe('detectEvents — a retraction covers its own clause only', () => {
+  it('an all-clear for one city does not swallow a new launch at another', () => {
+    expect(kinds('Відбій по Харкову, але новий пуск балістики на Дніпро')).toEqual(['ballistic_launch']);
+    expect(kinds('Загроза для Сум минула, однак зафіксовано пуск балістики на Харків')).toEqual(['ballistic_launch']);
+  });
+
+  it('a retraction without a contrast still cancels the whole sentence', () => {
+    expect(kinds('Загроза балістики, відбій')).toEqual([]);
+    expect(kinds('Пуск балістики не підтвердився, але залишайтесь в укриттях')).toEqual([]);
+  });
+
+  it('the negated half of a contrast is never read as an event', () => {
+    expect(kinds('Пусків балістики не зафіксовано, але загроза зберігається')).toEqual([]);
+  });
+});
+
+describe('detectEvents — a timestamp is not a digest, a look back is', () => {
+  it('a live report that opens with «станом на» is still an event', () => {
+    expect(kinds('Станом на 02:15 зафіксовано пуски балістики з Брянщини курсом на Київ')).toEqual(['ballistic_launch']);
+  });
+
+  it('a «станом на» summary with results stays a digest', () => {
+    expect(kinds('Станом на 08:00 зафіксовано пуски 40 БпЛА, збито 35')).toEqual([]);
+  });
+
+  it('retrospectives are not events, whatever they count', () => {
+    expect(kinds('За ніч ворог випустив 5 балістичних ракет')).toEqual([]);
+    expect(kinds('Вночі ворог запустив 30 шахедів, збито 25')).toEqual([]);
+    expect(kinds('Вчора ввечері був пуск балістики')).toEqual([]);
+    expect(kinds('Минулої ночі зафіксовано пуски крилатих ракет з Каспію')).toEqual([]);
+    expect(kinds('Протягом ночі противник запустив 60 ударних БпЛА')).toEqual([]);
+  });
+
+  it('a night-time live report is not mistaken for a retrospective', () => {
+    expect(kinds('Вночі зліт МіГ-31К з Саваслейки')).toEqual(['mig31k_takeoff']);
+    expect(kinds('Цієї ночі зафіксовано пуск балістики з Курщини на Харків')).toEqual(['ballistic_launch']);
+    expect(kinds('Як і вчора, зліт Ту-95МС з Оленьї')).toEqual(['strategic_takeoff']);
+  });
+});

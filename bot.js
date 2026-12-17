@@ -26,12 +26,14 @@ import {
   CALLBACK_UNSUBSCRIBE,
   CALLBACK_TOGGLE,
   CALLBACK_NIGHT,
+  CALLBACK_MODE,
 } from './neptun/keyboards.js';
 import { buildRegionStatus, formatRegionReport, fmtKyivTime } from './neptun/regionContext.js';
 import { getOrLaunchBrowser, closeBrowser } from './neptun/browser.js';
 import { renderNeptunMap, buildNationalReport, renderQueueStats } from './neptun/mapRenderer.js';
+import { describeDataTime } from './neptun/mapScene.js';
 import { fetchSnapshot, fetchChannelMessages } from './neptun/neptunApi.js';
-import { startStream, stopStream, getState, hasSnapshot, streamAgeMs, onUpdate as onStreamUpdate } from './neptun/neptunStream.js';
+import { startStream, stopStream, getState, hasSnapshot, awaitingSnapshot, streamAgeMs, onUpdate as onStreamUpdate } from './neptun/neptunStream.js';
 import { getGeoData, geoCacheAgeMs } from './neptun/fetchGeo.js';
 import {
   loadSubscriptions,
@@ -46,12 +48,23 @@ import {
   MAX_PER_CHAT,
 } from './neptun/subscriptions.js';
 import { formatStatusReport } from './neptun/statusReport.js';
+import { createAlertWatcher } from './neptun/alertWatcher.js';
+import { createRegionNotifier } from './neptun/regionNotifier.js';
+import { createLiveMessages, liveMessagesEnabled, trackSent } from './neptun/liveMessages.js';
+import { createRecorder } from './neptun/recorder.js';
 import {
-  createAlertWatcher,
-  formatAlertNotification,
-  formatThreatNotification,
-  formatAdvisoryNotification,
-} from './neptun/alertWatcher.js';
+  isSuperseded,
+  formatCatchUp,
+  createCatchUpGate,
+  quietAtNight,
+  alertRoute,
+  advisoryRoute,
+  threatRoute,
+} from './neptun/notifyPolicy.js';
+
+// Category routing lives with the rest of the notification policy (the replay
+// tool needs it without starting a bot); re-exported for the tests here.
+export { alertRoute, advisoryRoute, threatRoute };
 import { createEventWatcher, DEFAULT_EVENT_CHANNELS } from './neptun/eventWatcher.js';
 import { formatEventNotification } from './neptun/eventDetector.js';
 import { createNightLog } from './neptun/nightLog.js';
@@ -75,6 +88,9 @@ import {
   getChatThread,
   setChatThread,
   migrateChatSettings,
+  CHAT_MODES,
+  getChatMode,
+  setChatMode,
 } from './neptun/chatSettings.js';
 import { createAdminGate, isGroupChat } from './neptun/adminGate.js';
 import { createChatNotifier } from './neptun/chatNotifier.js';
@@ -82,11 +98,13 @@ import {
   loadAlertState,
   recordAlertState,
   flushAlertState,
+  getAlertState,
 } from './neptun/alertState.js';
 import { createSender, PRIORITY } from './telegramSender.js';
 import { parseQuietHours, isQuietHour } from './neptun/quietHours.js';
 import { createTargetDedupe } from './neptun/targetDedupe.js';
 import { createSnapshotSource, createWatcherSource } from './neptun/liveState.js';
+import { createTargetPresence } from './neptun/targetPresence.js';
 import { createFrameCache } from './neptun/frameCache.js';
 
 dotenv.config();
@@ -155,6 +173,10 @@ async function getNeptunMapData() {
   return data;
 }
 
+/** When a snapshot's data was true and where it came from — for the map's clock and captions. */
+const dataStamp = (snap) => ({ dataAt: snap?.dataAt, dataAgeMs: snap?.dataAgeMs, source: snap?.source });
+const dataTimeOf = (snap) => describeDataTime({ ...dataStamp(snap), now: Date.now() });
+
 async function nightFactsFor(region, geo) {
   return buildNightFacts({ region, log: nightLog, geo: geo ?? (await getGeoData()), eventChannels: eventChannelSet });
 }
@@ -162,12 +184,15 @@ async function nightFactsFor(region, geo) {
 // The alert watcher reads the freshest source (live stream first), not the
 // authoritative-but-laggier REST the maps use — a notification is a race the
 // stream wins. See createWatcherSource.
-const watcherSnapshot = createWatcherSource({
+// Every snapshot the watcher reads is also what targetPresence goes by when the
+// sender asks whether a queued warning's targets are gone.
+const targetPresence = createTargetPresence();
+const watcherSnapshot = targetPresence.watching(createWatcherSource({
   apiSource: liveSnapshot,
   getState,
   hasSnapshot,
   streamAgeMs,
-});
+}));
 
 const jsonCompare = (a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b));
 
@@ -176,13 +201,20 @@ const jsonCompare = (a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b))
  * with the same threats + alerts produce the same hash, so a cached image may
  * be reused ONLY while the underlying data is truly unchanged.
  */
-export function dataFingerprint({ threats = [], alerts = {} } = {}) {
+export function dataFingerprint({ threats = [], alerts = {}, source, dataAgeMs } = {}) {
+  // The picture also says when its data is late or from the backup source, so
+  // that is part of what "the same picture" means: a frame drawn without the
+  // warning is not reused once the same data has gone late. The data time
+  // itself is not in the key — it moves with every poll, and unchanged data
+  // drawn a few seconds ago is still the same picture.
+  const note = describeDataTime({ dataAt: Number.isFinite(dataAgeMs) ? 0 : null, dataAgeMs, source });
   const stable = {
     t: [...threats].sort((a, b) => String(a?.id).localeCompare(String(b?.id))),
     a: {
       raions: [...(alerts.raions ?? [])].sort(jsonCompare),
       oblasts: [...(alerts.oblasts ?? [])].sort(jsonCompare),
     },
+    ...(note.lag || note.backup ? { n: [note.lag, note.backup] } : {}),
   };
   return createHash('sha1').update(JSON.stringify(stable)).digest('hex');
 }
@@ -198,14 +230,15 @@ const MAP_REUSE_MS = 15_000;
 // reused while nothing has moved. See neptun/frameCache.js for why coalescing
 // on "a render is running" (without checking the data) served stale maps.
 const mapFrames = createFrameCache({
-  render: ({ threats, alerts, geo }) => renderNeptunMap({ threats, alerts, geo }),
+  render: ({ threats, alerts, geo, stamp }) => renderNeptunMap({ threats, alerts, geo, ...stamp }),
   reuseMs: MAP_REUSE_MS,
 });
 
 async function getLiveNeptunMap() {
-  const [{ threats, alerts }, geo] = await Promise.all([getNeptunMapData(), getGeoData()]);
-  const fp = dataFingerprint({ threats, alerts });
-  return mapFrames.get(fp, { threats, alerts, geo });
+  const [snap, geo] = await Promise.all([getNeptunMapData(), getGeoData()]);
+  const { threats, alerts } = snap;
+  const fp = dataFingerprint(snap);
+  return mapFrames.get(fp, { threats, alerts, geo, stamp: dataStamp(snap) });
 }
 
 // ── «чому тривога» — live NEPTUN state + only fresh, dated posts ─────────────
@@ -240,8 +273,9 @@ async function gatherWhyPosts(region = null, now = Date.now()) {
 
 async function getWhyInputs() {
   const now = Date.now();
-  const [{ threats, alerts }, posts] = await Promise.all([getNeptunMapData(), gatherWhyPosts(null, now)]);
-  return { threats, alerts, posts, now, situation: describeNationalSituation({ threats, alerts, now }) };
+  const [snap, posts] = await Promise.all([getNeptunMapData(), gatherWhyPosts(null, now)]);
+  const { threats, alerts } = snap;
+  return { threats, alerts, posts, now, data: dataTimeOf(snap), situation: describeNationalSituation({ threats, alerts, now }) };
 }
 
 async function getLiveAnalysis() {
@@ -270,8 +304,8 @@ async function getLiveAnalysis() {
 
 /** The same facts without the model: NEPTUN summary, then the fresh posts. */
 async function buildWhyFallbackText() {
-  const { threats, alerts, posts, now } = await getWhyInputs();
-  return `${formatWhyFallback({ neptunHtml: buildNationalReport({ threats, alerts }), posts, now })}\n\n${i('⚠️ AI-аналіз тимчасово недоступний — вище живі дані NEPTUN і свіжі повідомлення.')}`;
+  const { threats, alerts, posts, now, data } = await getWhyInputs();
+  return `${formatWhyFallback({ neptunHtml: buildNationalReport({ threats, alerts, data }), posts, now })}\n\n${i('⚠️ AI-аналіз тимчасово недоступний — вище живі дані NEPTUN і свіжі повідомлення.')}`;
 }
 
 // ── Region-scoped queries ─────────────────────────────────────────────────────
@@ -311,7 +345,7 @@ function regionMarkup(chatId, region) {
  * unchanged. Shared by the message path (sendRegionMap) and the 🔄 refresh
  * button, so both get the same fingerprint-gated reuse.
  */
-async function renderRegionFrame(region, { threats, alerts, geo, fp }) {
+async function renderRegionFrame(region, { threats, alerts, geo, fp, stamp }) {
   // The night summary is part of the caption, so it is part of the key: a
   // new track over the region must refresh the line even if the live map is
   // unchanged.
@@ -322,17 +356,18 @@ async function renderRegionFrame(region, { threats, alerts, geo, fp }) {
   if (cached && cached.fp === fp && Date.now() - cached.takenAt < REGION_MAP_REUSE_MS) {
     return { buffer: cached.buffer, caption: cached.caption };
   }
-  const { buffer, caption } = await renderNeptunMap({ threats, alerts, geo, focus: region, captionExtra });
+  const { buffer, caption } = await renderNeptunMap({ threats, alerts, geo, focus: region, captionExtra, ...stamp });
   setCacheEntry(regionMapCache, region.cacheKey, { buffer, caption, fp, takenAt: Date.now() });
   return { buffer, caption };
 }
 
 async function sendRegionMap(botInstance, chatId, region) {
   botInstance.sendChatAction(chatId, 'upload_photo').catch(() => {});
-  const [{ threats, alerts }, geo] = await Promise.all([getNeptunMapData(), getGeoData()]);
-  const fp = dataFingerprint({ threats, alerts });
+  const [snap, geo] = await Promise.all([getNeptunMapData(), getGeoData()]);
+  const { threats, alerts } = snap;
+  const fp = dataFingerprint(snap);
   try {
-    const { buffer, caption } = await renderRegionFrame(region, { threats, alerts, geo, fp });
+    const { buffer, caption } = await renderRegionFrame(region, { threats, alerts, geo, fp, stamp: dataStamp(snap) });
     await botInstance.sendPhoto(chatId, buffer, {
       caption: caption ?? undefined,
       ...HTML,
@@ -348,7 +383,7 @@ async function sendRegionMap(botInstance, chatId, region) {
     const nightLine = formatNightLine(await nightFactsFor(region, geo));
     await botInstance.sendMessage(
       chatId,
-      `${formatRegionReport(status, { html: true })}\n\n${nightLine}\n\n${i('🗺 Мапу зараз не вдалося побудувати.')}`,
+      `${formatRegionReport(status, { html: true, data: dataTimeOf(snap) })}\n\n${nightLine}\n\n${i('🗺 Мапу зараз не вдалося побудувати.')}`,
       htmlOpts({ reply_markup: regionMarkup(chatId, region) })
     );
   }
@@ -390,13 +425,15 @@ async function sendNightDigest(botInstance, chatId, region) {
 async function sendRegionWhy(botInstance, chatId, region, userQuery) {
   botInstance.sendChatAction(chatId, 'typing').catch(() => {});
   const now = Date.now();
-  const [{ threats, alerts }, geo, posts] = await Promise.all([
+  const [snap, geo, posts] = await Promise.all([
     getNeptunMapData(),
     getGeoData(),
     gatherWhyPosts(region, now),
   ]);
+  const { threats, alerts } = snap;
+  const data = dataTimeOf(snap);
   const fp =
-    dataFingerprint({ threats, alerts }) +
+    dataFingerprint(snap) +
     ':' +
     createHash('sha1').update(postsFingerprint(posts)).digest('hex');
   const cached = regionWhyCache.get(region.cacheKey);
@@ -410,7 +447,7 @@ async function sendRegionWhy(botInstance, chatId, region, userQuery) {
     text = sanitizeAiHtml(await analyzeRegionQuery({
       userQuery,
       regionName: region.name,
-      regionReport: formatRegionReport(status),
+      regionReport: formatRegionReport(status, { data }),
       posts,
       now,
     }));
@@ -418,7 +455,7 @@ async function sendRegionWhy(botInstance, chatId, region, userQuery) {
     // No ANTHROPIC_API_KEY or an API error — the live NEPTUN report and the
     // fresh posts still answer the question factually.
     console.error('Region AI analysis failed, sending NEPTUN report:', error?.message ?? error);
-    text = `${formatWhyFallback({ neptunHtml: formatRegionReport(status, { html: true }), posts, now })}\n\n${i('⚠️ AI-аналіз тимчасово недоступний — вище живі дані NEPTUN і свіжі повідомлення.')}`;
+    text = `${formatWhyFallback({ neptunHtml: formatRegionReport(status, { html: true, data }), posts, now })}\n\n${i('⚠️ AI-аналіз тимчасово недоступний — вище живі дані NEPTUN і свіжі повідомлення.')}`;
   }
   setCacheEntry(regionWhyCache, region.cacheKey, { text, fp, takenAt: Date.now() });
   await botInstance.sendMessage(chatId, text, htmlOpts());
@@ -495,20 +532,6 @@ export function formatHelp() {
 }
 
 /**
- * Settings categories for an alert transition. A yellow alert — its start and
- * the відбій of one that never went red — is also 'yellow', so a chat that
- * turned yellow off hears only red; anything touching red (a red start, a rise
- * to red, the drop from red back to yellow, the відбій of an alert that was
- * red) is plain 'alert' and reaches everyone who wants alerts at all.
- */
-export function alertRoute(event) {
-  const yellowOnly = event?.active
-    ? event.level === 'yellow' && !event.previousLevel
-    : event?.peakLevel === 'yellow';
-  return yellowOnly ? ['alert', 'yellow'] : 'alert';
-}
-
-/**
  * One line on where the region stands right now, for the reply to /subscribe.
  * Without it a chat that subscribes mid-alert hears nothing until the відбій,
  * and a відбій for an alert it never heard of reads like a mistake.
@@ -524,11 +547,31 @@ export function formatSubscribeStatus(status) {
   return `${emoji} ${b(`Зараз ${where} тривога${since ? ` з ${since}` : ''}.`)}`;
 }
 
-export function formatSubscribeReply(result, query, statusLine = '') {
+/**
+ * What is in the air over the region at the moment of subscribing. The
+ * watcher takes a new subscription's first look silently — it can't tell a
+ * target that just appeared from one that was there all along — so this line
+ * is the only way a chat that subscribes mid-raid learns of it. Counts
+ * objects, not markers: «Група БпЛА (5+)» is five.
+ */
+export function formatSubscribeTargets(status) {
+  if (!status) return '';
+  const count = (list) => (list ?? []).reduce((n, t) => n + (t?.count ?? 1), 0);
+  const parts = [];
+  const inRegion = count(status.threatsIn);
+  const near = count(status.threatsNear);
+  if (inRegion) parts.push(`у регіоні ${inRegion}`);
+  if (near) parts.push(`поблизу ${near}`);
+  if (!parts.length) return '';
+  return `⚠️ За даними моніторингу цілей зараз: ${parts.join(', ')}. ${i('Мапа: /map')}`;
+}
+
+export function formatSubscribeReply(result, query, statusLine = '', targetsLine = '') {
   if (result.ok) {
     return [
       `✅ ${b('Підписано на сповіщення:')} ${b(result.region.name)}`,
       ...(statusLine ? [statusLine] : []),
+      ...(targetsLine ? [targetsLine] : []),
       '',
       'Надсилатиму тривогу та відбій (зокрема зміну жовтого й червоного рівнів), цілі поблизу та загальнодержавні загрози (балістика, МіГ-31К, авіація, «Калібри», пуски БпЛА).',
       '',
@@ -563,30 +606,6 @@ export function formatSubscriptionList(subs) {
 }
 
 /**
- * Which settings category a regional advisory belongs to, and the dedupe key
- * that lets the nationwide version of the same warning silence it. Ballistic
- * risk is the one that arrives both ways (a NEPTUN marker over the city and
- * the Air Force's own message); the rest only ever come from the map.
- */
-export function advisoryRoute(threatType, regionCacheKey) {
-  const type = String(threatType ?? '').toLowerCase();
-  if (type === 'ballistic') {
-    return { category: 'ballistic', key: `ballistic_threat|${regionCacheKey}` };
-  }
-  return { category: 'targets', key: `${type}_advisory|${regionCacheKey}` };
-}
-
-/**
- * Settings category for a live target. A ballistic missile heading for the
- * city is exactly what a chat's «Балістика» switch is about; filing it under
- * «Цілі поблизу» meant a chat that turned ballistics off still got them, and
- * one that turned targets off lost the one target it most needed.
- */
-export function threatRoute(threatType) {
-  return String(threatType ?? '').toLowerCase() === 'ballistic' ? 'ballistic' : 'targets';
-}
-
-/**
  * Queue priority for a nationwide event. A ballistic or «Кинджал» launch is
  * minutes from impact and goes ahead of everything but live targets; launch
  * counts and aviation take-offs can wait behind alerts.
@@ -605,6 +624,40 @@ export function parseListEnv(raw, fallback) {
   if (!value) return fallback;
   if (/^(none|off)$/i.test(value)) return [];
   return value.split(',').map((s) => s.trim().toLowerCase()).filter(Boolean);
+}
+
+/**
+ * Brings the live side up. The map needs a browser and the boundary files;
+ * the warnings must not wait for either. With everything in one `try`, a
+ * Chromium that would not start (or NEPTUN's boundary files being unreachable
+ * at boot) left the bot answering commands and never warning anyone: the
+ * stream and the watchers were simply never started.
+ *
+ * The order that matters is kept: saved state before the first look at the
+ * world, that look before the previous run's queue is replayed, and only then
+ * the watchers. The watcher asks for the boundaries again on every check, so
+ * a failed download here costs one check, not the night.
+ */
+export async function startLiveServices({
+  warmBrowser, startStream, loadGeo, loadState, firstTick, restoreOutbox, startWatchers, warmUp,
+  log = console.error,
+}) {
+  const attempt = (label, fn) => Promise.resolve().then(fn).then(
+    () => true,
+    (err) => { log(`[startup] ${label}:`, err?.message ?? err); return false; },
+  );
+  // Not awaited: a browser that hangs while starting holds up nothing but the
+  // map warm-up, and every map request launches it again on demand.
+  attempt('Browser did not start (maps retry on demand)', warmBrowser)
+    .then((ok) => (ok ? attempt('Warm-up failed', warmUp) : null));
+  await attempt('Stream did not start', startStream);
+  await Promise.all([
+    attempt('Boundaries not loaded (the watcher retries on every check)', loadGeo),
+    attempt('Saved state not loaded', loadState),
+  ]);
+  await attempt('First watcher tick failed', firstTick);
+  await attempt('Outbox not restored', restoreOutbox);
+  await attempt('Watchers did not start', startWatchers);
 }
 
 // ── Bot ───────────────────────────────────────────────────────────────────────
@@ -626,13 +679,28 @@ if (token && !isTestEnv) {
   // Each chat has its own lane: a 429 or a slow chat holds only that chat, and
   // within a free moment the most urgent message across all chats goes first
   // (a missile over the city before a launch count somewhere else).
-  const notificationSender = createSender({
+  // One message per attack, kept current by silent edits (LIVE_MESSAGES=on).
+  // Off unless asked for; when off nothing below exists and warnings stay as
+  // they were sent. Edits wait whenever anything is queued: an edit never
+  // spends a second a new warning needs.
+  let notificationSender = null;
+  const liveMessages = liveMessagesEnabled(process.env.LIVE_MESSAGES)
+    ? createLiveMessages({
+      edit: ({ chatId, messageId, text }) => bot.editMessageText(text, htmlOpts({ chat_id: chatId, message_id: messageId })),
+      busy: () => (notificationSender?.pending() ?? 0) > 0,
+    })
+    : null;
+
+  let liveFlushTimer = null;
+  notificationSender = createSender({
     send: (chatId, text, extra) => bot.sendMessage(chatId, text, htmlOpts(extra ?? {})),
+    ...(liveMessages ? { onSent: (sent, message) => { trackSent(liveMessages, sent, message); } } : {}),
     // A chat that blocked or deleted the bot would otherwise be retried on
     // every alert forever.
     onDeadChat: (chatId) => {
       const { removed } = unsubscribe(chatId);
       if (removed) console.log(`[alert-watcher] dropped ${removed} subscription(s) for ${chatId}`);
+      liveMessages?.forget(chatId);
     },
     // A group upgraded to a supergroup changed its id, not its mind: the
     // subscriptions follow it instead of being dropped as a dead chat.
@@ -645,7 +713,26 @@ if (token && !isTestEnv) {
     // itself from now on rather than not at all.
     onThreadGone: (chatId) => setChatThread(chatId, null),
     onChange: () => scheduleOutboxWrite(),
+    // A queue is a delay. Asked just before a message goes out and when the
+    // previous run's backlog is restored: «тривога» after the відбій was
+    // confirmed, or a target that every source has lost, is withheld.
+    validate: (item) => !isSuperseded(item, {
+      alertState: (cacheKey) => getAlertState()[cacheKey] ?? null,
+      targetsGone: (ids, when) => {
+        noteStreamTargets();
+        return targetPresence.gone(ids, when);
+      },
+    }),
   });
+
+  // What the socket lists right now counts as listed, aged or not: a target
+  // on a fresh socket is never "gone", whatever the last REST read lacked.
+  function noteStreamTargets() {
+    if (!hasSnapshot()) return;
+    const age = streamAgeMs();
+    if (!Number.isFinite(age) || age > 45_000) return;
+    targetPresence.observe({ ids: (getState().threats ?? []).map((t) => t?.id).filter((id) => id != null) });
+  }
 
   // What is still queued survives a deploy: written a moment after each
   // change, re-queued on boot if it's recent. A redeploy mid-fan-out would
@@ -703,7 +790,9 @@ if (token && !isTestEnv) {
   // A live target still queued after this long is no longer news ("наближається"
   // two minutes late is worse than nothing) and is dropped instead of sent.
   // 0 = never drop.
-  const targetTtlMs = numEnv('TARGET_TTL_MS') ?? 90_000;
+  // Unset → by type (a ballistic warning ages in a minute, a cruise missile's
+  // in three); a number applies to every type.
+  const targetTtlMs = numEnv('TARGET_TTL_MS');
   // Kyiv hours in which drone-launch counts arrive without sound, for chats
   // that keep «Тихо вночі» on. QUIET_HOURS=off disables it.
   const quietHours = parseQuietHours(process.env.QUIET_HOURS);
@@ -727,69 +816,52 @@ if (token && !isTestEnv) {
   const chatNotifier = createChatNotifier({
     sendTo: (chatId, text, opts = {}) => notificationSender.sendTo(chatId, text, {
       priority: opts.priority ?? PRIORITY.alert,
+      urgency: opts.urgency ?? null,
       ttlMs: opts.ttlMs ?? null,
+      meta: opts.meta ?? null,
       extra: sendExtra(chatId, opts),
     }),
     getSettings: getChatSettings,
+    onUndelivered: (info) => {
+      sendCatchUp(info).catch((err) => console.error('[catch-up] failed:', err?.message ?? err));
+    },
   });
 
-  const notifyRegionEvent = (event) => {
-    if (event.kind === 'alert') {
-      chatNotifier.deliver({
-        category: alertRoute(event),
-        text: formatAlertNotification(event),
-        chatIds: event.chatIds,
-        sendOpts: { priority: PRIORITY.alert },
-      });
-      return;
-    }
-    if (event.kind === 'threat') {
-      // One message per category, as for advisories. Each chat gets only the
-      // targets it hasn't already heard about at this stage — a chat
-      // subscribed to both Київ and Київщина hears a missile once, not twice.
-      const buckets = new Map();
-      for (const item of event.events) {
-        const category = threatRoute(item.threat.type);
-        if (!buckets.has(category)) buckets.set(category, []);
-        buckets.get(category).push(item);
-      }
-      for (const [category, events] of buckets) {
-        // A held-back KAB count rides with the message that has KABs in it.
-        const heldKab = events.some((e) => e.threat.type === 'kab') ? event.heldKab ?? 0 : 0;
-        chatNotifier.deliver({
-          category,
-          text: '',
-          chatIds: event.chatIds,
-          render: (chatId) => {
-            const fresh = targetDedupe.filter(chatId, events);
-            return fresh.length ? formatThreatNotification({ ...event, events: fresh, heldKab }) : null;
-          },
-          sendOpts: { priority: PRIORITY.target, ttlMs: targetTtlMs > 0 ? targetTtlMs : null },
-        });
-      }
-      return;
-    }
-    if (event.kind === 'advisory') {
-      // Usually one advisory; if several types land at once, one message per
-      // category so a muted category never drags another along with it.
-      const buckets = new Map();
-      for (const item of event.events) {
-        const route = advisoryRoute(item.threat.type, event.region.cacheKey);
-        const bucket = buckets.get(route.key) ?? { ...route, events: [] };
-        bucket.events.push(item);
-        buckets.set(route.key, bucket);
-      }
-      for (const { category, key, events } of buckets.values()) {
-        chatNotifier.deliver({
-          category,
-          key,
-          text: formatAdvisoryNotification({ region: event.region, events }),
-          chatIds: event.chatIds,
-          sendOpts: { priority: PRIORITY.advisory },
-        });
-      }
-    }
-  };
+  // A warning that expired in the queue or failed to send is not repeated —
+  // its words describe a minute that has passed. The chat gets where its
+  // region stands now, once, and only if something is still going on.
+  const catchUpGate = createCatchUpGate();
+  async function sendCatchUp({ chatId, context }) {
+    const region = context?.region;
+    if (!region?.cacheKey) return;
+    if (!listSubscriptions(chatId).some((sub) => sub.cacheKey === region.cacheKey)) return;
+    if (!catchUpGate.allow(chatId, region.cacheKey)) return;
+    // No fresh data, nothing true to say (the data-gap notice covers that).
+    const snapshot = await watcherSnapshot.get();
+    if (!snapshot) return;
+    const geo = await getGeoData();
+    const status = buildRegionStatus({ region, threats: snapshot.threats, alerts: snapshot.alerts, geo });
+    const count = (list) => (list ?? []).reduce((n, t) => n + (t?.count ?? 1), 0);
+    const text = formatCatchUp({
+      region,
+      statusLine: formatSubscribeStatus(status),
+      inRegion: count(status.threatsIn),
+      near: count(status.threatsNear),
+      alertActive: status.alertActive,
+    });
+    if (!text) return;
+    // Straight to the sender: a catch-up that fails is not caught up again.
+    notificationSender.sendTo(chatId, text, { priority: PRIORITY.alert, extra: sendExtra(chatId) });
+  }
+
+  // Watcher events → per-chat messages (modes, opt-in drones, data notices).
+  const notifyRegionEvent = createRegionNotifier({
+    chatNotifier,
+    targetDedupe,
+    getMode: getChatMode,
+    routes: { alertRoute, advisoryRoute, threatRoute },
+    ...(targetTtlMs !== undefined ? { targetTtlMs } : {}),
+  });
 
   // When the previous process was last known alive (its final heartbeat). The
   // remembered alert state is trusted if the outage was short, however long
@@ -805,6 +877,17 @@ if (token && !isTestEnv) {
     // First boot, or no heartbeat yet: fall back to the state's own times.
   }
 
+  // RECORD_FILE: write down what the watcher is shown and the channel posts,
+  // to replay the night later (scripts/replay.js). Off when unset.
+  const recordFile = (process.env.RECORD_FILE ?? '').trim();
+  const recorder = recordFile
+    ? createRecorder({
+      file: recordFile,
+      ...(numEnv('RECORD_MAX_BYTES') !== undefined ? { maxBytes: numEnv('RECORD_MAX_BYTES') } : {}),
+    })
+    : null;
+  if (recorder) console.log(`[recorder] recording to ${recordFile}`);
+
   const alertWatcher = createAlertWatcher({
     initialStates: persistedAlertState,
     lastAliveAt,
@@ -814,12 +897,30 @@ if (token && !isTestEnv) {
     // Freshest-first: the live stream while it's fresh (a missile is on it the
     // instant NEPTUN sees it), reconciled against REST periodically. null when
     // nothing trustworthy is available, so the tick skips.
-    getSnapshot: () => watcherSnapshot.get(),
+    getSnapshot: recorder
+      ? () => watcherSnapshot.get().then((snapshot) => recorder.snapshot(snapshot))
+      : () => watcherSnapshot.get(),
     getGeo: getGeoData,
     ...(liveAlertTypes ? { liveAlertTypes } : {}),
     ...(liveAlertKm !== undefined ? { liveAlertKm } : {}),
     ...(advisoryQuietMs !== undefined ? { advisoryQuietMs } : {}),
     ...(kabOblastQuietMs !== undefined ? { kabOblastQuietMs } : {}),
+    // The all-clear waits this long while targets are still in or near the
+    // region; drones, ballistics and the data-gap notice have their own knobs.
+    ...(numEnv('CONFIRM_OFF_THREAT_MS') !== undefined ? { confirmOffThreatMs: numEnv('CONFIRM_OFF_THREAT_MS') } : {}),
+    ...(numEnv('BALLISTIC_ALERT_KM') !== undefined ? { ballisticKm: numEnv('BALLISTIC_ALERT_KM') } : {}),
+    ...(numEnv('DRONE_ALERT_KM') !== undefined ? { droneKm: numEnv('DRONE_ALERT_KM') } : {}),
+    ...(numEnv('DRONE_QUIET_MS') !== undefined ? { droneQuietMs: numEnv('DRONE_QUIET_MS') } : {}),
+    ...(numEnv('DATA_LOST_MS') !== undefined ? { dataLostMs: numEnv('DATA_LOST_MS') } : {}),
+    // Re-linking a track that came back under a new id is off unless asked
+    // for: a wrong link silences a new missile.
+    trackLinking: /^(1|on|true|yes)$/i.test(String(process.env.TRACK_LINKING ?? '').trim()),
+    // Where each announced target is now, once a tick, for the live messages.
+    ...(liveMessages ? {
+      onLive: (tick) => {
+        liveMessages.update(tick).catch((err) => console.error('[live] update failed:', err?.message ?? err));
+      },
+    } : {}),
     // Enqueue and return: the tick must not sit waiting on a fan-out that is
     // paced over seconds, or ticks would overlap during a nationwide alert.
     notify: notifyRegionEvent,
@@ -838,19 +939,31 @@ if (token && !isTestEnv) {
     : createEventWatcher({
         fetchMessages: fetchChannelMessages,
         getSnapshot: () => watcherSnapshot.get(),
-        onMessages: (list) => nightLog.recordMessages(list),
+        onMessages: (list) => {
+          recorder?.posts(list);
+          nightLog.recordMessages(list);
+        },
         ...(eventChannels ? { channels: eventChannels } : {}),
         ...(numEnv('EVENT_POLL_MS') !== undefined ? { intervalMs: numEnv('EVENT_POLL_MS') } : {}),
         ...(numEnv('EVENT_COOLDOWN_MS') !== undefined ? { cooldownMs: numEnv('EVENT_COOLDOWN_MS') } : {}),
         ...(numEnv('EVENT_UAV_COOLDOWN_MS') !== undefined ? { uavCooldownMs: numEnv('EVENT_UAV_COOLDOWN_MS') } : {}),
         notify: (event) => {
+          const text = formatEventNotification(event);
           chatNotifier.deliver({
             category: event.category,
             key: event.kind,
-            text: formatEventNotification(event),
+            text,
             chatIds: subscribedChats(),
-            // Launch counts are the one push that can wait for the morning.
-            sendOpts: { priority: eventPriority(event.category), quietAtNight: event.category === 'uav' },
+            // A new wave is news even inside the repeat window: the watcher
+            // told it apart by content, not by the clock.
+            fresh: event.wave === true,
+            // Launch counts can wait for the morning; in the calm mode so can
+            // carriers taking off. Ballistics and MiG-31K never.
+            render: (chatId) => ({
+              text,
+              sendOpts: { quietAtNight: quietAtNight(event.category, getChatMode(chatId)) },
+            }),
+            sendOpts: { priority: eventPriority(event.category) },
           });
         },
       });
@@ -887,12 +1000,12 @@ if (token && !isTestEnv) {
     getChatMember: (chatId, userId) => bot.getChatMember(chatId, userId),
   });
 
-  (async () => {
-    try {
-      await getOrLaunchBrowser();
-      startStream();
-      const [, , alertState] = await Promise.all([
-        getGeoData(),
+  startLiveServices({
+    warmBrowser: () => getOrLaunchBrowser(),
+    startStream: () => startStream(),
+    loadGeo: () => getGeoData(),
+    loadState: async () => {
+      const [, alertState] = await Promise.all([
         loadSubscriptions(),
         loadAlertState(),
         loadChatSettings(),
@@ -901,8 +1014,21 @@ if (token && !isTestEnv) {
       // Object.assign so the watcher's captured reference sees it — the
       // watcher is constructed before this async pre-warm finishes.
       Object.assign(persistedAlertState, alertState);
-      await restoreOutbox();
+    },
+    // One look at the world before the previous run's queue is replayed, so
+    // what it meant to say can be checked against what is true now.
+    firstTick: () => alertWatcher.tick(),
+    restoreOutbox: () => restoreOutbox(),
+    startWatchers: () => {
       alertWatcher.start();
+      // Endings held back while the queue was busy, and edits a flood wait
+      // postponed, go out on this beat rather than on the next change.
+      if (liveMessages) {
+        liveFlushTimer = setInterval(() => {
+          liveMessages.flush().catch((err) => console.error('[live] flush failed:', err?.message ?? err));
+        }, 5_000);
+        liveFlushTimer.unref();
+      }
       // Near-real-time: react the moment the stream reports a changed threat or
       // alert, instead of only on the periodic poll. wake() coalesces bursts.
       onStreamUpdate(() => {
@@ -919,16 +1045,16 @@ if (token && !isTestEnv) {
         // event after boot is caught that much sooner.
         eventWatcher.tick().catch((err) => console.error('[startup] Event seed failed:', err?.message ?? err));
       }
+    },
+    warmUp: () => {
       getLiveNeptunMap().catch((err) =>
         console.error('[startup] Map warm-up failed:', err?.message ?? err)
       );
       getLiveAnalysis().catch((err) =>
         console.error('[startup] Analysis warm-up failed:', err?.message ?? err)
       );
-    } catch (err) {
-      console.error('[startup] Pre-warm error:', err);
-    }
-  })();
+    },
+  });
 
   bot.on('message', async (msg) => {
     const chatId = msg.chat.id;
@@ -1026,10 +1152,10 @@ if (token && !isTestEnv) {
         // can't be drawn, so answer in text rather than apologising.
         console.error('Failed to send NEPTUN map (тривога):', error?.message ?? error);
         try {
-          const { threats, alerts } = await getNeptunMapData();
+          const snap = await getNeptunMapData();
           await bot.sendMessage(
             chatId,
-            `${buildNationalReport({ threats, alerts })}\n\n${i('🗺 Мапу зараз не вдалося побудувати.')}`,
+            `${buildNationalReport({ threats: snap.threats, alerts: snap.alerts, data: dataTimeOf(snap) })}\n\n${i('🗺 Мапу зараз не вдалося побудувати.')}`,
             htmlOpts()
           );
         } catch {
@@ -1071,8 +1197,8 @@ if (token && !isTestEnv) {
     bot.sendChatAction(chatId, 'upload_photo').catch(() => {});
     try {
       // Same source as every other reply, so /map can't disagree with «тривога».
-      const [{ threats, alerts }, geo] = await Promise.all([getNeptunMapData(), getGeoData()]);
-      const { buffer, caption } = await renderNeptunMap({ threats, alerts, geo });
+      const [snap, geo] = await Promise.all([getNeptunMapData(), getGeoData()]);
+      const { buffer, caption } = await renderNeptunMap({ threats: snap.threats, alerts: snap.alerts, geo, ...dataStamp(snap) });
       await bot.sendPhoto(chatId, buffer, { caption: caption ?? undefined, ...HTML });
     } catch (error) {
       console.error('Failed to send NEPTUN map (/map):', error);
@@ -1102,15 +1228,16 @@ if (token && !isTestEnv) {
   // The region's state right now, from the same fresh snapshot the watcher
   // reads. Empty when the feed is stale or anything fails: the subscription
   // itself must not depend on it.
-  async function subscribeStatusLine(region) {
+  async function subscribeStatusLines(region) {
     try {
       const snapshot = await watcherSnapshot.get();
-      if (!snapshot) return '';
+      if (!snapshot) return ['', ''];
       const geo = await getGeoData();
-      return formatSubscribeStatus(buildRegionStatus({ region, threats: snapshot.threats, alerts: snapshot.alerts, geo }));
+      const status = buildRegionStatus({ region, threats: snapshot.threats, alerts: snapshot.alerts, geo });
+      return [formatSubscribeStatus(status), formatSubscribeTargets(status)];
     } catch (err) {
       console.error('[subscribe] status line failed:', err?.message ?? err);
-      return '';
+      return ['', ''];
     }
   }
 
@@ -1138,8 +1265,8 @@ if (token && !isTestEnv) {
       if (result.ok && msg.chat?.is_forum) {
         setChatThread(chatId, msg.is_topic_message ? msg.message_thread_id : null);
       }
-      const statusLine = result.ok ? await subscribeStatusLine(result.region) : '';
-      await bot.sendMessage(chatId, formatSubscribeReply(result, query, statusLine), htmlOpts());
+      const [statusLine, targetsLine] = result.ok ? await subscribeStatusLines(result.region) : ['', ''];
+      await bot.sendMessage(chatId, formatSubscribeReply(result, query, statusLine, targetsLine), htmlOpts());
     } catch (error) {
       console.error('Failed to subscribe:', error);
       await bot.sendMessage(chatId, 'Не вдалося оформити підписку. Спробуй пізніше.');
@@ -1157,6 +1284,7 @@ if (token && !isTestEnv) {
       }
       if (!arg || arg.toLowerCase() === 'all' || arg.toLowerCase() === 'всі') {
         const { removed } = unsubscribe(chatId);
+        liveMessages?.forget(chatId);
         await bot.sendMessage(
           chatId,
           removed ? `✅ ${b(`Скасовано підписок: ${removed}`)}` : 'Підписок не було.',
@@ -1170,6 +1298,7 @@ if (token && !isTestEnv) {
         return;
       }
       const { removed } = unsubscribe(chatId, region.cacheKey);
+      liveMessages?.forget(chatId, region.cacheKey);
       await bot.sendMessage(
         chatId,
         removed ? `✅ ${b('Підписку скасовано:')} ${b(region.name)}` : `Підписки на ${b(region.name)} не було.`,
@@ -1198,7 +1327,7 @@ if (token && !isTestEnv) {
         // A fast answer can still be an old one: the CDN in front of the API
         // may serve a cached snapshot, and on an origin error a stale one.
         const serverTime = Date.parse(snapshot?.serverTime ?? '');
-        if (Number.isFinite(serverTime)) apiDataAgeMs = Math.max(0, Date.now() - serverTime);
+        if (Number.isFinite(serverTime)) apiDataAgeMs = Math.max(0, Date.now() - liveSnapshot.skewMs() - serverTime);
       } catch (err) {
         apiError = err?.message ?? String(err);
       }
@@ -1206,6 +1335,8 @@ if (token && !isTestEnv) {
       await bot.sendMessage(chatId, formatStatusReport({
         streamConnected: hasSnapshot(),
         streamAgeMs: streamAgeMs(),
+        streamAwaitingSnapshot: awaitingSnapshot(),
+        clockSkewMs: liveSnapshot.skewMs(),
         apiOk,
         apiLatencyMs,
         apiDataAgeMs,
@@ -1235,8 +1366,9 @@ if (token && !isTestEnv) {
         return;
       }
       const settings = getChatSettings(chatId);
-      await bot.sendMessage(chatId, formatSettingsMessage(settings, { isGroup: isGroupChat(msg.chat) }), htmlOpts({
-        reply_markup: settingsKeyboard(settings, NOTIFY_CATEGORIES),
+      const mode = getChatMode(chatId);
+      await bot.sendMessage(chatId, formatSettingsMessage(settings, { isGroup: isGroupChat(msg.chat), mode }), htmlOpts({
+        reply_markup: settingsKeyboard(settings, NOTIFY_CATEGORIES, { modes: CHAT_MODES, mode }),
       }));
     } catch (error) {
       console.error('Failed to send settings:', error);
@@ -1268,7 +1400,7 @@ if (token && !isTestEnv) {
       return;
     }
 
-    if (action === CALLBACK_TOGGLE) {
+    if (action === CALLBACK_TOGGLE || action === CALLBACK_MODE) {
       try {
         const chat = query.message.chat;
         const { allowed } = await adminGate.canManage({ chat, from: query.from });
@@ -1276,18 +1408,30 @@ if (token && !isTestEnv) {
           await ack('Лише адміністратори групи можуть змінювати налаштування');
           return;
         }
-        const settings = toggleChatSetting(chatId, cacheKey);
-        if (!settings) {
-          await ack('Невідомий параметр');
-          return;
+        let settings;
+        if (action === CALLBACK_MODE) {
+          const chosen = setChatMode(chatId, cacheKey);
+          if (!chosen) {
+            await ack('Невідомий режим');
+            return;
+          }
+          settings = getChatSettings(chatId);
+          await ack(`🎚 Режим: ${CHAT_MODES.find((m) => m.key === chosen)?.label ?? chosen}`);
+        } else {
+          settings = toggleChatSetting(chatId, cacheKey);
+          if (!settings) {
+            await ack('Невідомий параметр');
+            return;
+          }
+          await ack(`${settings[cacheKey] ? '✅ Увімкнено' : '🔕 Вимкнено'}`);
         }
-        await ack(`${settings[cacheKey] ? '✅ Увімкнено' : '🔕 Вимкнено'}`);
+        const mode = getChatMode(chatId);
         await bot
-          .editMessageText(formatSettingsMessage(settings, { isGroup: isGroupChat(chat) }), {
+          .editMessageText(formatSettingsMessage(settings, { isGroup: isGroupChat(chat), mode }), {
             chat_id: chatId,
             message_id: messageId,
             ...HTML,
-            reply_markup: settingsKeyboard(settings, NOTIFY_CATEGORIES),
+            reply_markup: settingsKeyboard(settings, NOTIFY_CATEGORIES, { modes: CHAT_MODES, mode }),
           })
           .catch(() => {});
       } catch (error) {
@@ -1341,6 +1485,7 @@ if (token && !isTestEnv) {
           await ack(result.ok ? `🔔 Підписано: ${region.name}` : 'Підписка вже активна');
         } else {
           const { removed } = unsubscribe(chatId, region.cacheKey);
+          liveMessages?.forget(chatId, region.cacheKey);
           await ack(removed ? `🔕 Підписку скасовано` : 'Підписки не було');
         }
         // Flip the button to match the new state.
@@ -1367,9 +1512,10 @@ if (token && !isTestEnv) {
         let buffer;
         let caption;
         if (region) {
-          const [{ threats, alerts }, geo] = await Promise.all([getNeptunMapData(), getGeoData()]);
-          const fp = dataFingerprint({ threats, alerts });
-          ({ buffer, caption } = await renderRegionFrame(region, { threats, alerts, geo, fp }));
+          const [snap, geo] = await Promise.all([getNeptunMapData(), getGeoData()]);
+          const { threats, alerts } = snap;
+          const fp = dataFingerprint(snap);
+          ({ buffer, caption } = await renderRegionFrame(region, { threats, alerts, geo, fp, stamp: dataStamp(snap) }));
         } else {
           ({ buffer, caption } = await getLiveNeptunMap());
         }
@@ -1433,6 +1579,7 @@ if (token && !isTestEnv) {
     }
 
     alertWatcher.stop();
+    clearInterval(liveFlushTimer);
     eventWatcher?.stop();
     channelPoller?.stop();
     stopStream();
@@ -1445,7 +1592,7 @@ if (token && !isTestEnv) {
     clearTimeout(outboxTimer);
     await writeOutbox();
     // Let any queued subscription/state write land before the process goes away.
-    await Promise.all([flushSubscriptions(), flushAlertState(), flushChatSettings(), nightLog.flush()]);
+    await Promise.all([flushSubscriptions(), flushAlertState(), flushChatSettings(), nightLog.flush(), recorder?.flush()]);
     await closeBrowser();
     console.log('[shutdown] Done');
     process.exit(0);

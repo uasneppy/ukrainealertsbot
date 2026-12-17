@@ -102,6 +102,22 @@ describe('settingsKeyboard', () => {
   });
 });
 
+describe('settingsKeyboard mode row', () => {
+  it('offers the three modes in one row and marks the one in use', async () => {
+    const { settingsKeyboard, CALLBACK_MODE } = await import('../neptun/keyboards.js');
+    const { NOTIFY_CATEGORIES, CHAT_MODES } = await import('../neptun/chatSettings.js');
+    const settings = Object.fromEntries(NOTIFY_CATEGORIES.map((c) => [c.key, true]));
+
+    const markup = settingsKeyboard(settings, NOTIFY_CATEGORIES, { modes: CHAT_MODES, mode: 'max' });
+
+    expect(markup.inline_keyboard).toHaveLength(NOTIFY_CATEGORIES.length + 1);
+    const row = markup.inline_keyboard[0];
+    expect(row.map((btn) => btn.callback_data)).toEqual([`${CALLBACK_MODE}|calm`, `${CALLBACK_MODE}|standard`, `${CALLBACK_MODE}|max`]);
+    expect(row.filter((btn) => btn.text.startsWith('🔘'))).toHaveLength(1);
+    expect(row[2].text).toMatch(/^🔘/);
+  });
+});
+
 describe('night button', () => {
   it('is offered under a region map only when asked for', async () => {
     const { mapKeyboard, CALLBACK_NIGHT } = await import('../neptun/keyboards.js');

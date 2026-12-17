@@ -21,6 +21,10 @@ import {
   getChatThread,
   setChatThread,
   migrateChatSettings,
+  CHAT_MODES,
+  DEFAULT_CHAT_MODE,
+  getChatMode,
+  setChatMode,
 } from '../neptun/chatSettings.js';
 import { stripHtml } from '../neptun/telegramFormat.js';
 
@@ -39,9 +43,28 @@ afterEach(async () => {
 });
 
 describe('chat settings', () => {
-  it('defaults every category to on', () => {
+  it('defaults every category to on, except the ones a chat has to ask for', () => {
     const settings = getChatSettings(42);
-    for (const { key } of NOTIFY_CATEGORIES) expect(settings[key]).toBe(true);
+    for (const { key, defaultOff } of NOTIFY_CATEGORIES) expect(settings[key]).toBe(!defaultOff);
+  });
+
+  // A drone push for every Shahed near a city is noise most chats would mute
+  // the whole bot over; it exists for the ones that ask.
+  it('keeps drone pushes off until a chat switches them on, and remembers that', async () => {
+    expect(getChatSettings(42).drones).toBe(false);
+    expect(toggleChatSetting(42, 'drones')).toMatchObject({ drones: true, alert: true });
+    await flushChatSettings();
+    const stored = JSON.parse(await fs.readFile(getChatSettingsFile(), 'utf8'));
+    expect(stored.chats['42']).toEqual({ drones: true });
+
+    __resetChatSettings();
+    await loadChatSettings();
+    expect(getChatSettings(42).drones).toBe(true);
+
+    expect(toggleChatSetting(42, 'drones')).toMatchObject({ drones: false });
+    await flushChatSettings();
+    const after = JSON.parse(await fs.readFile(getChatSettingsFile(), 'utf8'));
+    expect(after.chats['42']).toBeUndefined();
   });
 
   it('toggles and persists only the overrides', async () => {
@@ -90,7 +113,55 @@ describe('chat settings', () => {
   });
 });
 
+describe('chat mode', () => {
+  it('is standard unless the chat chose otherwise', () => {
+    expect(DEFAULT_CHAT_MODE).toBe('standard');
+    expect(CHAT_MODES.map((m) => m.key)).toEqual(['calm', 'standard', 'max']);
+    expect(getChatMode(5)).toBe('standard');
+  });
+
+  it('is stored as an override, survives a reload, and the default is not stored', async () => {
+    expect(setChatMode(5, 'max')).toBe('max');
+    setChatSetting(5, 'uav', false);
+    await flushChatSettings();
+    const stored = JSON.parse(await fs.readFile(getChatSettingsFile(), 'utf8'));
+    expect(stored.modes).toEqual({ 5: 'max' });
+
+    __resetChatSettings();
+    await loadChatSettings();
+    expect(getChatMode(5)).toBe('max');
+    expect(getChatSettings(5).uav).toBe(false);
+
+    setChatMode(5, 'standard');
+    await flushChatSettings();
+    const after = JSON.parse(await fs.readFile(getChatSettingsFile(), 'utf8'));
+    expect(after.modes).toEqual({});
+  });
+
+  it('rejects an unknown mode and ignores one in the file', async () => {
+    expect(setChatMode(5, 'loud')).toBeNull();
+    expect(getChatMode(5)).toBe('standard');
+    await fs.writeFile(getChatSettingsFile(), JSON.stringify({ version: 1, chats: {}, modes: { 9: 'loud', 8: 'calm' } }), 'utf8');
+    await loadChatSettings();
+    expect(getChatMode(9)).toBe('standard');
+    expect(getChatMode(8)).toBe('calm');
+  });
+
+  it('follows a group to its supergroup id', () => {
+    setChatMode(-1, 'calm');
+    migrateChatSettings(-1, -1001);
+    expect(getChatMode(-1001)).toBe('calm');
+    expect(getChatMode(-1)).toBe('standard');
+  });
+});
+
 describe('formatSettingsMessage', () => {
+  it('names the mode in use and what it means', () => {
+    const text = stripHtml(formatSettingsMessage(getChatSettings(1), { mode: 'calm' }));
+    expect(text).toContain('Режим: спокійний');
+    expect(stripHtml(formatSettingsMessage(getChatSettings(1)))).toContain('Режим: стандартний');
+  });
+
   it('lists every category with its state', () => {
     const text = stripHtml(formatSettingsMessage({ ...getChatSettings(1), kalibr: false }));
     expect(text).toContain('✅ 🔴 Тривога / відбій');

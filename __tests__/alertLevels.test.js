@@ -435,3 +435,20 @@ describe('alertState persists the level', () => {
     expect(await mod.loadAlertState()).toEqual({ 'c:київ': { confirmed: true, at: 3 } });
   });
 });
+
+describe('national caption — time of the data', () => {
+  it('shows when the data was true and warns when it is late or from the backup source', () => {
+    const text = stripHtml(buildNationalReport({
+      alerts: {},
+      date: new Date('2026-12-18T00:20:00Z'),
+      data: { known: true, time: '02:14', lag: 'затримка 3 хв', backup: true },
+    }));
+    expect(text).toContain('⚠️ Дані на 02:14 за Києвом · затримка 3 хв · запасне джерело · © neptun.in.ua');
+    expect(text).not.toContain('02:20');
+  });
+
+  it('keeps the render clock when the data carries no time', () => {
+    const text = stripHtml(buildNationalReport({ alerts: {}, date: new Date('2026-12-18T00:20:00Z') }));
+    expect(text).toContain('🕐 02:20 за Києвом · © neptun.in.ua');
+  });
+});

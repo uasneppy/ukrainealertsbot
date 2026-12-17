@@ -14,6 +14,7 @@ import {
   threatRoute,
   eventPriority,
   formatSubscribeStatus,
+  formatSubscribeTargets,
 } from '../bot.js';
 import { PRIORITY } from '../telegramSender.js';
 import { resolveRegion } from '../neptun/regionResolver.js';
@@ -121,5 +122,28 @@ describe('formatSubscribeStatus', () => {
     const text = stripHtml(formatSubscribeReply({ ok: true, region }, 'київ', '🟢 Зараз тривоги немає.'));
     expect(text.split('\n')[1]).toBe('🟢 Зараз тривоги немає.');
     expect(stripHtml(formatSubscribeReply({ ok: true, region }, 'київ')).split('\n')[1]).toBe('');
+  });
+});
+
+// W17: subscribing mid-raid seeds what is in the air silently, so the reply
+// is the only place the new subscriber can learn of it.
+describe('formatSubscribeTargets', () => {
+  const t = (count = 1) => ({ count });
+
+  it('counts what is in the region and nearby right now, by objects not markers', () => {
+    const text = stripHtml(formatSubscribeTargets({ threatsIn: [t(), t(3)], threatsNear: [t()] }));
+    expect(text).toContain('у регіоні 4');
+    expect(text).toContain('поблизу 1');
+    expect(text).toContain('/map');
+  });
+
+  it('is empty when the sky over the region is clear or there is no fresh data', () => {
+    expect(formatSubscribeTargets({ threatsIn: [], threatsNear: [] })).toBe('');
+    expect(formatSubscribeTargets(null)).toBe('');
+  });
+
+  it('is part of the subscribe reply when given', () => {
+    const reply = formatSubscribeReply({ ok: true, region: { name: 'Київ' } }, 'київ', '🟢 Зараз тривоги немає.', '⚠️ цілі');
+    expect(reply).toContain('⚠️ цілі');
   });
 });

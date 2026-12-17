@@ -15,6 +15,10 @@
  *     server restart without FIN) never emit 'close', so without this the
  *     in-memory state silently freezes and the bot serves outdated maps.
  *   - streamAgeMs() exposes freshness so consumers can fall back to REST.
+ *   - A lost connection withdraws hasSnapshot() until the next full snapshot:
+ *     whatever was upserted or removed during the gap never arrives, so the
+ *     state in memory is a picture from before it, and the new socket's first
+ *     heartbeat would otherwise make that picture look seconds old.
  *   - onUpdate() notifies listeners the moment live state changes, so the alert
  *     watcher can react in ~seconds instead of waiting for its next poll.
  */
@@ -44,6 +48,10 @@ let _ws = null;
 let _started = false;
 let _stopped = false;
 let _receivedSnapshot = false;
+// Set when a connection is lost; cleared only by a full `snapshot`.
+let _awaitingSnapshot = false;
+let _awaitingSince = 0;
+let _awaitingWarned = false;
 let _lastTrafficAt = 0; // wall-clock ms of the last WS traffic (message or pong)
 let _watchdogTimer = null;
 let _reconnectTimer = null;
@@ -61,12 +69,34 @@ export function getState(now = Date.now()) {
 
 /** True once the stream has delivered at least one authoritative state message. */
 export function hasSnapshot() {
+  if (_awaitingSnapshot) return false;
   return (
     _receivedSnapshot ||
     _threats.size > 0 ||
     _alerts.raions.length > 0 ||
     _alerts.oblasts.length > 0
   );
+}
+
+/** True between a lost connection and the snapshot that makes the state whole again. */
+export function awaitingSnapshot() {
+  return _awaitingSnapshot;
+}
+
+/**
+ * The state stops being trusted the moment the socket is gone. The targets
+ * stay in memory (the snapshot replaces them), but nobody is told they are
+ * current: liveState.js reads REST instead, which is the authority anyway.
+ */
+function connectionLost() {
+  if (!_receivedSnapshot && _threats.size === 0 && _alerts.raions.length === 0 && _alerts.oblasts.length === 0) {
+    return; // nothing was ever vouched for
+  }
+  if (!_awaitingSnapshot) {
+    _awaitingSince = Date.now();
+    _awaitingWarned = false;
+  }
+  _awaitingSnapshot = true;
 }
 
 /** Milliseconds since the last WebSocket traffic; Infinity if none yet. */
@@ -110,6 +140,7 @@ function handleMessage(raw) {
   switch (msg.type) {
     case 'snapshot': {
       _receivedSnapshot = true;
+      _awaitingSnapshot = false;
       _threats.clear();
       for (const t of msg.data?.threats ?? []) {
         if (t?.id) _threats.set(t.id, t);
@@ -162,6 +193,7 @@ function connect() {
   });
 
   _ws.on('close', (code, reason) => {
+    connectionLost();
     console.log(
       `[neptun-stream] Disconnected (${code}). Reconnecting in ${_reconnectDelay / 1000}s…`
     );
@@ -182,6 +214,12 @@ function connect() {
  */
 function watchdogTick() {
   if (!_ws || _ws.readyState !== WebSocket.OPEN) return; // reconnect logic owns other states
+  if (_awaitingSnapshot && !_awaitingWarned && Date.now() - _awaitingSince > STALE_AFTER_MS) {
+    // Not a failure by itself — REST carries the bot meanwhile — but worth a
+    // line: it means the server no longer opens a connection with a snapshot.
+    _awaitingWarned = true;
+    console.warn('[neptun-stream] Reconnected but no snapshot yet — stream state stays untrusted, REST is used');
+  }
   const age = streamAgeMs();
   if (age > STALE_AFTER_MS) {
     console.warn(
@@ -236,7 +274,11 @@ export function stopStream() {
 /** Test hooks — not used by production code paths. */
 export const __testables = {
   handleMessage,
+  connectionLost,
   reset() {
+    _awaitingSnapshot = false;
+    _awaitingSince = 0;
+    _awaitingWarned = false;
     _threats.clear();
     _alerts.raions = [];
     _alerts.oblasts = [];

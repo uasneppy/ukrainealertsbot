@@ -132,3 +132,24 @@ describe('API data age', () => {
     expect(formatStatusReport({ ...base, apiDataAgeMs: 300_000 })).toContain('🟠 NEPTUN API: відповідає (280 мс), дані 300 с тому');
   });
 });
+
+describe('formatStatusReport — the clocks and the socket after a reconnect', () => {
+  it('says nothing about the clock while it agrees with NEPTUN', () => {
+    expect(formatStatusReport({ ...base, clockSkewMs: 4_000 })).not.toContain('Годинник');
+  });
+
+  it('names a server clock that runs ahead, because ages are corrected by it', () => {
+    const text = formatStatusReport({ ...base, clockSkewMs: 185_000 });
+    expect(text).toContain('🟠 Годинник сервера: спішить на 3 хв 5 с відносно NEPTUN');
+  });
+
+  it('names a server clock that runs behind', () => {
+    const text = formatStatusReport({ ...base, clockSkewMs: -45_000 });
+    expect(text).toContain('🟠 Годинник сервера: відстає на 45 с відносно NEPTUN');
+  });
+
+  it('shows a reconnected socket as waiting for its snapshot, not as dead', () => {
+    const text = formatStatusReport({ ...base, streamConnected: false, streamAwaitingSnapshot: true });
+    expect(text).toContain('🟠 NEPTUN потік: перепідключено, чекає повного знімка');
+  });
+});

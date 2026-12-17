@@ -37,13 +37,25 @@
  *     After one announcement the same kind of advisory for the same region is
  *     silent for advisoryQuietMs, however many ids it goes through.
  *
+ *  6. Time, not kilometres. A target is "approaching" when it is expected in
+ *     the region within the minutes its type allows (kinematics.js) — or, as
+ *     before, when it is close and heading this way. The old distance rule is
+ *     kept beside the new one: an estimate may only ever warn earlier.
+ *  7. Silence is not calm. When the data has been gone for a while and a
+ *     region has an alert or a target, people are told once that the bot is
+ *     blind — and once more when it can see again.
+ *
  * Dependencies are injected so the whole thing is testable without a socket.
  */
 
-import { buildRegionStatus, fmtKyivTime, formatDistance } from './regionContext.js';
+import { buildRegionStatus, fmtKyivTime, formatDistance, findOblastFeature } from './regionContext.js';
 import { subscribedRegions } from './subscriptions.js';
-import { ALERT_LEVEL_EMOJI, ALERT_LEVEL_WORDS, maxAlertLevel } from './threatMeta.js';
+import { ALERT_LEVEL_EMOJI, ALERT_LEVEL_WORDS, THREAT_EMOJI, maxAlertLevel } from './threatMeta.js';
 import { esc, b, i } from './telegramFormat.js';
+import {
+  typicalSpeedKmh, etaThresholdMin, etaToCircle, etaToFeature, estimatePosition, formatEta,
+} from './kinematics.js';
+import { linkTracks } from './trackLinking.js';
 
 /** Alert start: announced as soon as it is observed. */
 export const DEFAULT_CONFIRM_ON_MS = 0;
@@ -111,6 +123,37 @@ export const DEFAULT_ADVISORY_QUIET_MS = 30 * 60 * 1000;
 export const DEFAULT_KAB_OBLAST_QUIET_MS = 10 * 60 * 1000;
 /** A "near" target this far or closer, and approaching, is worth announcing. */
 export const DEFAULT_LIVE_ALERT_KM = 120;
+/**
+ * A ballistic missile this far or closer, and not flying away, is announced
+ * at once: at its speed 400 km is about four minutes, and by the time it is
+ * within the usual 120 km there is under a minute left.
+ */
+export const DEFAULT_BALLISTIC_KM = 400;
+/**
+ * While a target is in or close to a region, its all-clear must hold this
+ * long instead of the usual confirmOffMs: an alert lifted with a missile still
+ * overhead is the case where a flapping feed costs the most.
+ */
+export const DEFAULT_CONFIRM_OFF_THREAT_MS = 90_000;
+/**
+ * How long the feed must be unreadable before people in an affected region
+ * are told. The snapshot source already refuses data older than 45 s, so the
+ * message goes out after roughly a minute and a half without real data.
+ */
+export const DEFAULT_DATA_LOST_MS = 45_000;
+/** Drone types that get the opt-in "drone close by" notifications. */
+export const DEFAULT_DRONE_TYPES = ['uav', 'fpv', 'recon'];
+/** A drone this close to a city is "here", whatever its course. */
+export const DEFAULT_DRONE_KM = 25;
+/** Drone notifications for one region are at most this frequent; the rest is batched. */
+export const DEFAULT_DRONE_QUIET_MS = 3 * 60_000;
+/** A target absent from the data this long is shown as gone on a live message. */
+export const DEFAULT_LIVE_GONE_MS = 45_000;
+/** The "maximum" chat mode hears about a target at this multiple of the usual lead time. */
+const FAR_FACTOR = 2;
+/** An advisory this far outside the region is still offered: to everyone / to "maximum" only. */
+const ADVISORY_NEAR_KM = 30;
+const ADVISORY_FAR_KM = 100;
 /** Heading within this many degrees of the region counts as "approaching". */
 const APPROACH_CONE_DEG = 60;
 
@@ -134,8 +177,28 @@ const regionLevel = (status, known = null) => {
  * Later stages of the same target are news, earlier ones are not: an
  * area-only warning that gets a position ('area' → 'near'/'in') tells people
  * where it is; the reverse tells them nothing new.
+ *   area  the feed names only the oblast
+ *   far   on course, further out than the usual lead time ("maximum" mode only)
+ *   near  expected within the lead time, or close and heading this way
+ *   dest  the feed's point is inside the region, but it is where the target
+ *         is *heading* — "курсом на Обухів" is not "над Обухів"
+ *   in    reported inside the region
  */
-const STAGE_RANK = { area: 1, near: 2, in: 3 };
+const STAGE_RANK = { area: 1, far: 2, near: 3, dest: 4, in: 5 };
+const rankOf = (stage) => STAGE_RANK[stage] ?? 0;
+const DRONE_RANK = { near: 1, in: 2 };
+
+/**
+ * Which chat modes hear about an event (chatSettings.js): 'calm' events go to
+ * everyone, 'standard' to standard and maximum, 'max' to maximum only.
+ * Whatever is already in the region, and anything ballistic, is never
+ * filtered out by a mode.
+ */
+const tierOf = (stage, threat) => {
+  if (stage === 'far') return 'max';
+  if (stage === 'in' || stage === 'dest' || stage === 'area' || threat.type === 'ballistic') return 'calm';
+  return 'standard';
+};
 
 /** True when a nearby target is heading roughly toward the region. */
 function isApproaching(threat) {
@@ -148,13 +211,17 @@ function isApproaching(threat) {
   return angle <= APPROACH_CONE_DEG;
 }
 
+const countOf = (threats) => threats.reduce((n, threat) => n + (threat.count ?? 1), 0);
+
 export function createAlertWatcher({
   getSnapshot,
   getGeo,
   notify,
+  onLive = null,
   listRegions = subscribedRegions,
   confirmOnMs = DEFAULT_CONFIRM_ON_MS,
   confirmOffMs = DEFAULT_CONFIRM_OFF_MS,
+  confirmOffThreatMs = DEFAULT_CONFIRM_OFF_THREAT_MS,
   intervalMs = DEFAULT_INTERVAL_MS,
   minTickGapMs = DEFAULT_MIN_TICK_GAP_MS,
   initialStates = null,
@@ -165,7 +232,14 @@ export function createAlertWatcher({
   kabOblastQuietMs = DEFAULT_KAB_OBLAST_QUIET_MS,
   liveAlertTypes = DEFAULT_LIVE_ALERT_TYPES,
   liveAlertKm = DEFAULT_LIVE_ALERT_KM,
+  ballisticKm = DEFAULT_BALLISTIC_KM,
   advisoryQuietMs = DEFAULT_ADVISORY_QUIET_MS,
+  droneTypes = DEFAULT_DRONE_TYPES,
+  droneKm = DEFAULT_DRONE_KM,
+  droneQuietMs = DEFAULT_DRONE_QUIET_MS,
+  dataLostMs = DEFAULT_DATA_LOST_MS,
+  trackLinking = false,
+  liveGoneMs = DEFAULT_LIVE_GONE_MS,
   now = () => Date.now(),
 } = {}) {
   if (typeof getSnapshot !== 'function') throw new Error('getSnapshot is required');
@@ -173,13 +247,18 @@ export function createAlertWatcher({
   if (typeof notify !== 'function') throw new Error('notify is required');
 
   const prioritySet = new Set(liveAlertTypes);
+  // A type the operator made a priority target is announced as one, not twice.
+  const droneSet = new Set(droneTypes.filter((type) => !prioritySet.has(type)));
   /**
    * cacheKey → { confirmedLevel, candidateLevel, candidateSince, peak,
-   *              threats: Map<id, { stage, lastSeenAt }>,
+   *              threats: Map<id, { stage, lastSeenAt, … }>,
+   *              drones: Map<id, { stage, lastSeenAt }>,
    *              advisories: Set<id>, advisoryAt: Map<type, epoch ms> }
    * Levels are 'off' | 'yellow' | 'red'; `peak` is the highest confirmed level
    * of the alert now running (null when none), so its відбій can be routed to
-   * the chats that heard about it.
+   * the chats that heard about it. A threat's `stage` is the highest stage
+   * people were told about (or that was on the board when the region was
+   * first seen) — null for a target recorded but never announced.
    */
   const states = new Map();
   let timer = null;
@@ -193,6 +272,67 @@ export function createAlertWatcher({
    * state from before the restart.
    */
   let bootReconciled = false;
+  /** When the feed first came back empty, and which regions were told so. */
+  let dataLostSince = null;
+  let dataLostTold = null;
+
+  /** How far out a given threat is still worth looking at (see buildRegionStatus). */
+  const reachKm = (threat) => {
+    const type = String(threat?.type ?? '').toLowerCase();
+    if (!prioritySet.has(type)) return 0;
+    if (type === 'ballistic') return ballisticKm;
+    const lead = (typicalSpeedKmh(threat) * etaThresholdMin(type, FAR_FACTOR)) / 60;
+    return Math.min(500, Math.max(liveAlertKm * 1.5, lead + 70));
+  };
+
+  /**
+   * Minutes until a target reaches the region: from its reported position,
+   * and from where it probably is by now when the report is not fresh. The
+   * sooner of the two wins — an estimate may bring a warning forward, never
+   * push it back.
+   */
+  function arrival(threat, region, feature, feedNow, ringKm = null) {
+    if (threat.destination || threat.areaOnly || !Number.isFinite(threat.heading)) return null;
+    const speed = typicalSpeedKmh(threat);
+    const reach = region.kind === 'city'
+      ? (p) => etaToCircle(p, region, ringKm ?? region.radiusKm ?? 60, speed)
+      : (p) => etaToFeature(p, feature, speed);
+    const reported = reach(threat);
+    const guess = estimatePosition(threat, feedNow);
+    const estimated = guess.estimated ? reach({ lat: guess.lat, lon: guess.lon, heading: threat.heading }) : null;
+    if (estimated && Number.isFinite(estimated.minutes) && (!reported || estimated.minutes < reported.minutes)) {
+      return { minutes: estimated.minutes, estimated: true };
+    }
+    return reported && Number.isFinite(reported.minutes) ? { minutes: reported.minutes, estimated: false } : null;
+  }
+
+  /** The strongest stage each high-priority target is at for this region. */
+  function stageTargets(status, region, feature, feedNow) {
+    const byId = new Map();
+    const consider = (threat, stage, extra = {}) => {
+      // Advisories are handled by trackAdvisories: an approach cone and a
+      // distance mean nothing for a warning about a place.
+      if (!threat?.id || !prioritySet.has(threat.type) || threat.nature === 'advisory') return;
+      const prev = byId.get(threat.id);
+      if (!prev || STAGE_RANK[stage] > STAGE_RANK[prev.stage]) byId.set(threat.id, { threat, stage, ...extra });
+    };
+    for (const threat of status.threatsIn) consider(threat, threat.destination ? 'dest' : 'in');
+    for (const threat of [...status.threatsNear, ...(status.threatsFar ?? [])]) {
+      if (!threat?.id || !prioritySet.has(threat.type) || threat.nature === 'advisory') continue;
+      const approaching = isApproaching(threat);
+      const eta = threat.stale ? null : arrival(threat, region, feature, feedNow);
+      const extra = eta ? { etaMin: eta.minutes, estimated: eta.estimated } : {};
+      const lead = etaThresholdMin(threat.type);
+      if (threat.distanceKm <= liveAlertKm && approaching) consider(threat, 'near', extra);
+      else if (eta && eta.minutes <= lead) consider(threat, 'near', extra);
+      else if (threat.type === 'ballistic' && threat.distanceKm <= ballisticKm && approaching) consider(threat, 'near', extra);
+      else if ((eta && eta.minutes <= lead * FAR_FACTOR) || (threat.distanceKm <= liveAlertKm * 1.5 && approaching)) {
+        consider(threat, 'far', extra);
+      }
+    }
+    for (const threat of status.threatsArea ?? []) consider(threat, 'area');
+    return byId;
+  }
 
   /**
    * Reconciles the tracked high-priority threats for a region against the
@@ -200,38 +340,53 @@ export function createAlertWatcher({
    * current set silently (first tick / restart) so nothing already in the sky
    * is re-announced.
    *
-   * @returns {Array<{ stage: 'area'|'near'|'in', threat: object }>}
+   * @returns {Array<{ stage: string, threat: object, tier: string, etaMin?: number, estimated?: boolean }>}
    */
-  function trackThreats(tracked, status, seeding, t) {
-    // Keep the strongest stage per id ("in" over "near" over "area").
-    const byId = new Map();
-    const consider = (threat, stage) => {
-      // Advisories are handled by trackAdvisories: an approach cone and a
-      // distance mean nothing for a warning about a place.
-      if (!threat?.id || !prioritySet.has(threat.type) || threat.nature === 'advisory') return;
-      const prev = byId.get(threat.id);
-      if (!prev || STAGE_RANK[stage] > STAGE_RANK[prev.stage]) byId.set(threat.id, { threat, stage });
-    };
-    for (const threat of status.threatsIn) consider(threat, 'in');
-    for (const threat of status.threatsNear) {
-      if (threat.distanceKm <= liveAlertKm && isApproaching(threat)) consider(threat, 'near');
+  function trackThreats(tracked, byId, seeding, t, feedIds) {
+    if (trackLinking && !seeding) {
+      // A track re-issued under a new id carries on as the old one, so it is
+      // not "a new missile" (see trackLinking.js for how strict the match is).
+      const appeared = [...byId.values()].filter(({ threat }) => !tracked.has(threat.id)).map(({ threat }) => threat);
+      const vanished = [...tracked].filter(([id]) => !feedIds.has(id)).map(([id, entry]) => ({ id, ...entry }));
+      if (appeared.length && vanished.length) {
+        for (const [newId, oldId] of linkTracks({ vanished, appeared, now: t })) {
+          tracked.set(newId, tracked.get(oldId));
+          tracked.delete(oldId);
+        }
+      }
     }
-    for (const threat of status.threatsArea ?? []) consider(threat, 'area');
 
     const events = [];
-    for (const [id, { threat, stage }] of byId) {
-      const prev = tracked.get(id);
+    for (const [id, { threat, stage, etaMin, estimated }] of byId) {
+      let entry = tracked.get(id);
+      if (!entry) {
+        entry = { stage: null, announcedAt: null };
+        tracked.set(id, entry);
+      }
+      Object.assign(entry, {
+        lastSeenAt: t, current: stage, type: threat.type, title: threat.title,
+        lat: threat.lat, lon: threat.lon, heading: threat.heading,
+      });
+      const rises = STAGE_RANK[stage] > rankOf(entry.stage);
+      if (seeding) {
+        // Record silently the first time we see the region.
+        if (rises) entry.stage = stage;
+        continue;
+      }
+      // A track no source has updated for a while is old news: it may already
+      // be down. It is not announced — and not marked as announced either, so
+      // if a source picks it up again it is still news then.
+      if (threat.stale) continue;
       // The stage only ever rises: a target is news when it appears and when
       // it gets closer, never again for flickering back to a stage it already
       // reached (gone from one read, a heading that swung out of the cone).
-      const best = prev && STAGE_RANK[prev.stage] >= STAGE_RANK[stage] ? prev.stage : stage;
-      tracked.set(id, { stage: best, lastSeenAt: t });
-      if (seeding) continue; // record silently the first time we see the region
-      // A track no source has updated for a while is old news: it may already
-      // be down. Recorded (so it can't fire later either), never announced.
-      if (threat.stale) continue;
-      if (!prev) events.push({ stage, threat });                                     // appeared
-      else if (STAGE_RANK[stage] > STAGE_RANK[prev.stage]) events.push({ stage, threat }); // located / entered
+      if (!rises) continue;
+      entry.stage = stage;
+      entry.announcedAt ??= t;
+      events.push({
+        stage, threat, tier: tierOf(stage, threat),
+        ...(Number.isFinite(etaMin) ? { etaMin, estimated: estimated === true } : {}),
+      });
     }
     // A track gone long enough has passed or been shot down; only then is its
     // id forgotten (see DEFAULT_THREAT_FORGET_MS).
@@ -242,39 +397,211 @@ export function createAlertWatcher({
   }
 
   /**
-   * Advisories that apply to the region: a warning positioned inside it (an
-   * oblast-wide risk is placed at the oblast; a city one at the city). Nearby
-   * advisories are ignored — a ballistic risk for Kharkiv is not news in Sumy.
-   * Announced once per type per quiet window, regardless of how many track
-   * ids the feed issues for it; the id set is still recorded so the same track
-   * is never considered twice.
-   *
-   * @returns {Array<{ threat: object }>}
+   * Drones close to the region, for chats that asked to hear about them.
+   * Deliberately narrow — a drone within droneKm of a city or inside an
+   * oblast, or minutes away on a known course — because during a mass raid
+   * there are dozens in the air and almost none of them is yours.
    */
-  function trackAdvisories(state, status, seeding, t) {
+  function trackDrones(state, status, region, feature, seeding, t, feedNow) {
+    if (!droneSet.size) return [];
+    const byId = new Map();
+    const consider = (threat, stage, extra = {}) => {
+      const prev = byId.get(threat.id);
+      if (!prev || DRONE_RANK[stage] > DRONE_RANK[prev.stage]) byId.set(threat.id, { threat, stage, ...extra });
+    };
+    const isDrone = (threat) => threat?.id && droneSet.has(threat.type) && threat.nature !== 'advisory' && !threat.destination;
+    const city = region.kind === 'city';
+    for (const threat of status.threatsIn) {
+      if (!isDrone(threat)) continue;
+      if (!city || threat.distanceKm <= droneKm) consider(threat, 'in');
+    }
+    for (const threat of city ? [...status.threatsIn, ...status.threatsNear] : status.threatsNear) {
+      if (!isDrone(threat) || byId.has(threat.id)) continue;
+      const eta = threat.stale ? null : arrival(threat, region, feature, feedNow, city ? droneKm : null);
+      if (eta && eta.minutes <= etaThresholdMin(threat.type)) consider(threat, 'near', { etaMin: eta.minutes, estimated: eta.estimated });
+      else if (!city && threat.distanceKm <= droneKm && isApproaching(threat)) consider(threat, 'near');
+    }
+
+    const fresh = [];
+    for (const [id, { threat, stage, etaMin, estimated }] of byId) {
+      let entry = state.drones.get(id);
+      if (!entry) {
+        entry = { stage: null };
+        state.drones.set(id, entry);
+      }
+      entry.lastSeenAt = t;
+      const rises = DRONE_RANK[stage] > (DRONE_RANK[entry.stage] ?? 0);
+      if (seeding) {
+        if (rises) entry.stage = stage;
+        continue;
+      }
+      if (threat.stale || !rises) continue;
+      entry.stage = stage;
+      fresh.push({ stage, threat, tier: 'standard', ...(Number.isFinite(etaMin) ? { etaMin, estimated: estimated === true } : {}) });
+    }
+    for (const [id, entry] of [...state.drones]) {
+      if (!byId.has(id) && t - entry.lastSeenAt > threatForgetMs) state.drones.delete(id);
+    }
+
+    // One message per quiet window. What arrives inside the window is held and
+    // sent when it ends — by the clock, not by the next drone — and a held
+    // drone that has left the data by then is not news any more.
+    state.droneHeld ??= new Map();
+    for (const event of fresh) state.droneHeld.set(event.threat.id, event);
+    for (const [id, event] of [...state.droneHeld]) {
+      const cur = byId.get(id);
+      if (!cur) state.droneHeld.delete(id);
+      else state.droneHeld.set(id, { ...event, threat: cur.threat });
+    }
+    if (!state.droneHeld.size) return [];
+    if (state.droneAt != null && droneQuietMs > 0 && t - state.droneAt < droneQuietMs) return [];
+    state.droneAt = t;
+    const events = [...state.droneHeld.values()];
+    state.droneHeld = new Map();
+    return events;
+  }
+
+  /**
+   * Advisories that apply to the region: a warning positioned inside it (an
+   * oblast-wide risk is placed at the oblast; a city one at the city), or
+   * just outside it — «загроза балістики» for the neighbouring oblast is
+   * offered too, marked as nearby, further out only to chats in "maximum"
+   * mode. Announced once per type per quiet window, regardless of how many
+   * track ids the feed issues for it; the id set is still recorded so the
+   * same track is never considered twice.
+   *
+   * @returns {Array<{ threat: object, tier: string, nearby?: boolean }>}
+   */
+  function trackAdvisories(state, status, region, seeding, t) {
     const events = [];
     const seen = new Set();
-    for (const threat of status.threatsIn) {
-      if (!threat?.id || threat.nature !== 'advisory' || !prioritySet.has(threat.type)) continue;
+    const isAdvisory = (threat) => threat?.id && threat.nature === 'advisory' && prioritySet.has(threat.type);
+    const offer = (threat, key, tier, blockedBy, extra = {}) => {
       seen.add(threat.id);
       const known = state.advisories.has(threat.id);
       state.advisories.add(threat.id);
-      if (known) continue;
+      // Whatever is on the board when the region is first seen was announced
+      // before (or is history): its ids are recorded, and nothing else. The
+      // quiet window is not started — nothing shows a message went out, and a
+      // window started on a guess silenced the next real warning for half an
+      // hour after every restart.
+      if (known || seeding) return;
       // "Never announced" must not read as "announced at epoch 0": with a
       // small clock that would look like inside the quiet window.
-      const last = state.advisoryAt.get(threat.type);
-      if (seeding || (last != null && t - last < advisoryQuietMs)) {
-        // Seeding: whatever is on the board at boot was already announced (or
-        // is history). Either way the quiet window starts now, so a re-issued
-        // id a minute after a restart is not a second warning.
-        if (seeding) state.advisoryAt.set(threat.type, t);
-        continue;
-      }
-      state.advisoryAt.set(threat.type, t);
-      events.push({ threat });
+      if (blockedBy.some((k) => state.advisoryAt.has(k) && t - state.advisoryAt.get(k) < advisoryQuietMs)) return;
+      state.advisoryAt.set(key, t);
+      events.push({ threat, tier, ...extra });
+    };
+    for (const threat of status.threatsIn) {
+      if (isAdvisory(threat)) offer(threat, threat.type, 'calm', [threat.type]);
+    }
+    for (const threat of status.threatsNear) {
+      if (!isAdvisory(threat)) continue;
+      const gapKm = region.kind === 'city' ? threat.distanceKm - (region.radiusKm ?? 60) : threat.distanceKm;
+      if (gapKm > ADVISORY_FAR_KM) continue;
+      const tier = gapKm <= ADVISORY_NEAR_KM ? 'standard' : 'max';
+      // Silent after the same warning for the region itself, or for the same band.
+      offer(threat, `${threat.type}:${tier}`, tier, [threat.type, `${threat.type}:${tier}`, `${threat.type}:standard`], { nearby: true });
     }
     for (const id of [...state.advisories]) if (!seen.has(id)) state.advisories.delete(id);
     return events;
+  }
+
+  /** Live, tracked objects still in or closing on the region — for the all-clear. */
+  function targetsAround(status) {
+    const real = (threat) => !threat.stale && threat.nature !== 'advisory';
+    return {
+      inRegion: countOf(status.threatsIn.filter((threat) => real(threat) && !threat.destination)),
+      near: countOf(status.threatsNear.filter((threat) => real(threat) && threat.distanceKm <= liveAlertKm && isApproaching(threat))),
+    };
+  }
+
+  /**
+   * What became of the targets people were told about, for a message kept up
+   * to date (liveMessages.js): still coming, passed, or gone from the data.
+   * "Gone" is exactly that — the feed stopped listing it — never "shot down".
+   */
+  function reportLive(state, byId, status, region, chatIds, t, feedIds) {
+    if (typeof onLive !== 'function') return;
+    const listed = new Map();
+    for (const threat of [...status.threatsIn, ...status.threatsNear, ...(status.threatsFar ?? []), ...(status.threatsArea ?? [])]) {
+      if (threat?.id) listed.set(threat.id, threat);
+    }
+    const targets = [];
+    for (const [id, entry] of state.threats) {
+      if (entry.announcedAt == null) continue;
+      const cur = byId.get(id);
+      const threat = cur?.threat ?? listed.get(id) ?? null;
+      if (threat) Object.assign(entry, { name: threat.name, emoji: threat.emoji, count: threat.count, listedAt: t });
+      else if (feedIds.has(id)) entry.listedAt = t;
+      const lastListed = Math.max(entry.listedAt ?? 0, entry.lastSeenAt ?? 0);
+      let condition = 'active';
+      if (!cur && feedIds.has(id)) {
+        // Still in the feed, no longer inbound: outside the region and either
+        // out of range or on a known course that points away.
+        const inside = threat && (threat.inRegion || threat.areaOnly);
+        if (!threat || (!inside && Number.isFinite(threat.heading) && !isApproaching(threat))) condition = 'passed';
+      } else if (!cur && t - lastListed > liveGoneMs) {
+        condition = 'gone';
+      }
+      targets.push({
+        id,
+        type: entry.type,
+        name: entry.name ?? threat?.name ?? '',
+        emoji: entry.emoji ?? threat?.emoji ?? '',
+        count: entry.count ?? 1,
+        stage: cur?.stage ?? entry.stage,
+        state: condition,
+        ...(cur && Number.isFinite(cur.etaMin) ? { etaMin: cur.etaMin, estimated: cur.estimated === true } : {}),
+        distanceKm: threat && !threat.inRegion ? threat.distanceKm : null,
+        direction: threat?.direction ?? '',
+        locality: threat?.locality ?? '',
+        destination: threat?.destination === true,
+      });
+    }
+    if (!targets.length && !state.liveOpen) return;
+    state.liveOpen = targets.length > 0;
+    try {
+      onLive({ region, chatIds, targets, at: t });
+    } catch (err) {
+      console.error(`[alert-watcher] onLive failed for ${region.name}:`, err?.message ?? err);
+    }
+  }
+
+  async function deliver(announced) {
+    for (const event of announced) {
+      try {
+        await notify(event);
+      } catch (err) {
+        const where = event.region?.name ?? event.kind;
+        console.error(`[alert-watcher] notify failed for ${where}:`, err?.message ?? err);
+      }
+    }
+  }
+
+  /**
+   * The feed is unreadable. Nothing can be announced from it — but if that
+   * lasts, the people who are in the middle of something (an alert running, a
+   * target that was on its way) must not take the silence for calm.
+   */
+  async function dataGap(regions, t) {
+    dataLostSince ??= t;
+    const announced = [];
+    if (!dataLostTold && dataLostMs > 0 && t - dataLostSince >= dataLostMs) {
+      const affected = regions.filter(({ region }) => {
+        const state = states.get(region.cacheKey);
+        if (!state) return false;
+        if (state.confirmedLevel !== 'off') return true;
+        // A target that was in the data right up to when it went away.
+        return [...state.threats.values()].some((entry) => dataLostSince - entry.lastSeenAt <= 60_000);
+      });
+      if (affected.length) {
+        dataLostTold = new Set(affected.map(({ region }) => region.cacheKey));
+        announced.push({ kind: 'data', state: 'lost', regions: affected, since: dataLostSince });
+      }
+    }
+    await deliver(announced);
+    return { skipped: 'stale', announced };
   }
 
   async function runTick() {
@@ -285,17 +612,30 @@ export function createAlertWatcher({
       // a відбій for an alert it left hours ago.
       states.clear();
       bootReconciled = true;
+      dataLostSince = null;
+      dataLostTold = null;
       return { skipped: 'no-subscribers', announced: [] };
     }
 
     const snapshot = await getSnapshot();
-    if (!snapshot) return { skipped: 'stale', announced: [] };
+    if (!snapshot) return dataGap(regions, now());
 
     const geo = await getGeo();
     const t = now();
+    // The feed's own clock, for judging how old a report is (liveState.js
+    // measures the difference; 0 when it couldn't).
+    const feedNow = t - (Number.isFinite(snapshot.skewMs) ? snapshot.skewMs : 0);
+    const feedIds = new Set((snapshot.threats ?? []).map((threat) => threat?.id).filter((id) => id != null));
     const announced = [];
     const useInitial = !bootReconciled;
     bootReconciled = true;
+
+    if (dataLostTold) {
+      const back = regions.filter(({ region }) => dataLostTold.has(region.cacheKey));
+      if (back.length) announced.push({ kind: 'data', state: 'restored', regions: back, since: dataLostSince });
+    }
+    dataLostSince = null;
+    dataLostTold = null;
 
     // Same reasoning per region: an unsubscribed region's state is dropped,
     // so its next subscriber starts from what is true then.
@@ -308,7 +648,9 @@ export function createAlertWatcher({
         threats: snapshot.threats ?? [],
         alerts: snapshot.alerts ?? {},
         geo,
+        reachKm,
       });
+      const feature = region.kind === 'oblast' ? findOblastFeature(geo, region.geoKey) : null;
       let state = states.get(region.cacheKey);
       const seeding = !state;
       const current = regionLevel(status, state && state.confirmedLevel !== 'off' ? state.confirmedLevel : null);
@@ -354,6 +696,7 @@ export function createAlertWatcher({
           candidateSince: t,
           peak: seeded === 'off' ? null : seeded,
           threats: new Map(),
+          drones: new Map(),
           advisories: new Set(),
           advisoryAt: new Map(),
         };
@@ -389,59 +732,78 @@ export function createAlertWatcher({
           state.candidateSince = t;
         }
         const rising = LEVEL_RANK[state.candidateLevel] > LEVEL_RANK[state.confirmedLevel];
-        const requiredHoldMs = rising ? confirmOnMs : confirmOffMs;
+        // A відбій (or red → yellow) with a target still in or closing on the
+        // region holds longer: that is when a flapping feed costs the most.
+        const around = rising ? null : targetsAround(status);
+        const busy = around && around.inRegion + around.near > 0;
+        const requiredHoldMs = rising ? confirmOnMs : busy ? Math.max(confirmOffMs, confirmOffThreatMs) : confirmOffMs;
         if (state.candidateLevel !== state.confirmedLevel && t - state.candidateSince >= requiredHoldMs) {
           const previous = state.confirmedLevel;
           const next = state.candidateLevel;
           state.confirmedLevel = next;
           if (next !== 'off') state.peak = maxAlertLevel(previous === 'off' ? null : state.peak, next);
           record(next);
-          announce(previous, next);
+          // What is still in the air goes into the відбій itself.
+          announce(previous, next, next === 'off' && busy ? { remaining: around } : {});
           if (next === 'off') state.peak = null;
         }
       }
 
       // ── Live threat events (missiles / ballistics / …) ──
-      let events = trackThreats(state.threats, status, seeding, t);
+      const byId = stageTargets(status, region, feature, feedNow);
+      let events = trackThreats(state.threats, byId, seeding, t, feedIds);
       let heldKab = 0;
-      if (region.kind === 'oblast' && kabOblastQuietMs > 0 && events.some((e) => e.threat.type === 'kab')) {
+      if (region.kind === 'oblast' && kabOblastQuietMs > 0) {
         // Counted by target, not by event: a KAB already announced that only
         // gets located more precisely is not another bomb.
         const kabs = events.filter((e) => e.threat.type === 'kab');
         state.kabAnnounced ??= new Set();
         state.kabHeld ??= new Map();
         if (state.kabAt != null && t - state.kabAt < kabOblastQuietMs) {
+          const pass = new Set();
           for (const e of kabs) {
-            if (!state.kabAnnounced.has(e.threat.id)) state.kabHeld.set(e.threat.id, e.threat.count ?? 1);
+            if (state.kabAnnounced.has(e.threat.id)) continue;
+            if (e.stage === 'in' || e.stage === 'dest') {
+              // A new bomb already located over the oblast is not held back:
+              // that one is somebody's, and ten minutes is its whole flight.
+              pass.add(e.threat.id);
+              state.kabAnnounced.add(e.threat.id);
+              state.kabHeld.delete(e.threat.id);
+            } else {
+              state.kabHeld.set(e.threat.id, e.threat.count ?? 1);
+            }
           }
-          events = events.filter((e) => e.threat.type !== 'kab');
-        } else {
+          events = events.filter((e) => e.threat.type !== 'kab' || pass.has(e.threat.id));
+        } else if (kabs.length || state.kabHeld.size) {
+          // The window is over. What was held is told now, by the clock —
+          // waiting for the next bomb meant the last ones of a series were
+          // never mentioned at all.
           state.kabAt = t;
-          const now = new Set(kabs.map((e) => e.threat.id));
-          for (const [id, count] of state.kabHeld) if (!now.has(id)) heldKab += count;
+          const told = new Set(kabs.map((e) => e.threat.id));
+          for (const [id, count] of state.kabHeld) if (!told.has(id)) heldKab += count;
           state.kabHeld = new Map();
-          state.kabAnnounced = now;
+          state.kabAnnounced = told;
         }
       }
-      if (events.length) {
+      if (events.length || heldKab) {
         // One message per region per tick, even for several targets at once.
         announced.push({ kind: 'threat', region, chatIds, events, status, ...(heldKab ? { heldKab } : {}) });
       }
 
+      // ── Drones close by (opt-in per chat) ──
+      const drones = trackDrones(state, status, region, feature, seeding, t, feedNow);
+      if (drones.length) announced.push({ kind: 'drones', region, chatIds, events: drones, status });
+
       // ── Advisories (a risk announced for the region, not an object) ──
-      const advisories = trackAdvisories(state, status, seeding, t);
+      const advisories = trackAdvisories(state, status, region, seeding, t);
       if (advisories.length) {
         announced.push({ kind: 'advisory', region, chatIds, events: advisories, status });
       }
+
+      reportLive(state, byId, status, region, chatIds, t, feedIds);
     }
 
-    for (const event of announced) {
-      try {
-        await notify(event);
-      } catch (err) {
-        console.error(`[alert-watcher] notify failed for ${event.region.name}:`, err?.message ?? err);
-      }
-    }
+    await deliver(announced);
 
     return { skipped: null, announced };
   }
@@ -484,6 +846,7 @@ export function createAlertWatcher({
       ...v,
       confirmed: v.confirmedLevel !== 'off',
       threats: new Map(v.threats),
+      drones: new Map(v.drones),
       advisories: new Set(v.advisories),
       advisoryAt: new Map(v.advisoryAt),
     }])),
@@ -549,9 +912,18 @@ function alertedRaionsLine(status) {
  * is its own instruction — red means everyone to the shelter, yellow means the
  * alert goes on without that.
  */
-export function formatAlertNotification({ region, active, level, previousLevel, status }) {
+export function formatAlertNotification({ region, active, level, previousLevel, status, remaining = null }) {
   if (!active) {
-    return `🟢 ${b('Відбій тривоги')} — ${b(region.name)}`;
+    const head = `🟢 ${b('Відбій тривоги')} — ${b(region.name)}`;
+    // The alert is lifted; what the data still shows nearby is said with it,
+    // so "відбій" is not read as "the sky is empty".
+    const parts = [
+      remaining?.inRegion > 0 ? `у регіоні ще ${remaining.inRegion} ${pluralTargets(remaining.inRegion)}` : '',
+      remaining?.near > 0 ? `поблизу ще ${remaining.near} ${pluralTargets(remaining.near)}` : '',
+    ].filter(Boolean);
+    if (!parts.length) return head;
+    const line = parts.join(', ');
+    return [head, `⚠️ За даними моніторингу ${line}.`, '', mapHint(region)].join('\n');
   }
 
   const current = level ?? status?.alertLevel ?? 'red';
@@ -589,13 +961,21 @@ export function formatAlertNotification({ region, active, level, previousLevel, 
   return lines.join('\n');
 }
 
-const threatWhere = ({ stage, threat }) => {
+// "підліт ≈ 9 хв", and "(оцінка)" when it was worked out from where the
+// target probably is by now and not from its last reported position.
+const etaNote = ({ etaMin, estimated }) => {
+  const eta = formatEta(etaMin);
+  return eta ? ` · підліт ${eta}${estimated ? ' (оцінка)' : ''}` : '';
+};
+
+const threatWhere = ({ stage, threat, etaMin, estimated }) => {
   // An area-only target has an oblast and nothing else — no "над", no "~N км".
   // The oblast name is nominative, so it can't follow "на"; it stands alone.
   if (stage === 'area') return `${threat.sourceRegion || threat.locality || 'область'} · точне місце невідоме`;
   // `destination` means the feed's point is where the target is heading, so
   // "над Обухів" would put it overhead a town it hasn't reached yet.
   const heading = threat.destination && threat.locality ? `курсом на ${threat.locality}` : '';
+  if (stage === 'dest') return heading || 'курсом на регіон';
   if (stage === 'in') {
     if (heading) return heading;
     if (!threat.locality) return 'у регіоні';
@@ -604,13 +984,17 @@ const threatWhere = ({ stage, threat }) => {
   const dir = threat.direction ? ` на ${threat.direction}` : '';
   const course = !heading && threat.headingWord ? `, курс ${threat.headingWord}` : '';
   const place = heading ? ` · ${heading}` : threat.locality ? ` · ${threat.locality}` : '';
-  return `${formatDistance(threat.distanceKm, threat.uncertaintyKm)}${dir}${course}${place}`;
+  return `${formatDistance(threat.distanceKm, threat.uncertaintyKm)}${dir}${course}${place}${etaNote({ etaMin, estimated })}`;
 };
 // threatWhere builds from feed strings (locality); escaped at the one place it is used.
 
 // KABs held back by the oblast throttle since the last message, so the count
 // isn't lost — just not said one by one.
 const heldKabLine = (n) => (n > 0 ? [i(`Також ${n} КАБ по області з попереднього повідомлення.`)] : []);
+
+// What each stage is called when one target is the whole message. 'in' and
+// 'dest' already read as a place ("над …", "курсом на …") and take no lead.
+const STAGE_LEAD = { far: 'на курсі, ще далеко:', near: 'наближається:', area: 'по області:' };
 
 // "Ракета ×3" when one track is a salvo.
 const targetName = (threat) => (threat.count > 1 ? `${threat.name} ×${threat.count}` : threat.name);
@@ -626,10 +1010,20 @@ export function formatThreatNotification({ region, events, heldKab = 0 }) {
   const anyIn = events.some((e) => e.stage === 'in');
   const head = anyIn ? '🚨' : '⚠️';
 
+  if (!events.length) {
+    // Nothing new — only the bombs held back during the quiet window, told
+    // when it ended.
+    return [
+      `⚠️ ${THREAT_EMOJI.kab} ${b(`КАБ — ${region.name}`)}`,
+      `З попереднього повідомлення: ще ${heldKab} КАБ по області.`,
+      '',
+      mapHint(region),
+    ].join('\n');
+  }
+
   if (events.length === 1) {
     const e = events[0];
-    // "in" already reads "над <locality>"; don't prefix it again.
-    const lead = { near: 'наближається:', area: 'по області:' }[e.stage];
+    const lead = STAGE_LEAD[e.stage];
     const detail = lead ? `${i(lead)} ${esc(threatWhere(e))}` : esc(threatWhere(e));
     return [
       `${head} ${e.threat.emoji} ${b(`${targetName(e.threat)} — ${region.name}`)}`,
@@ -642,7 +1036,10 @@ export function formatThreatNotification({ region, events, heldKab = 0 }) {
 
   const lines = [`${head} ${b(region.name)}: ${events.length} ${pluralTargets(events.length)}`];
   for (const e of events.slice(0, 6)) {
-    lines.push(`  • ${e.threat.emoji} ${b(targetName(e.threat))} — ${esc(threatWhere(e))}`);
+    // In a list the stage has to be said per line: «ще далеко» and
+    // «наближається» side by side are different instructions.
+    const lead = e.stage === 'far' || e.stage === 'near' ? `${i(STAGE_LEAD[e.stage])} ` : '';
+    lines.push(`  • ${e.threat.emoji} ${b(targetName(e.threat))} — ${lead}${esc(threatWhere(e))}`);
   }
   if (events.length > 6) lines.push(`  ${i(`…та ще ${events.length - 6}`)}`);
   lines.push(...heldKabLine(heldKab));
@@ -659,8 +1056,13 @@ export function formatThreatNotification({ region, events, heldKab = 0 }) {
  */
 export function formatAdvisoryNotification({ region, events }) {
   const lines = [];
-  for (const { threat } of events.slice(0, 4)) {
+  for (const { threat, nearby } of events.slice(0, 4)) {
     lines.push(`⚠️ ${threat.emoji} ${b(`${threat.name} — ${region.name}`)}`);
+    // Announced for a neighbouring place, not for this one: say which.
+    if (nearby) {
+      const place = threat.locality || threat.sourceRegion;
+      lines.push(place ? `Оголошено поруч: ${esc(place)}.` : 'Оголошено поруч із регіоном.');
+    }
     const explanation = String(threat.explanationShort ?? '').trim();
     if (explanation) lines.push(i(explanation.length > 200 ? `${explanation.slice(0, 199)}…` : explanation));
   }
@@ -669,6 +1071,65 @@ export function formatAdvisoryNotification({ region, events }) {
   lines.push('');
   lines.push(mapHint(region));
   return lines.join('\n');
+}
+
+// A drone near a city is located by distance and direction even when it is
+// inside the city's wide "region" circle; in an oblast, by the town it is over.
+const droneWhere = (e, region) =>
+  region.kind === 'city' && Number.isFinite(e.threat.distanceKm)
+    ? threatWhere({ ...e, stage: 'near' })
+    : threatWhere(e);
+
+/**
+ * Text for drones close to a region — sent only to chats that asked for it
+ * (chatSettings `drones`). One message for all of them: during a raid they
+ * come in groups, and a message per drone is what the opt-in is there to avoid.
+ */
+export function formatDroneNotification({ region, events }) {
+  if (events.length === 1) {
+    const e = events[0];
+    const lead = e.stage === 'in' ? 'поруч:' : 'наближається:';
+    return [
+      `⚠️ ${e.threat.emoji} ${b(`${targetName(e.threat)} — ${region.name}`)}`,
+      `${i(lead)} ${esc(droneWhere(e, region))}`,
+      '',
+      mapHint(region),
+    ].join('\n');
+  }
+  const total = events.reduce((n, e) => n + (e.threat.count ?? 1), 0);
+  const lines = [`⚠️ ${THREAT_EMOJI.uav} ${b(`БпЛА поблизу — ${region.name}`)}: ${total}`];
+  for (const e of events.slice(0, 6)) {
+    lines.push(`  • ${e.threat.emoji} ${b(targetName(e.threat))} — ${esc(droneWhere(e, region))}`);
+  }
+  if (events.length > 6) lines.push(`  ${i(`…та ще ${events.length - 6}`)}`);
+  lines.push('');
+  lines.push(mapHint(region));
+  return lines.join('\n');
+}
+
+/**
+ * Text for the feed going dark, or coming back, while something was going on
+ * in the chat's regions. It says what the bot can't do and what to go by
+ * instead — the official alert — and nothing about why the data is missing,
+ * which the bot doesn't know.
+ *
+ * @param {object} opts
+ * @param {'lost'|'restored'} opts.state
+ * @param {Array<{ name: string }>} opts.regions  the chat's affected regions
+ */
+export function formatDataNotification({ state, regions = [] }) {
+  const names = [...new Set(regions.map((region) => region?.name).filter(Boolean))];
+  const where = names.length ? ` — ${b(names.slice(0, 4).join(', '))}` : '';
+  if (state === 'restored') {
+    return [
+      `✅ ${b('Дані про цілі відновились')}${where}`,
+      'Сповіщення про цілі знову працюють.',
+    ].join('\n');
+  }
+  return [
+    `⚠️ ${b('Дані про цілі тимчасово недоступні')}${where}`,
+    'Бот зараз не бачить цілей і може не попередити про нові. Орієнтуйтесь на офіційну тривогу; відсутність повідомлень не означає, що небезпека минула.',
+  ].join('\n');
 }
 
 function pluralTargets(n) {

@@ -76,3 +76,39 @@ describe('createWatcherSource', () => {
     expect(await src.get()).toBeNull();
   });
 });
+
+describe('createWatcherSource — the clock travels with the data', () => {
+  it('hands the watcher the stream state with the offset learnt from the API', async () => {
+    const apiSource = { getOrNull: vi.fn(async () => ({ threats: [], alerts: { oblasts: [], raions: [] }, source: 'api', skewMs: 120_000 })), skewMs: () => 120_000 };
+    let clock = 1_000_000;
+    const src = createWatcherSource({
+      apiSource,
+      getState: () => streamState,
+      hasSnapshot: () => true,
+      streamAgeMs: () => 2_000,
+      now: () => clock,
+    });
+    await src.get(); // reconcile
+    clock += 1_000;
+    const live = await src.get();
+    expect(live).toMatchObject({ source: 'stream', skewMs: 120_000, dataAgeMs: 2_000 });
+  });
+
+  it('ages stream targets by NEPTUN\'s clock, not ours', async () => {
+    const NOW = Date.parse('2026-12-17T20:00:00Z');
+    const SKEW = 180_000;
+    const apiSource = { getOrNull: vi.fn(async () => null), skewMs: () => SKEW };
+    const src = createWatcherSource({
+      apiSource,
+      getState: () => ({
+        threats: [{ id: 'b', type: 'ballistic', updatedAt: new Date(NOW - SKEW - 60_000).toISOString() }],
+        alerts: { oblasts: [], raions: [] },
+      }),
+      hasSnapshot: () => true,
+      streamAgeMs: () => 1_000,
+      now: () => NOW,
+    });
+    const live = await src.get();
+    expect(live.threats[0].stale).toBeUndefined();
+  });
+});

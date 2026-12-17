@@ -65,13 +65,18 @@ Data comes from the [NEPTUN](https://neptun.in.ua) live feed: a WebSocket for re
 
 ### Subscriptions and push notifications
 
-- **Alert and all-clear.** An alert is pushed **immediately**. An all-clear (відбій) is only sent after it has **held for 30 s** (`CONFIRM_OFF_MS`), because a premature all-clear costs more than a late one.
+- **Alert and all-clear.** An alert is pushed **immediately**. An all-clear (відбій) is only sent after it has **held for 30 s** (`CONFIRM_OFF_MS`), because a premature all-clear costs more than a late one. While a target is still in or close to the region it must hold for 90 s (`CONFIRM_OFF_THREAT_MS`), and the message says how many targets are still in or near the region.
 - **Alert levels.** Since September 2026 an alert has a level: 🟡 **yellow** is a drone threat and 🔴 **red** is a missile, missile-and-drone or massive drone threat. Yellow → red is sent at once. Red → yellow is held like an all-clear. An entry without a level is treated as red, but the bot never *says* "червоний рівень" (red level) unless the feed said so.
-- **Live target alerts.** A missile, ballistic missile or guided bomb (KAB) gets its own message when it **approaches** a subscribed region (within 120 km by default, heading roughly toward it) and again when it **enters** the region. Drones are covered by the alert itself and the map, so a drone-heavy night doesn't become a flood of messages.
+- **Live target alerts.** A missile, ballistic missile or guided bomb (KAB) gets its own message when it **approaches** a subscribed region and again when it **enters** the region. "Approaches" means either within 120 km and heading roughly toward it (`LIVE_ALERT_KM`), or expected there within its type's lead time, whichever comes first: a cruise missile is announced about 12 minutes out (roughly 160 km at a typical speed), a KAB 5 minutes out. A ballistic missile is announced within 400 km (`BALLISTIC_ALERT_KM`). When the last report is old, the bot also works out where the target probably is by now; that can bring a warning forward, never cancel one, and such times are worded as estimates.
+- **Drones are opt-in.** «🛸 Дрони поруч» in `/settings` is off by default, so a drone-heavy night doesn't become a flood of messages. A chat that turns it on hears about attack drones within 25 km of a city (`DRONE_ALERT_KM`) or on approach to an oblast, at most once per 3 minutes per region (`DRONE_QUIET_MS`), several drones in one message.
+- **Three modes per chat.** «Спокійний» (calm): alerts, targets already over the region or heading for it, ballistics; launches and carrier take-offs arrive silently at night. «Стандартний» (standard, the default): also targets on approach. «Максимальний» (maximum): also targets on course that are still far, and advisories in neighbouring districts.
+- **Says when it cannot see.** If the data has been unreadable for 45 s (`DATA_LOST_MS`), chats in a region with an alert running or a target that was on its way are told once that the bot has no data, and once more when it is back. Silence is never left to read as calm.
 - **Area-only targets are not points.** If the sources only named an oblast («Ракета на Одеську область», "missile toward Odesa oblast"), the bot shows no distance and no course, only "по області · точне місце невідоме" ("somewhere in the oblast, exact position unknown").
 - **A warning is not a missile.** A NEPTUN *risk* marker, such as a ballistic threat over a city, is sent as a clearly worded advisory once per region per 30 minutes (`ADVISORY_QUIET_MS`). It is never presented as an inbound missile.
 - **One target, one message per stage.** A target that drops out of one feed read and comes back, or swings its heading, is not announced again. A chat subscribed to both a city and its oblast hears a missile once, not once per region. A live ballistic missile goes under the «Балістика» setting, everything else under «Цілі поблизу».
-- **KABs on a front-line oblast are grouped.** After one KAB message for an oblast, further ones are held back for 10 minutes (`KAB_OBLAST_QUIET_MS`) and counted in the next message.
+- **KABs on a front-line oblast are grouped.** After one KAB message for an oblast, further ones are held back for 10 minutes (`KAB_OBLAST_QUIET_MS`) and counted in the next message. A new bomb already located over the oblast is never held.
+- **Optional: the same target under a new id** (`TRACK_LINKING=on`). NEPTUN sometimes re-issues a target with a new id; with this on, a target whose place, course and speed fit one that just vanished is not announced a second time. Ballistic missiles are never linked. Off by default.
+- **Optional: one live message per attack** (`LIVE_MESSAGES=on`). The newest target warning per chat and region is edited in place as the targets move, and closes with «ціль пройшла» or «зникла з даних» (never "shot down", never an all-clear). Anything that grows still arrives as a new message with sound. Off by default. Drone warnings are never edited: the live picture this is built from covers missiles only.
 - **Partial alerts say so.** When only some districts of an oblast are under alert, the message names them.
 - **Reconciles after restart.** The bot remembers what it last told each region. If an alert started or ended while it was down, it announces that on the next start, as long as the bot was down for less than 6 hours (measured from its last heartbeat). It never re-sends alerts that were already announced.
 - **Says where things stand.** The reply to `/subscribe` includes whether the region is under alert right now.
@@ -80,11 +85,11 @@ Data comes from the [NEPTUN](https://neptun.in.ua) live feed: a WebSocket for re
 
 - **What it detects:** strategic aviation take-off (Tu-95/Tu-160), cruise missile launches, MiG-31K take-off and Kinzhal launches, Kalibr carriers at sea and launches, ballistic threats and launches, and attack-drone launches with counts.
 - **Where it reads them:** the monitoring-channel feed NEPTUN aggregates. Only trusted channels can trigger an event (`EVENT_CHANNELS`). A MiG-31K take-off is also detected from the threat map itself.
-- **How often:** each kind of event is sent at most once per 30 minutes (10 minutes for drone launches), with a quote of the source sentence and its time. The text detection is deliberately conservative. Negations, retractions and hourly situation summaries are ignored.
+- **How often:** each kind of event is sent at most once per 30 minutes (10 minutes for drone launches), with a quote of the source sentence and its time. A second launch inside that window is still sent when it names a new direction, a larger count, or follows a quiet gap. The text detection is deliberately conservative. Negations and hourly situation summaries are ignored; a retraction cancels only its own clause, so «Відбій по Харкову, але новий пуск балістики на Дніпро» still announces the launch.
 
 ### Per-chat settings and group safety
 
-- **`/settings`** has toggle buttons for 9 notification settings (8 categories plus «Тихо вночі»). A chat can, for example, mute yellow alerts and only hear about red ones.
+- **`/settings`** has toggle buttons for 10 notification settings (9 categories plus «Тихо вночі») and the mode (calm / standard / maximum). A chat can, for example, mute yellow alerts and only hear about red ones.
 - **Admins only in groups.** In a group, only admins can change settings (anonymous admins included).
 - **Admins only in groups**, for `/subscribe`, `/unsubscribe` and the subscribe buttons too.
 - **No duplicates.** If the same warning arrives by two routes (a NEPTUN marker and an Air Force post), the chat gets it only once.
@@ -95,8 +100,11 @@ Data comes from the [NEPTUN](https://neptun.in.ua) live feed: a WebSocket for re
 ### Built to be trusted
 
 - **Never serves stale data as live.** User-facing answers read the REST API, and the WebSocket is only the fallback. An API response that NEPTUN built more than 90 s ago counts as no response. If no trustworthy data is available, the alert watcher skips its check instead of guessing. A dead socket never reads as "all clear".
+- **Ages are measured by NEPTUN's clock, not the server's.** A server clock that runs ahead no longer makes live targets look old. After a reconnect the WebSocket is not trusted until it has sent a full snapshot.
+- **Every map and report says how old its data is.** The map shows «Дані на 02:14:05», a «затримка N» badge when the data was 30 s old or more, and «Запасне джерело» when it came from the WebSocket fallback.
+- **The map draws what it knows and no more.** A target with an uncertain position gets a circle of that uncertainty and a "≈" mark; a destination point is drawn as a ring, not as an aircraft. A course line ending in a dot shows where the target will be in about 4 minutes; a short line without a dot shows direction only. In a city view, arrows at the edge point to targets outside the frame with their distance. The legend counts what is drawn in the picture.
 - **Rendered maps are reused only while the data is identical**, for at most 15 s.
-- **Fan-out is paced** at about 25 msg/s, with a lane per chat: a flood-wait or a slow chat holds only that chat, and the most urgent message goes first. A live target still unsent after 90 s is dropped (`TARGET_TTL_MS`). Chats that blocked the bot are unsubscribed automatically; a chat where the bot lost the right to post is unsubscribed after 3 days of failures.
+- **Fan-out is paced** at about 25 msg/s, with a lane per chat: a flood-wait or a slow chat holds only that chat, and the most urgent message goes first. A live-target message still unsent is dropped after a time that depends on the target (ballistic 60 s, KAB 90 s, missiles and drones 180 s; `TARGET_TTL_MS` overrides it for all), and a message that waited is checked against the present before it goes; a chat that missed one gets a short current summary instead. Chats that blocked the bot are unsubscribed automatically; a chat where the bot lost the right to post is unsubscribed after 3 days of failures.
 - **Nothing queued is lost on a deploy.** Unsent messages are kept in `data/outbox.json` and sent by the next process if they are under 10 minutes old (`OUTBOX_MAX_AGE_MS`).
 - **Persistent state** (subscriptions, settings, alert state, night log) is written atomically to `/app/data`.
 - **Liveness.** A heartbeat file feeds a container healthcheck, `/status` exposes otherwise-silent problems, and shutdown on `SIGTERM` is graceful.
@@ -342,12 +350,21 @@ All configuration is via environment variables, read from the process environmen
 | Variable | Required | Default | Compose | Description |
 | --- | :---: | --- | :---: | --- |
 | `LIVE_ALERT_TYPES` | no | `missile,ballistic,kab` | ✓ | NEPTUN threat types that get per-target "approaching / entered" messages. `none` = alert and all-clear only. |
-| `LIVE_ALERT_KM` | no | `120` | ✓ | How close (km) an approaching target must be to be announced. |
+| `LIVE_ALERT_KM` | no | `120` | ✓ | How close (km) an approaching target must be to be announced (a target expected sooner than its type's lead time is announced from further out). |
+| `BALLISTIC_ALERT_KM` | no | `400` | ✓ | How close (km) a ballistic missile must be to be announced. |
+| `DRONE_ALERT_KM` | no | `25` | ✓ | For chats with «Дрони поруч» on: a drone this close (km) to a city is announced. |
+| `DRONE_QUIET_MS` | no | `180000` (3 min) | ✓ | Drone messages for one region are at most this frequent; the rest is counted into the next one. |
 | `ADVISORY_QUIET_MS` | no | `1800000` (30 min) | ✓ | After a regional advisory (e.g. ballistic risk over a city), how long the same advisory stays silent. |
 | `WATCHER_INTERVAL_MS` | no | `8000` | ✓ | Fallback check interval for subscribed regions. The WebSocket also wakes the watcher instantly on changes. |
 | `CONFIRM_OFF_MS` | no | `30000` | ✓ | How long an all-clear (or red → yellow) must hold before it is announced. `0` announces it at once. |
+| `CONFIRM_OFF_THREAT_MS` | no | `90000` | ✓ | The same hold while a target is in or close to the region (the longer of the two applies). |
+| `DATA_LOST_MS` | no | `45000` | ✓ | How long the data must be unreadable before affected chats are told. `0` = never say it. |
 | `KAB_OBLAST_QUIET_MS` | no | `600000` (10 min) | ✓ | After a KAB message for an oblast, how long further KABs are held back and counted. `0` = every KAB. |
-| `TARGET_TTL_MS` | no | `90000` | ✓ | A live-target message still unsent after this long is dropped. `0` = never drop. |
+| `TARGET_TTL_MS` | no | by type (60–180 s) | ✓ | A live-target message still unsent after this long is dropped. A number applies to every type; `0` = never drop. |
+| `TRACK_LINKING` | no | off | ✓ | `on` treats a target that reappears under a new id as the same target (never ballistic missiles). |
+| `LIVE_MESSAGES` | no | off | ✓ | `on` keeps one target warning per chat and region current by silent edits. |
+| `RECORD_FILE` | no | off | ✓ | Path of a recording for `scripts/replay.js` (e.g. `/app/data/recording.jsonl`). |
+| `RECORD_MAX_BYTES` | no | `20971520` (20 MB) | ✓ | Size at which the recording is moved to `<file>.1` and started again. |
 | `QUIET_HOURS` | no | `23-7` | ✓ | Kyiv hours in which drone-launch counts arrive silently (for chats with «Тихо вночі» on). `off` disables. |
 | `OUTBOX_MAX_AGE_MS` | no | `600000` (10 min) | ✓ | On start, unsent messages from the previous run younger than this are sent. |
 
@@ -466,7 +483,7 @@ help - Що вміє бот
 
 ### Notification categories (`/settings`)
 
-All categories are on by default. Regional notifications go to chats subscribed to that region. Nationwide events go to every chat that has at least one subscription.
+All categories are on by default except `drones`. Regional notifications go to chats subscribed to that region. Nationwide events go to every chat that has at least one subscription.
 
 | Category | Label in the bot | Covers |
 | --- | --- | --- |
@@ -478,6 +495,7 @@ All categories are on by default. Regional notifications go to chats subscribed 
 | `strategic` | ✈️ Стратегічна авіація | Tu-95/Tu-160 take-off, cruise missile launches |
 | `kalibr` | 🚢 «Калібри» | Kalibr carriers at sea, launches |
 | `uav` | 🛵 Пуски БпЛА | Attack-drone launches and counts |
+| `drones` | 🛸 Дрони поруч | **Off by default.** Attack drones close to a subscribed city or on approach to a subscribed oblast, several in one message |
 
 ### Example notifications
 
@@ -521,18 +539,28 @@ ukrainealertsbot/
 │   ├── neptunStream.js     # WebSocket client with reconnect and freshness watchdog
 │   ├── neptunApi.js        # REST: /threats, /alerts, /messages
 │   ├── liveState.js        # "What is happening now": REST-first and stream-first sources
+│   ├── feedClock.js        # NEPTUN's clock vs ours, so ages don't depend on the server's clock
 │   ├── fetchGeo.js         # Downloads and caches boundary GeoJSON (30-day refresh)
 │   ├── regionResolver.js   # Free-text Ukrainian region/city → region descriptor
 │   ├── messageRouter.js    # Message text → which reply it asks for
 │   ├── regionContext.js    # Per-region threat/alert analysis, reports, captions
 │   ├── mapRenderer.js      # Puppeteer + Leaflet render, legend, label placement, render queue
+│   ├── mapScene.js         # Pure map decisions: data time, course line, edge arrows, legend counts
 │   ├── frameCache.js       # Reuses a rendered frame only while the data is unchanged
 │   ├── browser.js          # Shared Chromium instance and executable discovery
 │   ├── threatMeta.js       # Threat types, alert levels, advisory vs. tracked object, area-only
 │   ├── threatFreshness.js  # How long a threat NEPTUN stopped updating stays on (by type)
 │   ├── whyContext.js       # «чому тривога» inputs: live situation, fresh dated posts, fallback
 │   ├── threatIcons.js      # Loads icons/ overrides (defaultIcons.js = built-in SVG badges)
-│   ├── alertWatcher.js     # Alert/level/all-clear transitions, live targets, advisories
+│   ├── alertWatcher.js     # Alert/level/all-clear transitions, live targets, advisories, drones, data gaps
+│   ├── kinematics.js       # Typical speeds, time to a region, where an old report is by now
+│   ├── trackLinking.js     # The same target under a new id (TRACK_LINKING)
+│   ├── notifyPolicy.js     # Which category a message belongs to, how long it stays news, what goes first
+│   ├── targetPresence.js   # Whether a queued warning's targets are really gone, across both data sources
+│   ├── regionNotifier.js   # Watcher events → messages per chat (mode, dedupe, catch-up)
+│   ├── liveMessages.js     # One warning per attack kept current by edits (LIVE_MESSAGES)
+│   ├── recorder.js         # Writes what the watcher saw to a file (RECORD_FILE)
+│   ├── replay.js           # Runs a recording through the warning logic
 │   ├── alertState.js       # Last announced state per region (survives restarts)
 │   ├── eventWatcher.js     # Nationwide events from the channel feed + MiG-31K marker
 │   ├── eventDetector.js    # Pure: channel text → event kinds
@@ -541,7 +569,7 @@ ukrainealertsbot/
 │   ├── channelPoller.js    # Polls EXTRA_CHANNELS for the night log
 │   ├── regionMentions.js   # Which regions a channel post mentions
 │   ├── subscriptions.js    # Persisted per-chat subscriptions
-│   ├── chatSettings.js     # Per-chat notification categories
+│   ├── chatSettings.js     # Per-chat notification categories and mode
 │   ├── chatNotifier.js     # Category filter + per-chat dedupe before sending
 │   ├── targetDedupe.js     # One message per target and stage per chat
 │   ├── quietHours.js       # Kyiv night hours for silent launch counts
@@ -551,7 +579,8 @@ ukrainealertsbot/
 │   └── telegramFormat.js   # Telegram HTML helpers, AI-output sanitiser
 ├── icons/                  # Threat marker icons (WebP + SVG), drop-in overridable
 ├── scripts/
-│   └── render-preview.js   # Render a map to PNG without Telegram
+│   ├── render-preview.js   # Render a map to PNG without Telegram
+│   └── replay.js           # Print what a recorded night would have sent to a region
 ├── __tests__/              # Vitest suite
 ├── casaos/                 # CasaOS install manifest + packaging notes
 ├── docs/INSTALL-CasaOS.md  # CasaOS install guide (Ukrainian)
@@ -580,6 +609,7 @@ Tests need no Telegram token, no network and no browser. Dependencies like `fetc
 node scripts/render-preview.js mock /tmp/map.png              # synthetic scenario, every threat type
 node scripts/render-preview.js mock /tmp/kyiv.png "київ"      # synthetic data, Kyiv city view
 node scripts/render-preview.js live /tmp/kharkiv.png "харківська область"   # live NEPTUN data
+PREVIEW_DATA_AGE_S=200 PREVIEW_SOURCE=stream node scripts/render-preview.js mock /tmp/late.png   # delay and backup-source badges
 ```
 
 **CI** ([`ci.yml`](.github/workflows/ci.yml)) runs on every pull request and push to `main`, on Node 22:
@@ -588,6 +618,13 @@ node scripts/render-preview.js live /tmp/kharkiv.png "харківська об�
 npm ci --no-audit --no-fund
 npm test
 NODE_ENV=test node -e "import('./bot.js').then(() => console.log('ok'))"   # bot.js imports cleanly
+```
+
+**Replay a recorded night.** Set `RECORD_FILE=/app/data/recording.jsonl` for the bot, let it run through an attack, then see what a chat subscribed to a region would have been sent, and when. Nothing is sent and no token is read (boundaries are downloaded if not cached):
+
+```bash
+node scripts/replay.js data/recording.jsonl "київ"
+node scripts/replay.js data/recording.jsonl "київ" "київська область" --mode max --drones --track-linking
 ```
 
 There is no linter or formatter configured; follow the style of the surrounding code.

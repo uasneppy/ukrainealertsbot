@@ -19,8 +19,13 @@ export const DEFAULT_DEDUPE_MS = 30 * 60 * 1000;
 export function createChatNotifier({
   sendTo,
   getSettings,
+  // ({ chatId, key, category, result, context }) — a message that was queued
+  // but ended 'failed' or 'expired'. The chat was told nothing; the caller
+  // decides what is still worth saying.
+  onUndelivered = null,
   dedupeMs = DEFAULT_DEDUPE_MS,
   now = () => Date.now(),
+  log = console,
 } = {}) {
   if (typeof sendTo !== 'function') throw new Error('sendTo is required');
   if (typeof getSettings !== 'function') throw new Error('getSettings is required');
@@ -38,22 +43,63 @@ export function createChatNotifier({
     // Old entries are dead weight after the window; keep the map bounded.
     for (const [k, at] of byKey) if (t - at >= dedupeMs) byKey.delete(k);
   };
+  // "Told" used to be written down before the message was even queued, so a
+  // flood-waited or expired send silenced the next thirty minutes of the same
+  // warning for a chat that never saw the first. The note is made at once —
+  // two reports in one tick must not both go — and taken back if the send
+  // did not end in a delivery.
+  const release = (chatId, key, t) => {
+    const byKey = recent.get(chatId);
+    if (byKey?.get(key) === t) byKey.delete(key);
+  };
+
+  function settle(promise, { id, key, t, category, context, onSettled }) {
+    if (!promise || typeof promise.then !== 'function') return;
+    promise
+      .then((result) => {
+        const delivered = result === 'sent' || result === undefined;
+        if (!delivered && key) release(id, key, t);
+        if (onSettled) onSettled(result);
+        // 'dropped' is a chat that is gone; 'stale' was withheld on purpose.
+        if (onUndelivered && (result === 'failed' || result === 'expired')) {
+          onUndelivered({ chatId: id, key, category, result, context: context ?? null });
+        }
+      })
+      .catch((err) => log.error?.('[chat-notifier] settle failed:', err?.message ?? err));
+  }
 
   /**
    * @param {object} opts
    * @param {string|string[]} opts.category  a NOTIFY_CATEGORIES key, or several
    *                                  that must all be on (a yellow alert is both
    *                                  an alert and a yellow one)
+   * @param {boolean}  [opts.optIn]   the categories are off unless the chat
+   *                                  switched them on (drone pushes)
    * @param {string}   opts.text
    * @param {string[]} opts.chatIds
    * @param {string}   [opts.key]     dedupe key; omit for messages that must always go
-   * @param {Function} [opts.render]  (chatId) => text | null — per-chat text, for
-   *                                  messages whose content depends on what that
-   *                                  chat was already told; null skips the chat
+   * @param {boolean}  [opts.fresh]   the caller vouches this is a new event, not
+   *                                  a repeat: it goes out inside the window,
+   *                                  and is still noted under its key
+   * @param {Function} [opts.render]  (chatId) => text | { text, sendOpts?, onSettled? } | null —
+   *                                  per-chat content, for messages that depend
+   *                                  on what that chat was already told or on its
+   *                                  settings; null skips the chat
    * @param {object}   [opts.sendOpts] passed through to sendTo (priority, ttl, …)
+   * @param {object}   [opts.context]  handed back to onUndelivered
    * @returns {{ sent: string[], muted: string[], deduped: string[] }}
    */
-  function deliver({ category, text, chatIds = [], key = null, render = null, sendOpts = null }) {
+  function deliver({
+    category,
+    text,
+    chatIds = [],
+    key = null,
+    render = null,
+    sendOpts = null,
+    fresh = false,
+    optIn = false,
+    context = null,
+  }) {
     const t = now();
     const result = { sent: [], muted: [], deduped: [] };
     const base = key && key.includes('|') ? key.slice(0, key.indexOf('|')) : null;
@@ -62,24 +108,29 @@ export function createChatNotifier({
     for (const chatId of chatIds) {
       const id = String(chatId);
       const settings = getSettings(id);
-      if (categories.some((c) => settings?.[c] === false)) {
+      const off = optIn
+        ? categories.some((c) => settings?.[c] !== true)
+        : categories.some((c) => settings?.[c] === false);
+      if (off) {
         result.muted.push(id);
         continue;
       }
-      if (key) {
-        if (recentlySent(id, key, t) || (base && recentlySent(id, base, t))) {
-          result.deduped.push(id);
-          continue;
-        }
-        record(id, key, t);
+      if (key && !fresh && (recentlySent(id, key, t) || (base && recentlySent(id, base, t)))) {
+        result.deduped.push(id);
+        continue;
       }
-      const body = render ? render(id) : text;
+      const rendered = render ? render(id, settings) : text;
+      const body = rendered && typeof rendered === 'object' ? rendered.text : rendered;
       if (body == null) {
         result.deduped.push(id);
         continue;
       }
-      if (sendOpts) sendTo(id, body, sendOpts);
-      else sendTo(id, body);
+      if (key) record(id, key, t);
+      const opts = rendered && typeof rendered === 'object' && rendered.sendOpts
+        ? { ...(sendOpts ?? {}), ...rendered.sendOpts }
+        : sendOpts;
+      const outcome = opts ? sendTo(id, body, opts) : sendTo(id, body);
+      settle(outcome, { id, key, t, category, context, onSettled: rendered?.onSettled ?? null });
       result.sent.push(id);
     }
     return result;

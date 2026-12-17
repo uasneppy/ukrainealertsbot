@@ -34,6 +34,32 @@ describe('dataFingerprint', () => {
     );
   });
 
+  // The picture carries "затримка 3 хв" and "Запасне джерело" badges. A frame
+  // drawn without one must not be handed out once the same data has gone late.
+  it('changes when unchanged data goes late, and again as the delay grows', () => {
+    const fresh = dataFingerprint({ threats, alerts, source: 'api', dataAgeMs: 5_000 });
+    const late = dataFingerprint({ threats, alerts, source: 'api', dataAgeMs: 95_000 });
+    const later = dataFingerprint({ threats, alerts, source: 'api', dataAgeMs: 200_000 });
+    expect(late).not.toBe(fresh);
+    expect(later).not.toBe(late);
+  });
+
+  it('changes when the data comes from the backup source', () => {
+    expect(dataFingerprint({ threats, alerts, source: 'stream', dataAgeMs: 5_000 })).not.toBe(
+      dataFingerprint({ threats, alerts, source: 'api', dataAgeMs: 5_000 })
+    );
+  });
+
+  it('does not change from poll to poll while the data is fresh', () => {
+    expect(dataFingerprint({ threats, alerts, source: 'api', dataAt: 1_000, dataAgeMs: 4_000 })).toBe(
+      dataFingerprint({ threats, alerts, source: 'api', dataAt: 9_000, dataAgeMs: 11_000 })
+    );
+    // …and a caller with no data time gets the same key as fresh main-source data.
+    expect(dataFingerprint({ threats, alerts })).toBe(
+      dataFingerprint({ threats, alerts, source: 'api', dataAgeMs: 4_000 })
+    );
+  });
+
   it('changes when alerts change', () => {
     expect(dataFingerprint({ threats, alerts: { raions: [], oblasts: [] } })).not.toBe(
       dataFingerprint({ threats, alerts })
@@ -98,6 +124,28 @@ describe('neptunStream freshness', () => {
     expect(streamAgeMs()).toBeLessThan(1_000);
     expect(getState().threats).toHaveLength(0);
     expect(hasSnapshot()).toBe(false);
+  });
+
+  it('stops vouching for its state when the connection is lost, until a new snapshot', () => {
+    // After a reconnect the old targets were still in memory and the traffic
+    // clock had just been reset by the new socket: a picture from before the
+    // gap, served as fresh. Updates and removals sent during the gap are gone
+    // for good — only a full snapshot makes the state whole again.
+    __testables.handleMessage(raw({ type: 'snapshot', data: { threats: [{ id: 'old', lat: 1, lon: 2 }] } }));
+    expect(hasSnapshot()).toBe(true);
+
+    __testables.connectionLost();
+    expect(hasSnapshot()).toBe(false);
+
+    // Partial traffic on the new socket is not a full picture either.
+    __testables.handleMessage(raw({ type: 'heartbeat' }));
+    __testables.handleMessage(raw({ type: 'upsert', data: { id: 'new', lat: 3, lon: 4 } }));
+    __testables.handleMessage(raw({ type: 'alerts', data: { raions: [], oblasts: [] } }));
+    expect(hasSnapshot()).toBe(false);
+
+    __testables.handleMessage(raw({ type: 'snapshot', data: { threats: [{ id: 'new', lat: 3, lon: 4 }] } }));
+    expect(hasSnapshot()).toBe(true);
+    expect(getState().threats.map((t) => t.id)).toEqual(['new']);
   });
 
   it('unparseable payloads do not update the freshness clock', () => {

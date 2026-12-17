@@ -86,6 +86,17 @@ services:
       # here, or setting it in .env silently does nothing inside the container.
       - WATCHER_INTERVAL_MS=${WATCHER_INTERVAL_MS:-}
       - CONFIRM_OFF_MS=${CONFIRM_OFF_MS:-}
+      - CONFIRM_OFF_THREAT_MS=${CONFIRM_OFF_THREAT_MS:-}
+      - DATA_LOST_MS=${DATA_LOST_MS:-}
+      - BALLISTIC_ALERT_KM=${BALLISTIC_ALERT_KM:-}
+      - DRONE_ALERT_KM=${DRONE_ALERT_KM:-}
+      - DRONE_QUIET_MS=${DRONE_QUIET_MS:-}
+      # Off unless set (see .env.example): linking a target that changed id,
+      # one edited message per attack, and a recording for scripts/replay.js.
+      - TRACK_LINKING=${TRACK_LINKING:-}
+      - LIVE_MESSAGES=${LIVE_MESSAGES:-}
+      - RECORD_FILE=${RECORD_FILE:-}
+      - RECORD_MAX_BYTES=${RECORD_MAX_BYTES:-}
 
     volumes:
       # Persist the GeoJSON cache so boundaries aren't re-downloaded on restart.

@@ -8,6 +8,27 @@ import { describe, it, expect } from 'vitest';
 import { threatNature, threatDisplayName, advisoryLabel } from '../neptun/threatMeta.js';
 
 describe('threatNature', () => {
+  it('reads a warning-titled entry as an object when its explanation describes one (W16)', () => {
+    // The title says "threat", the explanation says a missile is in the air.
+    // Read as an advisory this was one calm message per half hour, no distance.
+    for (const explanationShort of [
+      'Швидкісна ціль на Київ',
+      'Зафіксовано пуск балістики з Брянської області',
+      'Балістика курсом на Харків',
+    ]) {
+      expect(threatNature({ type: 'ballistic', title: 'Загроза балістики', explanationShort })).toBe('tracked');
+    }
+  });
+
+  it('keeps a warning a warning when the explanation hedges, whatever else it says', () => {
+    expect(threatNature({
+      type: 'ballistic', title: 'Загроза балістики', explanationShort: 'Можливий пуск балістики, ціль на Київ не підтверджена',
+    })).toBe('advisory');
+    expect(threatNature({ type: 'ballistic', title: 'Загроза балістики', explanationShort: 'Ймовірна швидкісна ціль на Київ' })).toBe('advisory');
+    // The feed's explicit flag still wins.
+    expect(threatNature({ type: 'ballistic', title: 'Загроза балістики', advisory: true, explanationShort: 'Швидкісна ціль на Київ' })).toBe('advisory');
+  });
+
   it('reads a ballistic warning as an advisory, not a missile', () => {
     expect(threatNature({ type: 'ballistic', title: 'Балістична загроза' })).toBe('advisory');
     expect(threatNature({ type: 'ballistic', title: 'Загроза балістики' })).toBe('advisory');
