@@ -237,3 +237,90 @@ describe('createEventWatcher', () => {
     }
   });
 });
+
+describe('createEventWatcher — a new wave is told by its content, not by a clock', () => {
+  async function seeded(opts) {
+    const h = make({ messages: [], ...opts });
+    await h.watcher.tick();
+    return h;
+  }
+
+  it('a second ballistic launch at another city is announced inside the window', async () => {
+    const { watcher, notify, box, advance } = await seeded();
+    box.messages = [msg('Пуск балістики на Харків', { date: at(10) })];
+    advance(20_000);
+    await watcher.tick();
+    box.messages = [msg('Пуск балістики на Дніпро', { date: at(90) })];
+    advance(80_000);
+    await watcher.tick();
+
+    expect(notify).toHaveBeenCalledTimes(2);
+    expect(notify.mock.calls[1][0]).toMatchObject({ kind: 'ballistic_launch', wave: true });
+  });
+
+  it('a new launch after a quiet gap is a new wave; the same launch rephrased is not', async () => {
+    const { watcher, notify, box, advance } = await seeded();
+    box.messages = [msg('Пуск балістики з Курщини', { date: at(10) })];
+    advance(20_000);
+    await watcher.tick();
+    // Another channel rephrases it a minute later: still the first launch.
+    box.messages = [msg('Балістика з Курської області, пуск', { channel: '@rozvidkaneba', date: at(70) })];
+    advance(60_000);
+    await watcher.tick();
+    expect(notify).toHaveBeenCalledTimes(1);
+    // Six quiet minutes, then a launch again: a second one.
+    box.messages = [msg('Повторний пуск балістики з Курщини', { date: at(440) })];
+    advance(370_000);
+    await watcher.tick();
+    expect(notify).toHaveBeenCalledTimes(2);
+  });
+
+  it('chatter keeps a wave alive: the gap is counted from the last post, not the first', async () => {
+    const { watcher, notify, box, advance } = await seeded();
+    box.messages = [msg('Пуск балістики з Курщини', { date: at(10) })];
+    advance(20_000);
+    await watcher.tick();
+    for (let i = 1; i <= 4; i += 1) {
+      box.messages = [msg(`Балістика з Курщини, пуск, оновлення ${'!'.repeat(i)} слідкуйте ${['зараз', 'далі', 'уважно', 'ще'][i - 1]}`, { date: at(10 + i * 120) })];
+      advance(120_000);
+      await watcher.tick();
+    }
+    expect(notify).toHaveBeenCalledTimes(1);
+  });
+
+  it('a take-off repeated after a quiet gap is still the same take-off', async () => {
+    const { watcher, notify, box, advance } = await seeded();
+    box.messages = [msg('Зліт МіГ-31К з Саваслейки', { date: at(10) })];
+    advance(20_000);
+    await watcher.tick();
+    box.messages = [msg('МіГ-31К досі в повітрі', { channel: '@rozvidkaneba', date: at(500) })];
+    advance(490_000);
+    await watcher.tick();
+    expect(notify).toHaveBeenCalledTimes(1);
+  });
+
+  it('a larger count is news; the same count again is not', async () => {
+    const { watcher, notify, box, advance } = await seeded({ uavCooldownMs: 600_000 });
+    box.messages = [msg('Пуск ~20 шахедів з Курська', { date: at(10) })];
+    advance(20_000);
+    await watcher.tick();
+    box.messages = [msg('Орієнтовно 20 шахедів, пуск з Курська', { channel: '@rozvidkaneba', date: at(200) })];
+    advance(190_000);
+    await watcher.tick();
+    expect(notify).toHaveBeenCalledTimes(1);
+    box.messages = [msg('Вже ~45 шахедів, пуск триває з Курська', { date: at(260) })];
+    advance(60_000);
+    await watcher.tick();
+    expect(notify).toHaveBeenCalledTimes(2);
+    expect(notify.mock.calls[1][0]).toMatchObject({ kind: 'uav_launch', count: 45, wave: true });
+  });
+
+  it('the first announcement of a kind is not marked as a follow-up wave', async () => {
+    const { watcher, notify, box, advance } = await seeded();
+    box.messages = [msg('Пуск балістики на Харків', { date: at(10) })];
+    advance(20_000);
+    await watcher.tick();
+    expect(notify.mock.calls[0][0].wave).toBe(false);
+  });
+});
+

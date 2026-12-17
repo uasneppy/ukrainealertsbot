@@ -99,3 +99,85 @@ describe('per-chat text and send options', () => {
     expect(sendTo.mock.calls[0]).toEqual(['1', 'x']);
   });
 });
+
+describe('createChatNotifier — "told" means delivered', () => {
+  const flush = () => new Promise((r) => setTimeout(r, 0));
+
+  function makeAsync(result) {
+    let clock = 0;
+    const sendTo = vi.fn(async () => result.value);
+    const onUndelivered = vi.fn();
+    const notifier = createChatNotifier({ sendTo, getSettings: () => ({}), onUndelivered, dedupeMs: 60_000, now: () => clock });
+    return { notifier, sendTo, onUndelivered, advance: (ms) => (clock += ms) };
+  }
+
+  it('a message that never went out does not silence the next one', async () => {
+    const result = { value: 'failed' };
+    const { notifier, sendTo } = makeAsync(result);
+    notifier.deliver({ category: 'ballistic', key: 'ballistic_threat', text: 'загроза', chatIds: ['1'] });
+    await flush();
+    result.value = 'sent';
+    const second = notifier.deliver({ category: 'ballistic', key: 'ballistic_threat', text: 'загроза', chatIds: ['1'] });
+    expect(second.sent).toEqual(['1']);
+    expect(sendTo).toHaveBeenCalledTimes(2);
+  });
+
+  it('a delivered message still silences its repeat', async () => {
+    const { notifier } = makeAsync({ value: 'sent' });
+    notifier.deliver({ category: 'ballistic', key: 'ballistic_threat', text: 'загроза', chatIds: ['1'] });
+    await flush();
+    expect(notifier.deliver({ category: 'ballistic', key: 'ballistic_threat', text: 'загроза', chatIds: ['1'] }).deduped).toEqual(['1']);
+  });
+
+  it('a repeat queued while the first is still on its way is not sent twice', () => {
+    const { notifier, sendTo } = makeAsync({ value: 'sent' });
+    notifier.deliver({ category: 'ballistic', key: 'k', text: 'a', chatIds: ['1'] });
+    notifier.deliver({ category: 'ballistic', key: 'k', text: 'a', chatIds: ['1'] });
+    expect(sendTo).toHaveBeenCalledTimes(1);
+  });
+
+  it('reports an expired or failed message so the caller can catch the chat up', async () => {
+    const result = { value: 'expired' };
+    const { notifier, onUndelivered } = makeAsync(result);
+    notifier.deliver({ category: 'targets', text: 'ціль', chatIds: ['7'], context: { kind: 'threat', region: 'c:київ' } });
+    await flush();
+    expect(onUndelivered).toHaveBeenCalledWith(
+      expect.objectContaining({ chatId: '7', result: 'expired', context: { kind: 'threat', region: 'c:київ' } })
+    );
+  });
+
+  it('a dead chat is not reported for catch-up', async () => {
+    const { notifier, onUndelivered } = makeAsync({ value: 'dropped' });
+    notifier.deliver({ category: 'targets', text: 'ціль', chatIds: ['7'] });
+    await flush();
+    expect(onUndelivered).not.toHaveBeenCalled();
+  });
+
+  it('tells the per-chat renderer how its message ended', async () => {
+    const { notifier } = makeAsync({ value: 'expired' });
+    const settled = vi.fn();
+    notifier.deliver({ category: 'targets', chatIds: ['7'], render: () => ({ text: 'ціль', onSettled: settled }) });
+    await flush();
+    expect(settled).toHaveBeenCalledWith('expired');
+  });
+});
+
+describe('createChatNotifier — fresh events and category modes', () => {
+  it('a fresh event is sent inside the window, and still silences the regional variant', () => {
+    const { notifier, sendTo } = make();
+    notifier.deliver({ category: 'uav', key: 'uav_launch', text: 'хвиля 1', chatIds: ['1'] });
+    const second = notifier.deliver({ category: 'uav', key: 'uav_launch', text: 'хвиля 2', chatIds: ['1'], fresh: true });
+    expect(second.sent).toEqual(['1']);
+    const regional = notifier.deliver({ category: 'uav', key: 'uav_launch|c:київ', text: 'регіон', chatIds: ['1'] });
+    expect(regional.deduped).toEqual(['1']);
+    expect(sendTo).toHaveBeenCalledTimes(2);
+  });
+
+  it('an opt-in category is silent unless the chat turned it on', () => {
+    const { notifier } = make({ settings: { 1: { drones: true }, 2: {} } });
+    const r = notifier.deliver({ category: 'drones', optIn: true, text: 'дрони', chatIds: ['1', '2'] });
+    expect(r.sent).toEqual(['1']);
+    expect(r.muted).toEqual(['2']);
+  });
+});
+

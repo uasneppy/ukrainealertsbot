@@ -52,8 +52,14 @@ export const DEFAULT_MAX_IN_FLIGHT = 8;
 /** How long "no rights to send" must persist before the chat counts as dead. */
 export const DEFAULT_SOFT_DEAD_AFTER_MS = 3 * 24 * 60 * 60 * 1000;
 
-/** Lower goes first. Ties keep arrival order. */
+/** Lower goes first. Ties go by urgency, then arrival order. */
 export const PRIORITY = Object.freeze({ target: 0, alert: 1, advisory: 2, event: 3 });
+/**
+ * Urgency of a message that states none. Within one priority a ballistic
+ * missile (minutes) must not queue behind a cruise missile three hundred
+ * kilometres out just because that one was noticed first.
+ */
+export const DEFAULT_URGENCY = 1000;
 
 /** Longest single idle sleep, so a stray long timer never outlives the queue. */
 const MAX_IDLE_MS = 1000;
@@ -147,6 +153,14 @@ export function createSender({
   onMigrate = null,
   onThreadGone = null,
   onChange = null,
+  // (item) => boolean — asked right before a message goes out and when a
+  // saved backlog is restored: is this still true? A queue is a delay, and
+  // «відбій» that waited through a flood-wait may no longer be. False
+  // resolves the message 'stale' instead of sending it.
+  validate = null,
+  // ({ chatId, text, meta }, telegramMessage) — after a successful send; the
+  // only place the message id is known (live messages are edited by it).
+  onSent = null,
   minIntervalMs = DEFAULT_MIN_INTERVAL_MS,
   perChatIntervalMs = DEFAULT_PER_CHAT_INTERVAL_MS,
   maxRetries = DEFAULT_MAX_RETRIES,
@@ -178,6 +192,19 @@ export function createSender({
   let wakeUp = null;
 
   const key = (chatId) => String(chatId);
+  const urgencyOf = (item) => (Number.isFinite(item.urgency) ? item.urgency : DEFAULT_URGENCY);
+  const before = (a, b) => a.priority - b.priority || urgencyOf(a) - urgencyOf(b) || a.seq - b.seq;
+
+  /** A validator that throws must never cost a message: unknown means send. */
+  function stillTrue(item) {
+    if (!validate) return true;
+    try {
+      return validate({ chatId: item.chatId, text: item.text, meta: item.meta ?? null, createdAt: item.createdAt }) !== false;
+    } catch (err) {
+      log.error?.('[sender] validate failed:', err?.message ?? err);
+      return true;
+    }
+  }
 
   function hook(name, fn, ...args) {
     if (!fn) return;
@@ -243,7 +270,7 @@ export function createSender({
     for (const item of items) {
       if (item.busy || chatBusy.has(item.key)) continue;
       const best = byChat.get(item.key);
-      if (!best || item.priority < best.priority || (item.priority === best.priority && item.seq < best.seq)) {
+      if (!best || before(item, best) < 0) {
         byChat.set(item.key, item);
       }
     }
@@ -355,8 +382,9 @@ export function createSender({
   async function attempt(item) {
     try {
       // Called synchronously so a send is timed where it was dispatched.
-      await withTimeout(Promise.resolve(send(item.chatId, item.text, item.extra)));
+      const message = await withTimeout(Promise.resolve(send(item.chatId, item.text, item.extra)));
       noRightsSince.delete(item.key);
+      hook('onSent', onSent, { chatId: item.chatId, text: item.text, meta: item.meta ?? null }, message);
       finish(item, 'sent');
     } catch (err) {
       handleFailure(item, err);
@@ -397,7 +425,13 @@ export function createSender({
         const candidates = heads();
         const ready = candidates
           .filter((item) => readyAt(item) <= t)
-          .sort((a, b) => a.priority - b.priority || a.seq - b.seq);
+          .sort(before);
+
+        if (ready.length > 0 && !stillTrue(ready[0])) {
+          log.warn?.(`[sender] ${ready[0].chatId}: message no longer true, not sent`);
+          finish(ready[0], 'stale');
+          continue;
+        }
 
         if (ready.length > 0) {
           const since = t - lastDispatchAt;
@@ -432,7 +466,11 @@ export function createSender({
     loop().catch((err) => log.error?.('[sender] loop failed:', err?.message ?? err));
   }
 
-  function enqueue(chatId, text, { priority = PRIORITY.alert, ttlMs = null, extra = null, createdAt = null } = {}) {
+  function enqueue(
+    chatId,
+    text,
+    { priority = PRIORITY.alert, urgency = null, ttlMs = null, extra = null, createdAt = null, meta = null } = {}
+  ) {
     let resolve;
     const result = new Promise((r) => {
       resolve = r;
@@ -445,6 +483,10 @@ export function createSender({
       text,
       extra: extra ? { ...extra } : null,
       priority,
+      urgency: Number.isFinite(urgency) ? urgency : undefined,
+      // Plain JSON describing what the message claims (kind, region, …), so a
+      // validator — and the next process, after a restart — can re-check it.
+      meta: meta ? { ...meta } : null,
       seq: seq++,
       createdAt: born,
       expiresAt: ttlMs != null ? born + ttlMs : null,
@@ -462,8 +504,8 @@ export function createSender({
   return {
     /**
      * Queues a message. Never rejects — resolves 'sent' | 'dropped' |
-     * 'failed' | 'expired'.
-     * @param {object} [opts] { priority, ttlMs, extra } — extra goes to send()
+     * 'failed' | 'expired' | 'stale' (the validator said it is no longer true).
+     * @param {object} [opts] { priority, urgency, ttlMs, extra, meta } — extra goes to send()
      */
     sendTo(chatId, text, opts) {
       return enqueue(chatId, text, opts);
@@ -497,11 +539,13 @@ export function createSender({
     snapshot() {
       return items
         .filter((item) => !item.busy)
-        .map(({ chatId, text, extra, priority, createdAt, expiresAt }) => ({
+        .map(({ chatId, text, extra, priority, urgency, meta, createdAt, expiresAt }) => ({
           chatId,
           text,
           extra,
           priority,
+          urgency,
+          meta: meta ?? undefined,
           createdAt,
           expiresAt,
         }));
@@ -515,8 +559,14 @@ export function createSender({
         if (entry?.chatId == null || typeof entry.text !== 'string') continue;
         if (entry.expiresAt != null && t > entry.expiresAt) continue;
         const createdAt = Number.isFinite(entry.createdAt) ? entry.createdAt : t;
+        const meta = entry.meta && typeof entry.meta === 'object' ? entry.meta : null;
+        // The backlog was written by a process that has since died; what it
+        // meant to say is checked against what is true now.
+        if (!stillTrue({ chatId: entry.chatId, text: entry.text, meta, createdAt })) continue;
         enqueue(entry.chatId, entry.text, {
           priority: Number.isFinite(entry.priority) ? entry.priority : PRIORITY.alert,
+          urgency: Number.isFinite(entry.urgency) ? entry.urgency : null,
+          meta,
           ttlMs: entry.expiresAt != null ? entry.expiresAt - createdAt : null,
           extra: entry.extra ?? null,
           createdAt,

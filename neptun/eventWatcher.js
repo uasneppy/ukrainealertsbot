@@ -13,15 +13,21 @@
  *  1. The first poll only seeds. After a restart, whatever is in the last ten
  *     minutes of the feed was already announced (or is history) — it must not
  *     be re-blasted to every chat.
- *  2. One announcement per kind per cooldown. Channels repeat and rephrase the
- *     same take-off for an hour; the second message is not a second take-off.
+ *  2. One announcement per event, and an event is told by its content. Channels
+ *     repeat and rephrase the same take-off for an hour; the second message
+ *     is not a second take-off. But a second ballistic launch eight minutes
+ *     after the first is a second launch, and a fixed thirty-minute silence
+ *     per kind swallowed it. So inside the window a post is still announced
+ *     when it names a new direction, a larger count, or — for launches — comes
+ *     after the channels had gone quiet about the previous one.
  *  3. Only the configured channels count. Hyperlocal channels narrate every
  *     rumour; a nationwide warning to every subscriber needs an official or
  *     intelligence source behind it.
  *  4. A failed poll is a skipped tick, never a guess.
  */
 
-import { detectEvents, quoteMessage, EVENT_KINDS } from './eventDetector.js';
+import { detectEvents, quoteMessage, normalizeText, EVENT_KINDS } from './eventDetector.js';
+import { mentionedRegions } from './regionMentions.js';
 
 /** Channels whose messages may trigger a nationwide event (NEPTUN's official + intelligence tier). */
 export const DEFAULT_EVENT_CHANNELS = ['@kpszsu', '@rozvidkaneba', '@ukrainian_intelligence'];
@@ -34,6 +40,22 @@ export const DEFAULT_EVENT_COOLDOWN_MS = 30 * 60 * 1000;
  * the news, so they get a shorter window than a take-off.
  */
 export const DEFAULT_UAV_COOLDOWN_MS = 10 * 60 * 1000;
+/**
+ * How long the channels must have been silent about a launch before another
+ * launch post counts as a new one. Reposts of one launch arrive within a
+ * minute or two of each other; five quiet minutes and then «пуск» again is
+ * a second salvo.
+ */
+export const DEFAULT_WAVE_GAP_MS = 5 * 60 * 1000;
+/** A growing count is news, but not every increment of it. */
+export const DEFAULT_COUNT_REPEAT_MS = 2 * 60 * 1000;
+/**
+ * Kinds that are discrete acts: each launch is its own event. The rest are
+ * states (aircraft airborne, carriers at sea, a standing threat) that the
+ * channels restate for as long as they last.
+ */
+const LAUNCH_KINDS = new Set(['ballistic_launch', 'cruise_launch', 'kalibr_launch', 'kinzhal_launch', 'uav_launch']);
+
 /** A message older than this on a poll (after an outage) is history, not news. */
 export const DEFAULT_MAX_MESSAGE_AGE_MS = 15 * 60 * 1000;
 
@@ -51,6 +73,8 @@ export function createEventWatcher({
   channels = DEFAULT_EVENT_CHANNELS,
   cooldownMs = DEFAULT_EVENT_COOLDOWN_MS,
   uavCooldownMs = DEFAULT_UAV_COOLDOWN_MS,
+  waveGapMs = DEFAULT_WAVE_GAP_MS,
+  countRepeatMs = DEFAULT_COUNT_REPEAT_MS,
   intervalMs = DEFAULT_EVENT_POLL_MS,
   maxMessageAgeMs = DEFAULT_MAX_MESSAGE_AGE_MS,
   detect = detectEvents,
@@ -64,7 +88,9 @@ export function createEventWatcher({
   const channelSet = new Set((Array.isArray(channels) ? channels : []).map(normalizeChannel).filter(Boolean));
 
   const seenMessages = new Map(); // key → seen-at (pruned by age)
-  const lastAnnouncedAt = new Map(); // kind → epoch ms
+  // kind → { announcedAt, lastSeenAt, count, regions, sigs } — the event as
+  // last announced, and everything the channels have said about it since.
+  const waves = new Map();
   let knownMigIds = new Set();
   let seeded = false;
   let migSeeded = false;
@@ -75,9 +101,43 @@ export function createEventWatcher({
   const messageKey = (m) => `${normalizeChannel(m.channel)}|${m.date ?? ''}|${String(m.text).slice(0, 200)}`;
   const cooldownFor = (kind) => (kind === 'uav_launch' ? uavCooldownMs : cooldownMs);
 
+  // Wording stripped to its letters: the same sentence reposted with another
+  // emoji or timestamp is the same sentence.
+  const signature = (sentence) => normalizeText(sentence).replace(/[^\p{L}]+/gu, ' ').trim();
+
   function announceable(kind, t) {
-    const last = lastAnnouncedAt.get(kind);
+    const last = waves.get(kind)?.announcedAt;
     return last == null || t - last >= cooldownFor(kind);
+  }
+
+  /**
+   * Decides whether a detected event is news, and records it either way.
+   * @returns {null | { wave: boolean }} null when it repeats what was announced
+   */
+  function judge(kind, { count = null, regions = new Set(), sig = '' }, t) {
+    const prev = waves.get(kind);
+    if (!prev || t - prev.announcedAt >= cooldownFor(kind)) {
+      waves.set(kind, { announcedAt: t, lastSeenAt: t, count, regions: new Set(regions), sigs: new Set([sig]) });
+      return { wave: false };
+    }
+
+    const repeat = prev.sigs.has(sig);
+    const launch = LAUNCH_KINDS.has(kind);
+    const newDirection = launch && [...regions].some((r) => !prev.regions.has(r));
+    const moreCount =
+      count != null &&
+      (prev.count != null ? count > prev.count : kind === 'uav_launch') &&
+      t - prev.announcedAt >= countRepeatMs;
+    const afterQuiet = launch && t - prev.lastSeenAt >= waveGapMs;
+    const news = !repeat && (newDirection || moreCount || afterQuiet);
+
+    prev.lastSeenAt = t;
+    prev.sigs.add(sig);
+    for (const r of regions) prev.regions.add(r);
+    if (count != null && (prev.count == null || count > prev.count)) prev.count = count;
+    if (!news) return null;
+    prev.announcedAt = t;
+    return { wave: true };
   }
 
   async function runTick() {
@@ -126,8 +186,9 @@ export function createEventWatcher({
       } else {
         for (const m of unseen) {
           for (const { kind, count, sentence } of detect(m.text)) {
-            if (!EVENT_KINDS[kind] || !announceable(kind, t)) continue;
-            lastAnnouncedAt.set(kind, t);
+            if (!EVENT_KINDS[kind]) continue;
+            const verdict = judge(kind, { count, regions: mentionedRegions(m.text), sig: signature(sentence ?? m.text) }, t);
+            if (!verdict) continue;
             // Quote the sentence that triggered the event, not the whole post:
             // a long message quoted whole was a truncated wall of bullets.
             const quote = sentence ? quoteMessage(sentence) : quoteMessage(m.text);
@@ -138,6 +199,10 @@ export function createEventWatcher({
               quote,
               channel: normalizeChannel(m.channel),
               date: m.date ?? null,
+              // A follow-up inside the usual window: the watcher vouches it
+              // is a new event, so a per-chat "said this recently" filter
+              // downstream must not swallow it.
+              wave: verdict.wave,
             });
           }
         }
@@ -160,7 +225,7 @@ export function createEventWatcher({
         } else {
           for (const th of migs) {
             if (knownMigIds.has(th.id) || !announceable('mig31k_takeoff', t)) continue;
-            lastAnnouncedAt.set('mig31k_takeoff', t);
+            judge('mig31k_takeoff', { count: null, sig: `map:${th.id}` }, t);
             announced.push({
               kind: 'mig31k_takeoff',
               category: EVENT_KINDS.mig31k_takeoff.category,
@@ -168,6 +233,7 @@ export function createEventWatcher({
               quote: String(th.explanationShort ?? th.title ?? '').trim(),
               channel: 'NEPTUN',
               date: th.confirmedAt ?? th.updatedAt ?? null,
+              wave: false,
             });
           }
         }

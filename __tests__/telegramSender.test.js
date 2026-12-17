@@ -510,4 +510,97 @@ describe('createSender — per-chat lanes', () => {
     await fresh.drain();
     expect(seen).toEqual([[2, 'waiting', 4]]);
   });
+
+  it('within one priority the most urgent goes first: ballistic before a cruise missile', async () => {
+    const clock = makeClock();
+    const seen = [];
+    const sender = createSender({
+      send: async (chatId, text) => seen.push(text),
+      maxInFlight: 1,
+      ...clock,
+      log: silence,
+    });
+
+    await Promise.all([
+      sender.sendTo(1, 'first out', { priority: PRIORITY.target }),
+      sender.sendTo(2, 'cruise, far', { priority: PRIORITY.target, urgency: 40 }),
+      sender.sendTo(3, 'cruise, near', { priority: PRIORITY.target, urgency: 20 }),
+      sender.sendTo(4, 'ballistic', { priority: PRIORITY.target, urgency: 0 }),
+    ]);
+
+    expect(seen).toEqual(['first out', 'ballistic', 'cruise, near', 'cruise, far']);
+  });
+
+  it('asks whether a queued message is still true right before it goes', async () => {
+    const clock = makeClock();
+    const seen = [];
+    const sender = createSender({
+      send: async (chatId, text) => seen.push(text),
+      validate: (item) => item.meta?.kind !== 'alert-off',
+      ...clock,
+      log: silence,
+    });
+
+    const results = await Promise.all([
+      sender.sendTo(1, 'тривога', { meta: { kind: 'alert-on' } }),
+      sender.sendTo(2, 'відбій', { meta: { kind: 'alert-off' } }),
+    ]);
+
+    expect(results).toEqual(['sent', 'stale']);
+    expect(seen).toEqual(['тривога']);
+  });
+
+  it('a validator that throws never costs a message', async () => {
+    const clock = makeClock();
+    const sender = createSender({
+      send: async () => {},
+      validate: () => {
+        throw new Error('boom');
+      },
+      ...clock,
+      log: silence,
+    });
+    await expect(sender.sendTo(1, 'тривога', { meta: { kind: 'alert-on' } })).resolves.toBe('sent');
+  });
+
+  it('hands the delivered Telegram message to onSent, with the item\'s meta', async () => {
+    const clock = makeClock();
+    const onSent = vi.fn();
+    const sender = createSender({
+      send: async () => ({ message_id: 77 }),
+      onSent,
+      ...clock,
+      log: silence,
+    });
+    await sender.sendTo(5, 'ціль', { meta: { kind: 'threat', region: 'c:київ' } });
+    expect(onSent).toHaveBeenCalledWith(
+      expect.objectContaining({ chatId: 5, text: 'ціль', meta: { kind: 'threat', region: 'c:київ' } }),
+      { message_id: 77 }
+    );
+  });
+
+  it('restore() keeps meta and urgency, and drops what the validator rejects', async () => {
+    const clock = makeClock();
+    const stuck = createSender({ send: () => new Promise(() => {}), sendTimeoutMs: 0, maxInFlight: 1, ...clock, log: silence });
+    stuck.sendTo(1, 'in flight');
+    stuck.sendTo(2, 'тривога', { meta: { kind: 'alert-on', region: 'c:київ' }, urgency: 3 });
+    stuck.sendTo(3, 'відбій', { meta: { kind: 'alert-off', region: 'c:київ' } });
+    await Promise.resolve();
+    const saved = JSON.parse(JSON.stringify(stuck.snapshot()));
+    expect(saved.map((e) => [e.text, e.meta?.kind, e.urgency])).toEqual([
+      ['тривога', 'alert-on', 3],
+      ['відбій', 'alert-off', undefined],
+    ]);
+
+    const seen = [];
+    const fresh = createSender({
+      send: async (chatId, text) => seen.push(text),
+      validate: (item) => item.meta?.kind !== 'alert-off',
+      ...clock,
+      log: silence,
+    });
+    expect(fresh.restore(saved)).toBe(1);
+    await fresh.drain();
+    expect(seen).toEqual(['тривога']);
+  });
 });
