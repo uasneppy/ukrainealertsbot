@@ -52,6 +52,7 @@ renderer — it needs no Telegram token and writes a PNG you can open.
 | `neptun/kinematics.js` | Typical speeds by type, time to a circle or a boundary, where a target with an old report probably is by now (brings a warning forward, never cancels one) |
 | `neptun/trackLinking.js` | Links a target that reappears under a new id to the one that vanished (`TRACK_LINKING`, off by default; never ballistic) |
 | `neptun/notifyPolicy.js` | Pure: category of an alert/advisory/target message, message lifetime by type, urgency order |
+| `neptun/targetPresence.js` | Whether a queued warning's targets are gone: only when an authoritative read, taken well after any source last listed them, lacks them. Absence from the socket alone proves nothing |
 | `neptun/regionNotifier.js` | Turns watcher events into per-chat messages: chat mode, target dedupe, catch-up summary for a chat whose message expired |
 | `neptun/liveMessages.js` | One target warning per chat and region kept current by silent edits (`LIVE_MESSAGES`, off by default) |
 | `neptun/recorder.js`, `neptun/replay.js` | `RECORD_FILE` writes what the watcher was shown; `scripts/replay.js` runs it through the same watcher and notifiers and prints what would have been sent |

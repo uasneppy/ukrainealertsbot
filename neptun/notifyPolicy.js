@@ -104,9 +104,10 @@ export function quietAtNight(category, mode) {
  * @param {{ meta: object|null, createdAt: number }} item
  * @param {object} now
  * @param {(cacheKey: string) => { confirmed: boolean, at: number }|null} [now.alertState]
- * @param {Set<string>|null} [now.liveIds]  ids in fresh data, or null when the data isn't fresh
+ * @param {((ids: string[], when: { since: number }) => boolean)|null} [now.targetsGone]
+ *   whether every one of these targets is known to be gone (targetPresence.js)
  */
-export function isSuperseded(item, { alertState = null, liveIds = null } = {}) {
+export function isSuperseded(item, { alertState = null, targetsGone = null } = {}) {
   const meta = item?.meta;
   if (!meta) return false;
   if (meta.kind === 'alert') {
@@ -115,8 +116,8 @@ export function isSuperseded(item, { alertState = null, liveIds = null } = {}) {
     return Boolean(state.confirmed) !== Boolean(meta.active) && state.at > (item.createdAt ?? 0);
   }
   if (meta.kind === 'threat') {
-    if (!liveIds || !Array.isArray(meta.ids) || meta.ids.length === 0) return false;
-    return !meta.ids.some((id) => liveIds.has(String(id)));
+    if (!targetsGone || !Array.isArray(meta.ids) || meta.ids.length === 0) return false;
+    return targetsGone(meta.ids.map(String), { since: item.createdAt ?? 0 }) === true;
   }
   return false;
 }

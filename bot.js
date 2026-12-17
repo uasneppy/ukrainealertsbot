@@ -104,6 +104,7 @@ import { createSender, PRIORITY } from './telegramSender.js';
 import { parseQuietHours, isQuietHour } from './neptun/quietHours.js';
 import { createTargetDedupe } from './neptun/targetDedupe.js';
 import { createSnapshotSource, createWatcherSource } from './neptun/liveState.js';
+import { createTargetPresence } from './neptun/targetPresence.js';
 import { createFrameCache } from './neptun/frameCache.js';
 
 dotenv.config();
@@ -183,12 +184,15 @@ async function nightFactsFor(region, geo) {
 // The alert watcher reads the freshest source (live stream first), not the
 // authoritative-but-laggier REST the maps use — a notification is a race the
 // stream wins. See createWatcherSource.
-const watcherSnapshot = createWatcherSource({
+// Every snapshot the watcher reads is also what targetPresence goes by when the
+// sender asks whether a queued warning's targets are gone.
+const targetPresence = createTargetPresence();
+const watcherSnapshot = targetPresence.watching(createWatcherSource({
   apiSource: liveSnapshot,
   getState,
   hasSnapshot,
   streamAgeMs,
-});
+}));
 
 const jsonCompare = (a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b));
 
@@ -711,20 +715,23 @@ if (token && !isTestEnv) {
     onChange: () => scheduleOutboxWrite(),
     // A queue is a delay. Asked just before a message goes out and when the
     // previous run's backlog is restored: «тривога» after the відбій was
-    // confirmed, or a target that is no longer in fresh data, is withheld.
+    // confirmed, or a target that every source has lost, is withheld.
     validate: (item) => !isSuperseded(item, {
       alertState: (cacheKey) => getAlertState()[cacheKey] ?? null,
-      liveIds: liveThreatIds(),
+      targetsGone: (ids, when) => {
+        noteStreamTargets();
+        return targetPresence.gone(ids, when);
+      },
     }),
   });
 
-  // Ids in the stream's state while it is fresh enough to vouch for an
-  // absence; null otherwise — not knowing is never a reason to withhold.
-  function liveThreatIds() {
-    if (!hasSnapshot()) return null;
+  // What the socket lists right now counts as listed, aged or not: a target
+  // on a fresh socket is never "gone", whatever the last REST read lacked.
+  function noteStreamTargets() {
+    if (!hasSnapshot()) return;
     const age = streamAgeMs();
-    if (!Number.isFinite(age) || age > 45_000) return null;
-    return new Set((getState().threats ?? []).map((t) => String(t.id)));
+    if (!Number.isFinite(age) || age > 45_000) return;
+    targetPresence.observe({ ids: (getState().threats ?? []).map((t) => t?.id).filter((id) => id != null) });
   }
 
   // What is still queued survives a deploy: written a moment after each

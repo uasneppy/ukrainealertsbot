@@ -126,14 +126,17 @@ describe('isSuperseded', () => {
   it('sends when the current state is unknown or the message carries no meta', () => {
     expect(isSuperseded({ meta: { kind: 'alert', region: 'c:київ', active: true }, createdAt: 1 }, { alertState: states({}) })).toBe(false);
     expect(isSuperseded({ meta: null, createdAt: 1 }, {})).toBe(false);
-    expect(isSuperseded({ meta: { kind: 'threat', ids: ['a'] }, createdAt: 1 }, { liveIds: null })).toBe(false);
+    expect(isSuperseded({ meta: { kind: 'threat', ids: ['a'] }, createdAt: 1 }, { targetsGone: null })).toBe(false);
   });
 
-  it('withholds a target message only when none of its targets is in fresh data any more', () => {
+  it('withholds a target message only when it is told that its targets are gone', () => {
     const meta = { kind: 'threat', ids: ['a', 'b'] };
-    expect(isSuperseded({ meta, createdAt: 1 }, { liveIds: new Set(['b', 'c']) })).toBe(false);
-    expect(isSuperseded({ meta, createdAt: 1 }, { liveIds: new Set(['c']) })).toBe(true);
-    expect(isSuperseded({ meta: { kind: 'threat', ids: [] }, createdAt: 1 }, { liveIds: new Set() })).toBe(false);
+    const asked = [];
+    const targetsGone = (ids, when) => { asked.push([ids, when]); return ids.includes('b'); };
+    expect(isSuperseded({ meta, createdAt: 5 }, { targetsGone })).toBe(true);
+    expect(asked).toEqual([[['a', 'b'], { since: 5 }]]);
+    expect(isSuperseded({ meta: { kind: 'threat', ids: ['a'] }, createdAt: 5 }, { targetsGone })).toBe(false);
+    expect(isSuperseded({ meta: { kind: 'threat', ids: [] }, createdAt: 5 }, { targetsGone: () => true })).toBe(false);
   });
 });
 

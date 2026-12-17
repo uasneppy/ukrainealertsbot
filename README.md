@@ -556,6 +556,7 @@ ukrainealertsbot/
 │   ├── kinematics.js       # Typical speeds, time to a region, where an old report is by now
 │   ├── trackLinking.js     # The same target under a new id (TRACK_LINKING)
 │   ├── notifyPolicy.js     # Which category a message belongs to, how long it stays news, what goes first
+│   ├── targetPresence.js   # Whether a queued warning's targets are really gone, across both data sources
 │   ├── regionNotifier.js   # Watcher events → messages per chat (mode, dedupe, catch-up)
 │   ├── liveMessages.js     # One warning per attack kept current by edits (LIVE_MESSAGES)
 │   ├── recorder.js         # Writes what the watcher saw to a file (RECORD_FILE)
