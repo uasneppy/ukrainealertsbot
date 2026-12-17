@@ -26,6 +26,7 @@ import {
   CALLBACK_UNSUBSCRIBE,
   CALLBACK_TOGGLE,
   CALLBACK_NIGHT,
+  CALLBACK_MODE,
 } from './neptun/keyboards.js';
 import { buildRegionStatus, formatRegionReport, fmtKyivTime } from './neptun/regionContext.js';
 import { getOrLaunchBrowser, closeBrowser } from './neptun/browser.js';
@@ -46,12 +47,9 @@ import {
   MAX_PER_CHAT,
 } from './neptun/subscriptions.js';
 import { formatStatusReport } from './neptun/statusReport.js';
-import {
-  createAlertWatcher,
-  formatAlertNotification,
-  formatThreatNotification,
-  formatAdvisoryNotification,
-} from './neptun/alertWatcher.js';
+import { createAlertWatcher } from './neptun/alertWatcher.js';
+import { createRegionNotifier } from './neptun/regionNotifier.js';
+import { isSuperseded, formatCatchUp, createCatchUpGate, quietAtNight } from './neptun/notifyPolicy.js';
 import { createEventWatcher, DEFAULT_EVENT_CHANNELS } from './neptun/eventWatcher.js';
 import { formatEventNotification } from './neptun/eventDetector.js';
 import { createNightLog } from './neptun/nightLog.js';
@@ -75,6 +73,9 @@ import {
   getChatThread,
   setChatThread,
   migrateChatSettings,
+  CHAT_MODES,
+  getChatMode,
+  setChatMode,
 } from './neptun/chatSettings.js';
 import { createAdminGate, isGroupChat } from './neptun/adminGate.js';
 import { createChatNotifier } from './neptun/chatNotifier.js';
@@ -82,6 +83,7 @@ import {
   loadAlertState,
   recordAlertState,
   flushAlertState,
+  getAlertState,
 } from './neptun/alertState.js';
 import { createSender, PRIORITY } from './telegramSender.js';
 import { parseQuietHours, isQuietHour } from './neptun/quietHours.js';
@@ -524,11 +526,31 @@ export function formatSubscribeStatus(status) {
   return `${emoji} ${b(`Зараз ${where} тривога${since ? ` з ${since}` : ''}.`)}`;
 }
 
-export function formatSubscribeReply(result, query, statusLine = '') {
+/**
+ * What is in the air over the region at the moment of subscribing. The
+ * watcher takes a new subscription's first look silently — it can't tell a
+ * target that just appeared from one that was there all along — so this line
+ * is the only way a chat that subscribes mid-raid learns of it. Counts
+ * objects, not markers: «Група БпЛА (5+)» is five.
+ */
+export function formatSubscribeTargets(status) {
+  if (!status) return '';
+  const count = (list) => (list ?? []).reduce((n, t) => n + (t?.count ?? 1), 0);
+  const parts = [];
+  const inRegion = count(status.threatsIn);
+  const near = count(status.threatsNear);
+  if (inRegion) parts.push(`у регіоні ${inRegion}`);
+  if (near) parts.push(`поблизу ${near}`);
+  if (!parts.length) return '';
+  return `⚠️ За даними моніторингу цілей зараз: ${parts.join(', ')}. ${i('Мапа: /map')}`;
+}
+
+export function formatSubscribeReply(result, query, statusLine = '', targetsLine = '') {
   if (result.ok) {
     return [
       `✅ ${b('Підписано на сповіщення:')} ${b(result.region.name)}`,
       ...(statusLine ? [statusLine] : []),
+      ...(targetsLine ? [targetsLine] : []),
       '',
       'Надсилатиму тривогу та відбій (зокрема зміну жовтого й червоного рівнів), цілі поблизу та загальнодержавні загрози (балістика, МіГ-31К, авіація, «Калібри», пуски БпЛА).',
       '',
@@ -645,7 +667,23 @@ if (token && !isTestEnv) {
     // itself from now on rather than not at all.
     onThreadGone: (chatId) => setChatThread(chatId, null),
     onChange: () => scheduleOutboxWrite(),
+    // A queue is a delay. Asked just before a message goes out and when the
+    // previous run's backlog is restored: «тривога» after the відбій was
+    // confirmed, or a target that is no longer in fresh data, is withheld.
+    validate: (item) => !isSuperseded(item, {
+      alertState: (cacheKey) => getAlertState()[cacheKey] ?? null,
+      liveIds: liveThreatIds(),
+    }),
   });
+
+  // Ids in the stream's state while it is fresh enough to vouch for an
+  // absence; null otherwise — not knowing is never a reason to withhold.
+  function liveThreatIds() {
+    if (!hasSnapshot()) return null;
+    const age = streamAgeMs();
+    if (!Number.isFinite(age) || age > 45_000) return null;
+    return new Set((getState().threats ?? []).map((t) => String(t.id)));
+  }
 
   // What is still queued survives a deploy: written a moment after each
   // change, re-queued on boot if it's recent. A redeploy mid-fan-out would
@@ -703,7 +741,9 @@ if (token && !isTestEnv) {
   // A live target still queued after this long is no longer news ("наближається"
   // two minutes late is worse than nothing) and is dropped instead of sent.
   // 0 = never drop.
-  const targetTtlMs = numEnv('TARGET_TTL_MS') ?? 90_000;
+  // Unset → by type (a ballistic warning ages in a minute, a cruise missile's
+  // in three); a number applies to every type.
+  const targetTtlMs = numEnv('TARGET_TTL_MS');
   // Kyiv hours in which drone-launch counts arrive without sound, for chats
   // that keep «Тихо вночі» on. QUIET_HOURS=off disables it.
   const quietHours = parseQuietHours(process.env.QUIET_HOURS);
@@ -727,69 +767,52 @@ if (token && !isTestEnv) {
   const chatNotifier = createChatNotifier({
     sendTo: (chatId, text, opts = {}) => notificationSender.sendTo(chatId, text, {
       priority: opts.priority ?? PRIORITY.alert,
+      urgency: opts.urgency ?? null,
       ttlMs: opts.ttlMs ?? null,
+      meta: opts.meta ?? null,
       extra: sendExtra(chatId, opts),
     }),
     getSettings: getChatSettings,
+    onUndelivered: (info) => {
+      sendCatchUp(info).catch((err) => console.error('[catch-up] failed:', err?.message ?? err));
+    },
   });
 
-  const notifyRegionEvent = (event) => {
-    if (event.kind === 'alert') {
-      chatNotifier.deliver({
-        category: alertRoute(event),
-        text: formatAlertNotification(event),
-        chatIds: event.chatIds,
-        sendOpts: { priority: PRIORITY.alert },
-      });
-      return;
-    }
-    if (event.kind === 'threat') {
-      // One message per category, as for advisories. Each chat gets only the
-      // targets it hasn't already heard about at this stage — a chat
-      // subscribed to both Київ and Київщина hears a missile once, not twice.
-      const buckets = new Map();
-      for (const item of event.events) {
-        const category = threatRoute(item.threat.type);
-        if (!buckets.has(category)) buckets.set(category, []);
-        buckets.get(category).push(item);
-      }
-      for (const [category, events] of buckets) {
-        // A held-back KAB count rides with the message that has KABs in it.
-        const heldKab = events.some((e) => e.threat.type === 'kab') ? event.heldKab ?? 0 : 0;
-        chatNotifier.deliver({
-          category,
-          text: '',
-          chatIds: event.chatIds,
-          render: (chatId) => {
-            const fresh = targetDedupe.filter(chatId, events);
-            return fresh.length ? formatThreatNotification({ ...event, events: fresh, heldKab }) : null;
-          },
-          sendOpts: { priority: PRIORITY.target, ttlMs: targetTtlMs > 0 ? targetTtlMs : null },
-        });
-      }
-      return;
-    }
-    if (event.kind === 'advisory') {
-      // Usually one advisory; if several types land at once, one message per
-      // category so a muted category never drags another along with it.
-      const buckets = new Map();
-      for (const item of event.events) {
-        const route = advisoryRoute(item.threat.type, event.region.cacheKey);
-        const bucket = buckets.get(route.key) ?? { ...route, events: [] };
-        bucket.events.push(item);
-        buckets.set(route.key, bucket);
-      }
-      for (const { category, key, events } of buckets.values()) {
-        chatNotifier.deliver({
-          category,
-          key,
-          text: formatAdvisoryNotification({ region: event.region, events }),
-          chatIds: event.chatIds,
-          sendOpts: { priority: PRIORITY.advisory },
-        });
-      }
-    }
-  };
+  // A warning that expired in the queue or failed to send is not repeated —
+  // its words describe a minute that has passed. The chat gets where its
+  // region stands now, once, and only if something is still going on.
+  const catchUpGate = createCatchUpGate();
+  async function sendCatchUp({ chatId, context }) {
+    const region = context?.region;
+    if (!region?.cacheKey) return;
+    if (!listSubscriptions(chatId).some((sub) => sub.cacheKey === region.cacheKey)) return;
+    if (!catchUpGate.allow(chatId, region.cacheKey)) return;
+    // No fresh data, nothing true to say (the data-gap notice covers that).
+    const snapshot = await watcherSnapshot.get();
+    if (!snapshot) return;
+    const geo = await getGeoData();
+    const status = buildRegionStatus({ region, threats: snapshot.threats, alerts: snapshot.alerts, geo });
+    const count = (list) => (list ?? []).reduce((n, t) => n + (t?.count ?? 1), 0);
+    const text = formatCatchUp({
+      region,
+      statusLine: formatSubscribeStatus(status),
+      inRegion: count(status.threatsIn),
+      near: count(status.threatsNear),
+      alertActive: status.alertActive,
+    });
+    if (!text) return;
+    // Straight to the sender: a catch-up that fails is not caught up again.
+    notificationSender.sendTo(chatId, text, { priority: PRIORITY.alert, extra: sendExtra(chatId) });
+  }
+
+  // Watcher events → per-chat messages (modes, opt-in drones, data notices).
+  const notifyRegionEvent = createRegionNotifier({
+    chatNotifier,
+    targetDedupe,
+    getMode: getChatMode,
+    routes: { alertRoute, advisoryRoute, threatRoute },
+    ...(targetTtlMs !== undefined ? { targetTtlMs } : {}),
+  });
 
   // When the previous process was last known alive (its final heartbeat). The
   // remembered alert state is trusted if the outage was short, however long
@@ -820,6 +843,16 @@ if (token && !isTestEnv) {
     ...(liveAlertKm !== undefined ? { liveAlertKm } : {}),
     ...(advisoryQuietMs !== undefined ? { advisoryQuietMs } : {}),
     ...(kabOblastQuietMs !== undefined ? { kabOblastQuietMs } : {}),
+    // The all-clear waits this long while targets are still in or near the
+    // region; drones, ballistics and the data-gap notice have their own knobs.
+    ...(numEnv('CONFIRM_OFF_THREAT_MS') !== undefined ? { confirmOffThreatMs: numEnv('CONFIRM_OFF_THREAT_MS') } : {}),
+    ...(numEnv('BALLISTIC_ALERT_KM') !== undefined ? { ballisticKm: numEnv('BALLISTIC_ALERT_KM') } : {}),
+    ...(numEnv('DRONE_ALERT_KM') !== undefined ? { droneKm: numEnv('DRONE_ALERT_KM') } : {}),
+    ...(numEnv('DRONE_QUIET_MS') !== undefined ? { droneQuietMs: numEnv('DRONE_QUIET_MS') } : {}),
+    ...(numEnv('DATA_LOST_MS') !== undefined ? { dataLostMs: numEnv('DATA_LOST_MS') } : {}),
+    // Re-linking a track that came back under a new id is off unless asked
+    // for: a wrong link silences a new missile.
+    trackLinking: /^(1|on|true|yes)$/i.test(String(process.env.TRACK_LINKING ?? '').trim()),
     // Enqueue and return: the tick must not sit waiting on a fan-out that is
     // paced over seconds, or ticks would overlap during a nationwide alert.
     notify: notifyRegionEvent,
@@ -844,13 +877,22 @@ if (token && !isTestEnv) {
         ...(numEnv('EVENT_COOLDOWN_MS') !== undefined ? { cooldownMs: numEnv('EVENT_COOLDOWN_MS') } : {}),
         ...(numEnv('EVENT_UAV_COOLDOWN_MS') !== undefined ? { uavCooldownMs: numEnv('EVENT_UAV_COOLDOWN_MS') } : {}),
         notify: (event) => {
+          const text = formatEventNotification(event);
           chatNotifier.deliver({
             category: event.category,
             key: event.kind,
-            text: formatEventNotification(event),
+            text,
             chatIds: subscribedChats(),
-            // Launch counts are the one push that can wait for the morning.
-            sendOpts: { priority: eventPriority(event.category), quietAtNight: event.category === 'uav' },
+            // A new wave is news even inside the repeat window: the watcher
+            // told it apart by content, not by the clock.
+            fresh: event.wave === true,
+            // Launch counts can wait for the morning; in the calm mode so can
+            // carriers taking off. Ballistics and MiG-31K never.
+            render: (chatId) => ({
+              text,
+              sendOpts: { quietAtNight: quietAtNight(event.category, getChatMode(chatId)) },
+            }),
+            sendOpts: { priority: eventPriority(event.category) },
           });
         },
       });
@@ -901,6 +943,13 @@ if (token && !isTestEnv) {
       // Object.assign so the watcher's captured reference sees it — the
       // watcher is constructed before this async pre-warm finishes.
       Object.assign(persistedAlertState, alertState);
+      // One look at the world before the previous run's queue is replayed, so
+      // what it meant to say can be checked against what is true now.
+      try {
+        await alertWatcher.tick();
+      } catch (err) {
+        console.error('[startup] First watcher tick failed:', err?.message ?? err);
+      }
       await restoreOutbox();
       alertWatcher.start();
       // Near-real-time: react the moment the stream reports a changed threat or
@@ -1102,15 +1151,16 @@ if (token && !isTestEnv) {
   // The region's state right now, from the same fresh snapshot the watcher
   // reads. Empty when the feed is stale or anything fails: the subscription
   // itself must not depend on it.
-  async function subscribeStatusLine(region) {
+  async function subscribeStatusLines(region) {
     try {
       const snapshot = await watcherSnapshot.get();
-      if (!snapshot) return '';
+      if (!snapshot) return ['', ''];
       const geo = await getGeoData();
-      return formatSubscribeStatus(buildRegionStatus({ region, threats: snapshot.threats, alerts: snapshot.alerts, geo }));
+      const status = buildRegionStatus({ region, threats: snapshot.threats, alerts: snapshot.alerts, geo });
+      return [formatSubscribeStatus(status), formatSubscribeTargets(status)];
     } catch (err) {
       console.error('[subscribe] status line failed:', err?.message ?? err);
-      return '';
+      return ['', ''];
     }
   }
 
@@ -1138,8 +1188,8 @@ if (token && !isTestEnv) {
       if (result.ok && msg.chat?.is_forum) {
         setChatThread(chatId, msg.is_topic_message ? msg.message_thread_id : null);
       }
-      const statusLine = result.ok ? await subscribeStatusLine(result.region) : '';
-      await bot.sendMessage(chatId, formatSubscribeReply(result, query, statusLine), htmlOpts());
+      const [statusLine, targetsLine] = result.ok ? await subscribeStatusLines(result.region) : ['', ''];
+      await bot.sendMessage(chatId, formatSubscribeReply(result, query, statusLine, targetsLine), htmlOpts());
     } catch (error) {
       console.error('Failed to subscribe:', error);
       await bot.sendMessage(chatId, 'Не вдалося оформити підписку. Спробуй пізніше.');
@@ -1235,8 +1285,9 @@ if (token && !isTestEnv) {
         return;
       }
       const settings = getChatSettings(chatId);
-      await bot.sendMessage(chatId, formatSettingsMessage(settings, { isGroup: isGroupChat(msg.chat) }), htmlOpts({
-        reply_markup: settingsKeyboard(settings, NOTIFY_CATEGORIES),
+      const mode = getChatMode(chatId);
+      await bot.sendMessage(chatId, formatSettingsMessage(settings, { isGroup: isGroupChat(msg.chat), mode }), htmlOpts({
+        reply_markup: settingsKeyboard(settings, NOTIFY_CATEGORIES, { modes: CHAT_MODES, mode }),
       }));
     } catch (error) {
       console.error('Failed to send settings:', error);
@@ -1268,7 +1319,7 @@ if (token && !isTestEnv) {
       return;
     }
 
-    if (action === CALLBACK_TOGGLE) {
+    if (action === CALLBACK_TOGGLE || action === CALLBACK_MODE) {
       try {
         const chat = query.message.chat;
         const { allowed } = await adminGate.canManage({ chat, from: query.from });
@@ -1276,18 +1327,30 @@ if (token && !isTestEnv) {
           await ack('Лише адміністратори групи можуть змінювати налаштування');
           return;
         }
-        const settings = toggleChatSetting(chatId, cacheKey);
-        if (!settings) {
-          await ack('Невідомий параметр');
-          return;
+        let settings;
+        if (action === CALLBACK_MODE) {
+          const chosen = setChatMode(chatId, cacheKey);
+          if (!chosen) {
+            await ack('Невідомий режим');
+            return;
+          }
+          settings = getChatSettings(chatId);
+          await ack(`🎚 Режим: ${CHAT_MODES.find((m) => m.key === chosen)?.label ?? chosen}`);
+        } else {
+          settings = toggleChatSetting(chatId, cacheKey);
+          if (!settings) {
+            await ack('Невідомий параметр');
+            return;
+          }
+          await ack(`${settings[cacheKey] ? '✅ Увімкнено' : '🔕 Вимкнено'}`);
         }
-        await ack(`${settings[cacheKey] ? '✅ Увімкнено' : '🔕 Вимкнено'}`);
+        const mode = getChatMode(chatId);
         await bot
-          .editMessageText(formatSettingsMessage(settings, { isGroup: isGroupChat(chat) }), {
+          .editMessageText(formatSettingsMessage(settings, { isGroup: isGroupChat(chat), mode }), {
             chat_id: chatId,
             message_id: messageId,
             ...HTML,
-            reply_markup: settingsKeyboard(settings, NOTIFY_CATEGORIES),
+            reply_markup: settingsKeyboard(settings, NOTIFY_CATEGORIES, { modes: CHAT_MODES, mode }),
           })
           .catch(() => {});
       } catch (error) {

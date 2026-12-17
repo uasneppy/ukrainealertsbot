@@ -194,6 +194,14 @@ describe('A1 — time to arrival, not kilometres', () => {
     expect(events[0].events[0].stage).toBe('near');
   });
 
+  // «по області» is in the region by definition — only where is unknown.
+  it('marks a KAB over the oblast with no position as calm: it is in the region', async () => {
+    const { watcher, set } = make({ region: KYIV_OBLAST });
+    await watcher.tick();
+    set([kab('k1')]);
+    expect(kinds(await watcher.tick(), 'threat')[0].events[0]).toMatchObject({ stage: 'area', tier: 'calm' });
+  });
+
   it('marks the tier of what is already in the region as calm', async () => {
     const { watcher, set } = make();
     await watcher.tick();

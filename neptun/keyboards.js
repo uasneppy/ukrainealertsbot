@@ -14,6 +14,8 @@ export const CALLBACK_SUBSCRIBE = 's';
 export const CALLBACK_UNSUBSCRIBE = 'u';
 /** Toggle one notification category; the payload after '|' is its key. */
 export const CALLBACK_TOGGLE = 't';
+/** Choose the chat's mode (calm / standard / max); the payload is its key. */
+export const CALLBACK_MODE = 'm';
 /** The night digest for a region — what flew over it since the evening. */
 export const CALLBACK_NIGHT = 'n';
 
@@ -67,9 +69,22 @@ export function mapKeyboard({ cacheKey = null, subscribed = false, night = false
  *
  * @param {Record<string, boolean>} settings   from getChatSettings()
  * @param {Array<{ key, emoji, label }>} categories  NOTIFY_CATEGORIES
+ * @param {object} [opts]
+ * @param {Array<{ key, short }>} [opts.modes]  CHAT_MODES, for the mode row
+ * @param {string} [opts.mode]                  the chat's current mode
  */
-export function settingsKeyboard(settings, categories) {
+export function settingsKeyboard(settings, categories, { modes = null, mode = null } = {}) {
   const rows = [];
+  // The mode is one choice out of three, so it is one row of three buttons:
+  // a single tap during a raid, not a walk through nine toggles.
+  if (modes?.length) {
+    const row = [];
+    for (const { key, short } of modes) {
+      const data = encodeCallback(CALLBACK_MODE, key);
+      if (data) row.push({ text: `${key === mode ? '🔘' : '⚪️'} ${short}`, callback_data: data });
+    }
+    if (row.length) rows.push(row);
+  }
   for (const { key, emoji, label } of categories) {
     const data = encodeCallback(CALLBACK_TOGGLE, key);
     if (!data) continue;

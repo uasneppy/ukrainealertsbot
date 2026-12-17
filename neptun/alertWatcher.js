@@ -196,7 +196,7 @@ const DRONE_RANK = { near: 1, in: 2 };
  */
 const tierOf = (stage, threat) => {
   if (stage === 'far') return 'max';
-  if (stage === 'in' || stage === 'dest' || threat.type === 'ballistic') return 'calm';
+  if (stage === 'in' || stage === 'dest' || stage === 'area' || threat.type === 'ballistic') return 'calm';
   return 'standard';
 };
 
@@ -1036,7 +1036,10 @@ export function formatThreatNotification({ region, events, heldKab = 0 }) {
 
   const lines = [`${head} ${b(region.name)}: ${events.length} ${pluralTargets(events.length)}`];
   for (const e of events.slice(0, 6)) {
-    lines.push(`  • ${e.threat.emoji} ${b(targetName(e.threat))} — ${esc(threatWhere(e))}`);
+    // In a list the stage has to be said per line: «ще далеко» and
+    // «наближається» side by side are different instructions.
+    const lead = e.stage === 'far' || e.stage === 'near' ? `${i(STAGE_LEAD[e.stage])} ` : '';
+    lines.push(`  • ${e.threat.emoji} ${b(targetName(e.threat))} — ${lead}${esc(threatWhere(e))}`);
   }
   if (events.length > 6) lines.push(`  ${i(`…та ще ${events.length - 6}`)}`);
   lines.push(...heldKabLine(heldKab));

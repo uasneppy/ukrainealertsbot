@@ -13,7 +13,9 @@
 
 export const DEFAULT_TARGET_DEDUPE_MS = 10 * 60 * 1000;
 
-const STAGE_RANK = { area: 1, near: 2, in: 3 };
+// The watcher's own order: «по області» (no position), «на курсі, ще
+// далеко», «наближається», «курсом на <місто>», «над».
+const STAGE_RANK = { area: 1, far: 2, near: 3, dest: 4, in: 5 };
 
 export function createTargetDedupe({ windowMs = DEFAULT_TARGET_DEDUPE_MS, now = () => Date.now() } = {}) {
   /** chatId → Map<threat id, { rank, at }> */
@@ -50,5 +52,23 @@ export function createTargetDedupe({ windowMs = DEFAULT_TARGET_DEDUPE_MS, now = 
     return fresh;
   }
 
-  return { filter };
+  /**
+   * Takes back what `filter` recorded for a message that was never delivered
+   * (expired in the queue, failed, withheld as stale). Only the exact stage
+   * that message carried: a later stage the chat did receive stays told.
+   */
+  function forget(chatId, events) {
+    const id = String(chatId);
+    const byId = told.get(id);
+    if (!byId) return;
+    for (const event of events ?? []) {
+      const threatId = event?.threat?.id;
+      if (threatId == null) continue;
+      const rank = STAGE_RANK[event?.stage] ?? 0;
+      if (byId.get(threatId)?.rank === rank) byId.delete(threatId);
+    }
+    if (byId.size === 0) told.delete(id);
+  }
+
+  return { filter, forget };
 }
