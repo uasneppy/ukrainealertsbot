@@ -157,12 +157,15 @@ export function createLiveMessages({
     for (const [id, known] of entry.targets) {
       const current = byId.get(id);
       if (current) {
-        Object.assign(known, current, { id, seenAt: tick.at });
-      } else if (known.state === 'active' && tick.at - known.seenAt > missingGraceMs) {
+        Object.assign(known, current, { id, seenAt: tick.at, described: true });
+      } else if (known.described && known.state === 'active' && tick.at - known.seenAt > missingGraceMs) {
         // The watcher no longer lists it at all: it forgot the target.
         known.state = 'gone';
       }
-      view.push(known);
+      // A target the watcher has never described is not on the board: its
+      // absence from the picture says nothing about the target, and «зникла
+      // з даних» for something still in the air is the worst line to invent.
+      if (known.described) view.push(known);
     }
     return view;
   }
@@ -226,7 +229,7 @@ export function createLiveMessages({
       const tick = ticks.get(entry.region);
       if (!tick || (tick.chatIds && !tick.chatIds.some((id) => String(id) === String(entry.chatId)))) continue;
       const view = viewOf(entry, tick);
-      if (!view) continue;
+      if (!view || !view.length) continue;
       const final = view.every((target) => target.state !== 'active');
       const body = boardLines(view).join('\n');
       if (!final && (body === entry.lastBody || t - entry.lastEditAt < interval)) continue;
@@ -306,7 +309,9 @@ export const liveMessagesEnabled = (value) => /^(1|on|true|yes)$/i.test(String(v
 export function trackSent(live, sent, telegramMessage) {
   const meta = sent?.meta;
   const messageId = telegramMessage?.message_id;
-  if (!live || meta?.kind !== 'threat' || !meta.region || messageId == null) return false;
+  // `live: false`: a warning about targets the watcher's picture does not
+  // cover (drones) stays as it was sent.
+  if (!live || meta?.kind !== 'threat' || meta.live === false || !meta.region || messageId == null) return false;
   const ids = (meta.ids ?? []).map(String).filter(Boolean);
   if (!ids.length) return false;
   live.track({ chatId: sent.chatId, region: meta.region, messageId, text: sent.text, ids });

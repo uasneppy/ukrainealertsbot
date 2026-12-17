@@ -152,6 +152,16 @@ describe('drone events', () => {
     expect(sent[0].opts).toMatchObject({ priority: PRIORITY.target, ttlMs: 180_000 });
   });
 
+  it('are checked against the present like any target, but not followed by a live message', () => {
+    // The watcher's live picture lists missiles, not drones.
+    const { notify, sent } = make({ settings: { on: { drones: true } } });
+    notify(event());
+    notify({ kind: 'threat', region: KYIV, chatIds: ['on'], events: [item('m', 'near', 'standard', { etaMin: 5 })] });
+    expect(sent[0].opts.meta).toMatchObject({ kind: 'threat', ids: ['d1'], live: false });
+    expect(sent[1].opts.meta).toMatchObject({ kind: 'threat', ids: ['m'] });
+    expect(sent[1].opts.meta.live).not.toBe(false);
+  });
+
   it('go after missiles in the queue', () => {
     const { notify, sent } = make({ settings: { on: { drones: true } } });
     notify(event());

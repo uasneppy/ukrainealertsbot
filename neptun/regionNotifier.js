@@ -77,7 +77,9 @@ export function createRegionNotifier({ chatNotifier, targetDedupe, getMode, rout
             priority: PRIORITY.target,
             urgency: urgency ?? urgencyForEvents(fresh),
             ttlMs: ttlForEvents(fresh.length ? fresh : [{ threat: { type: 'kab' } }], targetTtlMs),
-            meta: { kind: 'threat', region: event.region.cacheKey, ids: idsOf(fresh) },
+            // `live: false`: the watcher's live picture lists missiles only, so
+            // a drone warning has nothing to be kept current from.
+            meta: { kind: 'threat', region: event.region.cacheKey, ids: idsOf(fresh), ...(optIn ? { live: false } : {}) },
           },
           // "Told" means delivered (expired, failed and withheld are not).
           onSettled: (result) => {

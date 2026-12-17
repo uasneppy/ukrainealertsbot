@@ -307,6 +307,46 @@ describe('liveMessagesEnabled', () => {
   });
 });
 
+describe('targets the watcher does not describe', () => {
+  // Found by running the bot against a scripted attack: a drone warning was
+  // followed like a missile one, the watcher's picture never lists drones, and
+  // fifteen seconds later the board said «Ціль: зникла з даних» for two drones
+  // that were still over the city.
+  it('never calls a target gone that it was never shown', async () => {
+    const { live, edits, advance } = setup();
+    track(live, { ids: ['m1', 'd1'] });
+    for (let n = 1; n <= 4; n += 1) {
+      advance(25_000);
+      await live.update({ region: REGION, chatIds: [1], targets: [target({ distanceKm: 90 - n * 10 })], at: T0 + n * 25_000 });
+    }
+    expect(edits.length).toBeGreaterThan(0);
+    for (const call of edits) {
+      expect(call.text).not.toContain('Ціль');
+      expect(call.text).not.toContain('зникла з даних');
+    }
+  });
+
+  it('closes on the targets it was shown, without a line for the other', async () => {
+    const { live, edits, advance } = setup();
+    track(live, { ids: ['m1', 'd1'] });
+    advance(25_000);
+    await live.update({ region: REGION, chatIds: [1], targets: [target({ state: 'gone' })], at: T0 + 25_000 });
+    expect(edits).toHaveLength(1);
+    expect(edits[0].text).toContain('Ракета: зникла з даних');
+    expect(edits[0].text).not.toContain('Ціль');
+  });
+
+  it('leaves a message alone when none of its targets is ever described', async () => {
+    const { live, edits, advance } = setup();
+    track(live, { ids: ['d1', 'd2'] });
+    for (let n = 1; n <= 4; n += 1) {
+      advance(25_000);
+      await live.update({ region: REGION, chatIds: [1], targets: [], at: T0 + n * 25_000 });
+    }
+    expect(edits).toHaveLength(0);
+  });
+});
+
 describe('trackSent', () => {
   const sent = (meta) => ({ chatId: 1, text: '⚠️ 🚀 <b>Ракета — Київ</b>', meta });
 
@@ -326,6 +366,7 @@ describe('trackSent', () => {
     expect(trackSent(live, sent({ kind: 'threat', region: REGION.cacheKey, ids: [] }), { message_id: 1 })).toBe(false);
     expect(trackSent(live, sent({ kind: 'threat', region: REGION.cacheKey, ids: ['m1'] }), undefined)).toBe(false);
     expect(trackSent(live, sent({ kind: 'threat', ids: ['m1'] }), { message_id: 1 })).toBe(false);
+    expect(trackSent(live, sent({ kind: 'threat', region: REGION.cacheKey, ids: ['d1'], live: false }), { message_id: 1 })).toBe(false);
     expect(live.size()).toBe(0);
   });
 });
