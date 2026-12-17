@@ -622,6 +622,40 @@ export function parseListEnv(raw, fallback) {
   return value.split(',').map((s) => s.trim().toLowerCase()).filter(Boolean);
 }
 
+/**
+ * Brings the live side up. The map needs a browser and the boundary files;
+ * the warnings must not wait for either. With everything in one `try`, a
+ * Chromium that would not start (or NEPTUN's boundary files being unreachable
+ * at boot) left the bot answering commands and never warning anyone: the
+ * stream and the watchers were simply never started.
+ *
+ * The order that matters is kept: saved state before the first look at the
+ * world, that look before the previous run's queue is replayed, and only then
+ * the watchers. The watcher asks for the boundaries again on every check, so
+ * a failed download here costs one check, not the night.
+ */
+export async function startLiveServices({
+  warmBrowser, startStream, loadGeo, loadState, firstTick, restoreOutbox, startWatchers, warmUp,
+  log = console.error,
+}) {
+  const attempt = (label, fn) => Promise.resolve().then(fn).then(
+    () => true,
+    (err) => { log(`[startup] ${label}:`, err?.message ?? err); return false; },
+  );
+  // Not awaited: a browser that hangs while starting holds up nothing but the
+  // map warm-up, and every map request launches it again on demand.
+  attempt('Browser did not start (maps retry on demand)', warmBrowser)
+    .then((ok) => (ok ? attempt('Warm-up failed', warmUp) : null));
+  await attempt('Stream did not start', startStream);
+  await Promise.all([
+    attempt('Boundaries not loaded (the watcher retries on every check)', loadGeo),
+    attempt('Saved state not loaded', loadState),
+  ]);
+  await attempt('First watcher tick failed', firstTick);
+  await attempt('Outbox not restored', restoreOutbox);
+  await attempt('Watchers did not start', startWatchers);
+}
+
 // ── Bot ───────────────────────────────────────────────────────────────────────
 
 // `!isTestEnv` matters: tests import the helpers above, and a real BOT_TOKEN in
@@ -959,12 +993,12 @@ if (token && !isTestEnv) {
     getChatMember: (chatId, userId) => bot.getChatMember(chatId, userId),
   });
 
-  (async () => {
-    try {
-      await getOrLaunchBrowser();
-      startStream();
-      const [, , alertState] = await Promise.all([
-        getGeoData(),
+  startLiveServices({
+    warmBrowser: () => getOrLaunchBrowser(),
+    startStream: () => startStream(),
+    loadGeo: () => getGeoData(),
+    loadState: async () => {
+      const [, alertState] = await Promise.all([
         loadSubscriptions(),
         loadAlertState(),
         loadChatSettings(),
@@ -973,14 +1007,12 @@ if (token && !isTestEnv) {
       // Object.assign so the watcher's captured reference sees it — the
       // watcher is constructed before this async pre-warm finishes.
       Object.assign(persistedAlertState, alertState);
-      // One look at the world before the previous run's queue is replayed, so
-      // what it meant to say can be checked against what is true now.
-      try {
-        await alertWatcher.tick();
-      } catch (err) {
-        console.error('[startup] First watcher tick failed:', err?.message ?? err);
-      }
-      await restoreOutbox();
+    },
+    // One look at the world before the previous run's queue is replayed, so
+    // what it meant to say can be checked against what is true now.
+    firstTick: () => alertWatcher.tick(),
+    restoreOutbox: () => restoreOutbox(),
+    startWatchers: () => {
       alertWatcher.start();
       // Endings held back while the queue was busy, and edits a flood wait
       // postponed, go out on this beat rather than on the next change.
@@ -1006,16 +1038,16 @@ if (token && !isTestEnv) {
         // event after boot is caught that much sooner.
         eventWatcher.tick().catch((err) => console.error('[startup] Event seed failed:', err?.message ?? err));
       }
+    },
+    warmUp: () => {
       getLiveNeptunMap().catch((err) =>
         console.error('[startup] Map warm-up failed:', err?.message ?? err)
       );
       getLiveAnalysis().catch((err) =>
         console.error('[startup] Analysis warm-up failed:', err?.message ?? err)
       );
-    } catch (err) {
-      console.error('[startup] Pre-warm error:', err);
-    }
-  })();
+    },
+  });
 
   bot.on('message', async (msg) => {
     const chatId = msg.chat.id;
