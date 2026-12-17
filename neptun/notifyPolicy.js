@@ -154,3 +154,43 @@ export function createCatchUpGate({ windowMs = 60_000, now = () => Date.now() } 
     },
   };
 }
+
+// ── Which settings category a message belongs to ─────────────────────────────
+
+/**
+ * Settings categories for an alert transition. A yellow alert — its start and
+ * the відбій of one that never went red — is also 'yellow', so a chat that
+ * turned yellow off hears only red; anything touching red (a red start, a rise
+ * to red, the drop from red back to yellow, the відбій of an alert that was
+ * red) is plain 'alert' and reaches everyone who wants alerts at all.
+ */
+export function alertRoute(event) {
+  const yellowOnly = event?.active
+    ? event.level === 'yellow' && !event.previousLevel
+    : event?.peakLevel === 'yellow';
+  return yellowOnly ? ['alert', 'yellow'] : 'alert';
+}
+
+/**
+ * Which settings category a regional advisory belongs to, and the dedupe key
+ * that lets the nationwide version of the same warning silence it. Ballistic
+ * risk is the one that arrives both ways (a NEPTUN marker over the city and
+ * the Air Force's own message); the rest only ever come from the map.
+ */
+export function advisoryRoute(threatType, regionCacheKey) {
+  const type = String(threatType ?? '').toLowerCase();
+  if (type === 'ballistic') {
+    return { category: 'ballistic', key: `ballistic_threat|${regionCacheKey}` };
+  }
+  return { category: 'targets', key: `${type}_advisory|${regionCacheKey}` };
+}
+
+/**
+ * Settings category for a live target. A ballistic missile heading for the
+ * city is exactly what a chat's «Балістика» switch is about; filing it under
+ * «Цілі поблизу» meant a chat that turned ballistics off still got them, and
+ * one that turned targets off lost the one target it most needed.
+ */
+export function threatRoute(threatType) {
+  return String(threatType ?? '').toLowerCase() === 'ballistic' ? 'ballistic' : 'targets';
+}

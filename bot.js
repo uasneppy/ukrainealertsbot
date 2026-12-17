@@ -50,7 +50,20 @@ import { formatStatusReport } from './neptun/statusReport.js';
 import { createAlertWatcher } from './neptun/alertWatcher.js';
 import { createRegionNotifier } from './neptun/regionNotifier.js';
 import { createLiveMessages, liveMessagesEnabled, trackSent } from './neptun/liveMessages.js';
-import { isSuperseded, formatCatchUp, createCatchUpGate, quietAtNight } from './neptun/notifyPolicy.js';
+import { createRecorder } from './neptun/recorder.js';
+import {
+  isSuperseded,
+  formatCatchUp,
+  createCatchUpGate,
+  quietAtNight,
+  alertRoute,
+  advisoryRoute,
+  threatRoute,
+} from './neptun/notifyPolicy.js';
+
+// Category routing lives with the rest of the notification policy (the replay
+// tool needs it without starting a bot); re-exported for the tests here.
+export { alertRoute, advisoryRoute, threatRoute };
 import { createEventWatcher, DEFAULT_EVENT_CHANNELS } from './neptun/eventWatcher.js';
 import { formatEventNotification } from './neptun/eventDetector.js';
 import { createNightLog } from './neptun/nightLog.js';
@@ -498,20 +511,6 @@ export function formatHelp() {
 }
 
 /**
- * Settings categories for an alert transition. A yellow alert — its start and
- * the відбій of one that never went red — is also 'yellow', so a chat that
- * turned yellow off hears only red; anything touching red (a red start, a rise
- * to red, the drop from red back to yellow, the відбій of an alert that was
- * red) is plain 'alert' and reaches everyone who wants alerts at all.
- */
-export function alertRoute(event) {
-  const yellowOnly = event?.active
-    ? event.level === 'yellow' && !event.previousLevel
-    : event?.peakLevel === 'yellow';
-  return yellowOnly ? ['alert', 'yellow'] : 'alert';
-}
-
-/**
  * One line on where the region stands right now, for the reply to /subscribe.
  * Without it a chat that subscribes mid-alert hears nothing until the відбій,
  * and a відбій for an alert it never heard of reads like a mistake.
@@ -583,30 +582,6 @@ export function formatSubscriptionList(subs) {
     `${i('Відписатися:')} /unsubscribe &lt;регіон&gt; або /unsubscribe all`,
     `${i('Що надсилати:')} /settings`,
   ].join('\n');
-}
-
-/**
- * Which settings category a regional advisory belongs to, and the dedupe key
- * that lets the nationwide version of the same warning silence it. Ballistic
- * risk is the one that arrives both ways (a NEPTUN marker over the city and
- * the Air Force's own message); the rest only ever come from the map.
- */
-export function advisoryRoute(threatType, regionCacheKey) {
-  const type = String(threatType ?? '').toLowerCase();
-  if (type === 'ballistic') {
-    return { category: 'ballistic', key: `ballistic_threat|${regionCacheKey}` };
-  }
-  return { category: 'targets', key: `${type}_advisory|${regionCacheKey}` };
-}
-
-/**
- * Settings category for a live target. A ballistic missile heading for the
- * city is exactly what a chat's «Балістика» switch is about; filing it under
- * «Цілі поблизу» meant a chat that turned ballistics off still got them, and
- * one that turned targets off lost the one target it most needed.
- */
-export function threatRoute(threatType) {
-  return String(threatType ?? '').toLowerCase() === 'ballistic' ? 'ballistic' : 'targets';
 }
 
 /**
@@ -844,6 +819,17 @@ if (token && !isTestEnv) {
     // First boot, or no heartbeat yet: fall back to the state's own times.
   }
 
+  // RECORD_FILE: write down what the watcher is shown and the channel posts,
+  // to replay the night later (scripts/replay.js). Off when unset.
+  const recordFile = (process.env.RECORD_FILE ?? '').trim();
+  const recorder = recordFile
+    ? createRecorder({
+      file: recordFile,
+      ...(numEnv('RECORD_MAX_BYTES') !== undefined ? { maxBytes: numEnv('RECORD_MAX_BYTES') } : {}),
+    })
+    : null;
+  if (recorder) console.log(`[recorder] recording to ${recordFile}`);
+
   const alertWatcher = createAlertWatcher({
     initialStates: persistedAlertState,
     lastAliveAt,
@@ -853,7 +839,9 @@ if (token && !isTestEnv) {
     // Freshest-first: the live stream while it's fresh (a missile is on it the
     // instant NEPTUN sees it), reconciled against REST periodically. null when
     // nothing trustworthy is available, so the tick skips.
-    getSnapshot: () => watcherSnapshot.get(),
+    getSnapshot: recorder
+      ? () => watcherSnapshot.get().then((snapshot) => recorder.snapshot(snapshot))
+      : () => watcherSnapshot.get(),
     getGeo: getGeoData,
     ...(liveAlertTypes ? { liveAlertTypes } : {}),
     ...(liveAlertKm !== undefined ? { liveAlertKm } : {}),
@@ -893,7 +881,10 @@ if (token && !isTestEnv) {
     : createEventWatcher({
         fetchMessages: fetchChannelMessages,
         getSnapshot: () => watcherSnapshot.get(),
-        onMessages: (list) => nightLog.recordMessages(list),
+        onMessages: (list) => {
+          recorder?.posts(list);
+          nightLog.recordMessages(list);
+        },
         ...(eventChannels ? { channels: eventChannels } : {}),
         ...(numEnv('EVENT_POLL_MS') !== undefined ? { intervalMs: numEnv('EVENT_POLL_MS') } : {}),
         ...(numEnv('EVENT_COOLDOWN_MS') !== undefined ? { cooldownMs: numEnv('EVENT_COOLDOWN_MS') } : {}),
@@ -1544,7 +1535,7 @@ if (token && !isTestEnv) {
     clearTimeout(outboxTimer);
     await writeOutbox();
     // Let any queued subscription/state write land before the process goes away.
-    await Promise.all([flushSubscriptions(), flushAlertState(), flushChatSettings(), nightLog.flush()]);
+    await Promise.all([flushSubscriptions(), flushAlertState(), flushChatSettings(), nightLog.flush(), recorder?.flush()]);
     await closeBrowser();
     console.log('[shutdown] Done');
     process.exit(0);
