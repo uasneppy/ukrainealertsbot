@@ -197,6 +197,14 @@ export function groupSize(threat) {
 const ADVISORY_TITLE_RE = /загроз|ризик|попередж|ймовірн/iu;
 const ADVISORY_EXPLANATION_RE = /загроз|ймовірн|можлив|очіку/iu;
 const TRACKED_EXPLANATION_RE = /пуск|зафіксовано|курсом|підтверджень/iu;
+// Words that describe an object in the air, strong enough to outweigh a title
+// that says "загроза": sources title a live ballistic launch «Загроза
+// балістики» and put the fact in the text — «Швидкісна ціль на Київ». Read as
+// a warning, that was one calm message per half hour and no distance. Any
+// hedge in the same text ("можливий", "ймовірно", "очікується") keeps it a
+// warning: an urgent "балістика" for a launch nobody saw is the older mistake.
+const OBJECT_EXPLANATION_RE = /швидкісн\S*\s+ціл|ціл[ьі]\s+(?:на|у напрямку|в напрямку|курсом)|курсом\s+на|зафіксовано\s+пуск|пуск\S*\s+(?:балістик|ракет)/iu;
+const HEDGE_RE = /можлив|ймовірн|очіку|не\s+підтвердж/iu;
 
 /**
  * @returns {'advisory'|'tracked'}
@@ -209,8 +217,10 @@ export function threatNature(threat) {
   // A MiG-31K on the map is never "over" anyone in Ukraine — the aircraft is
   // the carrier; the marker means "it took off, Kinzhal risk countrywide".
   if (type === 'mig31k') return 'advisory';
-  if (ADVISORY_TITLE_RE.test(String(threat.title ?? ''))) return 'advisory';
   const explanation = String(threat.explanationShort ?? '');
+  if (ADVISORY_TITLE_RE.test(String(threat.title ?? ''))) {
+    return OBJECT_EXPLANATION_RE.test(explanation) && !HEDGE_RE.test(explanation) ? 'tracked' : 'advisory';
+  }
   if (ADVISORY_EXPLANATION_RE.test(explanation) && !TRACKED_EXPLANATION_RE.test(explanation)) {
     return 'advisory';
   }
