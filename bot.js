@@ -49,6 +49,7 @@ import {
 import { formatStatusReport } from './neptun/statusReport.js';
 import { createAlertWatcher } from './neptun/alertWatcher.js';
 import { createRegionNotifier } from './neptun/regionNotifier.js';
+import { createLiveMessages, liveMessagesEnabled, trackSent } from './neptun/liveMessages.js';
 import { isSuperseded, formatCatchUp, createCatchUpGate, quietAtNight } from './neptun/notifyPolicy.js';
 import { createEventWatcher, DEFAULT_EVENT_CHANNELS } from './neptun/eventWatcher.js';
 import { formatEventNotification } from './neptun/eventDetector.js';
@@ -648,13 +649,28 @@ if (token && !isTestEnv) {
   // Each chat has its own lane: a 429 or a slow chat holds only that chat, and
   // within a free moment the most urgent message across all chats goes first
   // (a missile over the city before a launch count somewhere else).
-  const notificationSender = createSender({
+  // One message per attack, kept current by silent edits (LIVE_MESSAGES=on).
+  // Off unless asked for; when off nothing below exists and warnings stay as
+  // they were sent. Edits wait whenever anything is queued: an edit never
+  // spends a second a new warning needs.
+  let notificationSender = null;
+  const liveMessages = liveMessagesEnabled(process.env.LIVE_MESSAGES)
+    ? createLiveMessages({
+      edit: ({ chatId, messageId, text }) => bot.editMessageText(text, htmlOpts({ chat_id: chatId, message_id: messageId })),
+      busy: () => (notificationSender?.pending() ?? 0) > 0,
+    })
+    : null;
+
+  let liveFlushTimer = null;
+  notificationSender = createSender({
     send: (chatId, text, extra) => bot.sendMessage(chatId, text, htmlOpts(extra ?? {})),
+    ...(liveMessages ? { onSent: (sent, message) => { trackSent(liveMessages, sent, message); } } : {}),
     // A chat that blocked or deleted the bot would otherwise be retried on
     // every alert forever.
     onDeadChat: (chatId) => {
       const { removed } = unsubscribe(chatId);
       if (removed) console.log(`[alert-watcher] dropped ${removed} subscription(s) for ${chatId}`);
+      liveMessages?.forget(chatId);
     },
     // A group upgraded to a supergroup changed its id, not its mind: the
     // subscriptions follow it instead of being dropped as a dead chat.
@@ -853,6 +869,12 @@ if (token && !isTestEnv) {
     // Re-linking a track that came back under a new id is off unless asked
     // for: a wrong link silences a new missile.
     trackLinking: /^(1|on|true|yes)$/i.test(String(process.env.TRACK_LINKING ?? '').trim()),
+    // Where each announced target is now, once a tick, for the live messages.
+    ...(liveMessages ? {
+      onLive: (tick) => {
+        liveMessages.update(tick).catch((err) => console.error('[live] update failed:', err?.message ?? err));
+      },
+    } : {}),
     // Enqueue and return: the tick must not sit waiting on a fan-out that is
     // paced over seconds, or ticks would overlap during a nationwide alert.
     notify: notifyRegionEvent,
@@ -952,6 +974,14 @@ if (token && !isTestEnv) {
       }
       await restoreOutbox();
       alertWatcher.start();
+      // Endings held back while the queue was busy, and edits a flood wait
+      // postponed, go out on this beat rather than on the next change.
+      if (liveMessages) {
+        liveFlushTimer = setInterval(() => {
+          liveMessages.flush().catch((err) => console.error('[live] flush failed:', err?.message ?? err));
+        }, 5_000);
+        liveFlushTimer.unref();
+      }
       // Near-real-time: react the moment the stream reports a changed threat or
       // alert, instead of only on the periodic poll. wake() coalesces bursts.
       onStreamUpdate(() => {
@@ -1207,6 +1237,7 @@ if (token && !isTestEnv) {
       }
       if (!arg || arg.toLowerCase() === 'all' || arg.toLowerCase() === 'всі') {
         const { removed } = unsubscribe(chatId);
+        liveMessages?.forget(chatId);
         await bot.sendMessage(
           chatId,
           removed ? `✅ ${b(`Скасовано підписок: ${removed}`)}` : 'Підписок не було.',
@@ -1220,6 +1251,7 @@ if (token && !isTestEnv) {
         return;
       }
       const { removed } = unsubscribe(chatId, region.cacheKey);
+      liveMessages?.forget(chatId, region.cacheKey);
       await bot.sendMessage(
         chatId,
         removed ? `✅ ${b('Підписку скасовано:')} ${b(region.name)}` : `Підписки на ${b(region.name)} не було.`,
@@ -1406,6 +1438,7 @@ if (token && !isTestEnv) {
           await ack(result.ok ? `🔔 Підписано: ${region.name}` : 'Підписка вже активна');
         } else {
           const { removed } = unsubscribe(chatId, region.cacheKey);
+          liveMessages?.forget(chatId, region.cacheKey);
           await ack(removed ? `🔕 Підписку скасовано` : 'Підписки не було');
         }
         // Flip the button to match the new state.
@@ -1498,6 +1531,7 @@ if (token && !isTestEnv) {
     }
 
     alertWatcher.stop();
+    clearInterval(liveFlushTimer);
     eventWatcher?.stop();
     channelPoller?.stop();
     stopStream();
