@@ -103,18 +103,41 @@ export function distanceToBboxKm(lat, lon, bbox) {
 }
 
 /**
- * Min distance from a point to a feature's ring vertices. Real oblast borders
- * in the vendored GeoJSON are dense, so vertex distance ≈ border distance —
- * unlike bbox distance, which is ~0 for points inside the bounding box but
- * outside the polygon itself.
+ * Min distance from a point to a feature's border: to the nearest point of the
+ * nearest ring segment, not to the nearest vertex. Vertex distance reads too
+ * far wherever a border runs straight between sparse points, and a warning
+ * decided by distance must never come later because of how a polygon was
+ * digitised. Unlike bbox distance, this is not ~0 for points inside the
+ * bounding box but outside the polygon itself.
+ *
+ * The closest point of a segment is found on a flat local projection centred
+ * on the query point (exact enough over one border segment), then measured
+ * with the same haversine as everything else.
  */
 export function distanceToFeatureKm(lat, lon, feature) {
   let best = Infinity;
+  const isPos = (n) => Array.isArray(n) && n.length >= 2 && typeof n[0] === 'number' && typeof n[1] === 'number';
+  const kx = Math.cos((lat * Math.PI) / 180);
+  const toPoint = (pos) => {
+    const d = haversineKm(lat, lon, pos[1], pos[0]);
+    if (d < best) best = d;
+  };
+  const toSegment = (a, b) => {
+    const ax = (a[0] - lon) * kx;
+    const ay = a[1] - lat;
+    const dx = (b[0] - a[0]) * kx;
+    const dy = b[1] - a[1];
+    const len2 = dx * dx + dy * dy;
+    // t = where along a→b the perpendicular from the point lands, clamped to the segment.
+    const t = len2 > 0 ? Math.min(1, Math.max(0, -(ax * dx + ay * dy) / len2)) : 0;
+    toPoint([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]);
+  };
   const walk = (node) => {
     if (!Array.isArray(node)) return;
-    if (node.length >= 2 && typeof node[0] === 'number' && typeof node[1] === 'number') {
-      const d = haversineKm(lat, lon, node[1], node[0]);
-      if (d < best) best = d;
+    if (isPos(node)) return toPoint(node);
+    if (isPos(node[0])) {
+      if (node.length === 1) return toPoint(node[0]);
+      for (let i = 1; i < node.length; i++) if (isPos(node[i])) toSegment(node[i - 1], node[i]);
       return;
     }
     for (const child of node) walk(child);
