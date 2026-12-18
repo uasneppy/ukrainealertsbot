@@ -105,6 +105,22 @@ export function createEventWatcher({
   // emoji or timestamp is the same sentence.
   const signature = (sentence) => normalizeText(sentence).replace(/[^\p{L}]+/gu, ' ').trim();
 
+  /**
+   * What a post reports. `detect` may be the keyword detector or something
+   * slower that asks a model; whatever it is, its failure is not allowed to
+   * cost a launch, so the keyword detector answers in its place.
+   */
+  async function read(m) {
+    try {
+      const events = await detect(m.text, { channel: normalizeChannel(m.channel), date: m.date ?? null });
+      if (Array.isArray(events)) return events;
+      log.warn?.('[event-watcher] detect returned no list — keywords used');
+    } catch (err) {
+      log.warn?.('[event-watcher] detect failed — keywords used:', err?.message ?? err);
+    }
+    return detect === detectEvents ? [] : detectEvents(m.text);
+  }
+
   function announceable(kind, t) {
     const last = waves.get(kind)?.announcedAt;
     return last == null || t - last >= cooldownFor(kind);
@@ -184,8 +200,12 @@ export function createEventWatcher({
       if (!seeded) {
         seeded = true; // whatever was already in the feed is not news
       } else {
-        for (const m of unseen) {
-          for (const { kind, count, sentence } of detect(m.text)) {
+        // All posts of one poll are read side by side — a reader that asks
+        // a model must not make the third post wait for the first two — and
+        // then judged in feed order.
+        const verdicts = await Promise.all(unseen.map(read));
+        for (const [i, m] of unseen.entries()) {
+          for (const { kind, count, sentence } of verdicts[i]) {
             if (!EVENT_KINDS[kind]) continue;
             const verdict = judge(kind, { count, regions: mentionedRegions(m.text), sig: signature(sentence ?? m.text) }, t);
             if (!verdict) continue;

@@ -168,13 +168,70 @@ describe('A1 — time to arrival, not kilometres', () => {
     expect(events[0].events[0]).toMatchObject({ stage: 'far', tier: 'max' });
   });
 
-  it('announces a ballistic missile at once in a much wider radius', async () => {
+  it('announces a ballistic missile on a course for the city in a much wider radius', async () => {
     const { watcher, set } = make();
     await watcher.tick();
-    // ~300 km east, course unknown: an unknown course counts as approaching.
-    set([{ id: 'b1', type: 'ballistic', title: 'Балістика', lat: 50.45, lon: 34.75 }]);
+    // ~300 km east, flying west: at its speed that is about three minutes.
+    set([{ id: 'b1', type: 'ballistic', title: 'Балістика', lat: 50.45, lon: 34.75, heading: 270 }]);
     const events = kinds(await watcher.tick(), 'threat');
     expect(events[0].events[0]).toMatchObject({ stage: 'near', tier: 'calm' });
+  });
+
+  // 18 December 2026: «Балістика — Київ, наближається: ~395 км на південний
+  // схід · Високопілля». The marker had no course at all. A missile over
+  // Херсонщина with nothing saying where it is going is not a threat to Київ,
+  // and telling the city it «наближається» was simply untrue.
+  it('does not announce a ballistic marker with no course 395 km away', async () => {
+    const { watcher, set } = make();
+    await watcher.tick();
+    set([{ id: 'b1', type: 'ballistic', title: 'Балістика', locality: 'Високопілля', lat: 47.5, lon: 33.5 }]);
+    expect(kinds(await watcher.tick(), 'threat')).toHaveLength(0);
+  });
+
+  it('still announces a ballistic marker with no course when it is close enough to matter', async () => {
+    const { watcher, set } = make();
+    await watcher.tick();
+    // ~150 km north-east: a minute of flight, and nothing rules the city out.
+    set([{ id: 'b1', type: 'ballistic', title: 'Балістика', lat: 51.4, lon: 32.0 }]);
+    const events = kinds(await watcher.tick(), 'threat');
+    expect(events[0].events[0]).toMatchObject({ stage: 'near', tier: 'calm' });
+  });
+
+  it('does not say «наближається» about a target whose course nobody knows', async () => {
+    const { watcher, set } = make();
+    await watcher.tick();
+    set([{ id: 'b1', type: 'ballistic', title: 'Балістика', lat: 51.4, lon: 32.0 }]);
+    const [event] = kinds(await watcher.tick(), 'threat');
+    const text = stripHtml(formatThreatNotification(event));
+    expect(text).not.toContain('наближається');
+    expect(text).toContain('курс невідомий');
+  });
+
+  it('keeps «наближається» for a target that is known to be coming', async () => {
+    const { watcher, set } = make();
+    await watcher.tick();
+    set([{ id: 'b1', type: 'ballistic', title: 'Балістика', lat: 50.45, lon: 34.75, heading: 270 }]);
+    const [event] = kinds(await watcher.tick(), 'threat');
+    expect(stripHtml(formatThreatNotification(event))).toContain('наближається');
+  });
+
+  it('lets the operator widen or narrow the no-course radius', async () => {
+    const far = { id: 'b1', type: 'ballistic', title: 'Балістика', lat: 47.5, lon: 33.5 };
+    const wide = make({ ballisticNoCourseKm: 400 });
+    await wide.watcher.tick();
+    wide.set([far]);
+    expect(kinds(await wide.watcher.tick(), 'threat')).toHaveLength(1);
+
+    // ~191 km north-east: inside the default 200, outside a radius of 185.
+    const near = { id: 'b2', type: 'ballistic', title: 'Балістика', lat: 51.85, lon: 32.1 };
+    const usual = make();
+    await usual.watcher.tick();
+    usual.set([near]);
+    expect(kinds(await usual.watcher.tick(), 'threat')).toHaveLength(1);
+    const narrow = make({ ballisticNoCourseKm: 185 });
+    await narrow.watcher.tick();
+    narrow.set([near]);
+    expect(kinds(await narrow.watcher.tick(), 'threat')).toHaveLength(0);
   });
 
   it('does not announce a ballistic missile flying away', async () => {

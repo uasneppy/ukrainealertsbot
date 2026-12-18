@@ -46,7 +46,7 @@ renderer — it needs no Telegram token and writes a PNG you can open.
 | `neptun/regionContext.js` | Per-region threat/alert analysis, report and caption builders |
 | `neptun/threatFreshness.js` | Ages threats by `updatedAt`/`status`: live, stale (shown faded, never announced), gone; applied in `liveState.js` |
 | `neptun/whyContext.js` | What «чому тривога» may know: live alerts/threats and only posts from the last 45 min, each with its time |
-| `aiAnalysis.js` | Every Claude call (`ANTHROPIC_API_KEY`, `ANTHROPIC_MODEL`); prompts and `/status` health |
+| `aiAnalysis.js` | Every Claude call that writes text for a person (`ANTHROPIC_API_KEY`, `ANTHROPIC_MODEL`); prompts and `/status` health |
 | `neptun/subscriptions.js` | Persisted per-chat region subscriptions |
 | `neptun/alertWatcher.js` | Polls subscribed regions; emits alert/all-clear transitions, live per-target events (by distance or by time to the region; stages `far`, `near`, `dest`, `in`), once-per-window advisories (a ballistic *risk* over a city), opt-in drone events and one `data` lost/restored event |
 | `neptun/kinematics.js` | Typical speeds by type, time to a circle or a boundary, where a target with an old report probably is by now (brings a warning forward, never cancels one) |
@@ -58,6 +58,7 @@ renderer — it needs no Telegram token and writes a PNG you can open.
 | `neptun/recorder.js`, `neptun/replay.js` | `RECORD_FILE` writes what the watcher was shown; `scripts/replay.js` runs it through the same watcher and notifiers and prints what would have been sent |
 | `neptun/alertState.js` | Last announced state per region, so a restart doesn't swallow transitions |
 | `neptun/eventDetector.js` | Pure: monitoring-channel text → nationwide event kinds (strategic take-off, MiG-31K, Kalibr, drone launch counts) |
+| `neptun/eventClassifier.js` | Claude (Haiku by default) reads the posts the detector flagged and says what each one is: happening now, a warning, or background. Can drop an event or retype it within its weapon, never add a weapon the detector did not flag; falls back to the detector on any failure (`AI_CLASSIFY`, `AI_CLASSIFY_MODEL`, `AI_CLASSIFY_TIMEOUT_MS`) |
 | `neptun/eventWatcher.js` | Polls NEPTUN's channel feed (`/api/v1/messages`) and the MiG-31K marker; announces each kind once per cooldown |
 | `neptun/nightLog.js` | The bot's memory of the night: every NEPTUN track (with trail and swarm size) and every channel post (with mentioned regions), persisted to the data volume |
 | `neptun/nightDigest.js` | Facts for a region's night from the log (track tallies by geometry, launch waves, relevant posts), the caption line, the AI prompt body and the no-AI fallback |
@@ -121,7 +122,15 @@ MiG-31K is a nationwide event, never a per-region target. `destination: true`
 means the point is where a target is *heading*, so it reads "курсом на", not
 "над". Nationwide events come from text (`eventDetector.js`) and are judged
 sentence by sentence, conservatively: a missed take-off is covered by the
-siren that follows; a false "Kalibr launched" gets the bot muted.
+siren that follows; a false "Kalibr launched" gets the bot muted. An outlook
+("ризик підвищено", "має арсенал", "підвіз на пускові") is a warning at most,
+never a launch.
+
+**A ballistic marker without a course is not "approaching".** A marker with a
+heading toward the city is announced from `BALLISTIC_ALERT_KM`; one whose
+course is unknown only from `BALLISTIC_NO_COURSE_KM` (200), and it is worded
+«курс невідомий». A dot 395 km away with no direction told a whole city a
+missile was coming for it.
 
 **Everything outbound needs a deadline.** Use `fetchWithTimeout`. A bare `fetch`
 against a half-open connection never settles and can wedge a whole code path.
@@ -158,12 +167,27 @@ don't balance. Text that feeds an AI prompt (`formatRegionReport` without
 don't interpolate them into sentences that need another case ("тривога в
 Київська область" is wrong). Use a command form or the resolver's own phrasing.
 
-**AI reads; it never wakes anyone.** Claude summarises the night's posts for
-a region («що за ніч у києві») because they are terse, slangy and
+**AI reads; it never wakes anyone on its own.** Claude summarises the night's
+posts for a region («що за ніч у києві») because they are terse, slangy and
 contradictory — exactly what a regex can't read. It is given only facts from
-the night log and told to add nothing. Push notifications stay regex-driven:
-a hallucinated "Kalibr launched" at 3 a.m. gets the bot muted, and a muted bot
-warns nobody. Without a key the same facts go out un-summarised.
+the night log and told to add nothing. Without a key the same facts go out
+un-summarised.
+
+For nationwide events Claude is a second reader, never the first
+(`eventClassifier.js`). The keyword detector still decides whether a post is a
+candidate at all; Claude is then asked only what it is — a launch happening
+now, a warning, or background such as an arsenal estimate — and the code
+holds every answer against the post and the detector: an event can be dropped,
+or retyped inside its weapon (a "launch" that is a warning, a "threat" that is
+a launch), but never a weapon the detector found nothing on, never one the
+post doesn't name, and quotes and counts must be in the post. A hallucinated
+"Kalibr launched" at 3 a.m. gets the bot muted, and a muted bot warns nobody —
+so the model cannot produce one out of a post about drones. The detector
+therefore stays the high-recall side (what it drops, nobody reviews — widen
+its negations with care) and Claude the precise one. The other half of the
+rule: **a launch must not wait for an API.**
+The call has a hard deadline (4 s), no retries, and a pause after repeated
+failures; on any of those the detector's own verdict goes out unchanged.
 
 **Every fact handed to the AI carries its time.** «чому тривога» once fed the
 model the last 20 undated @kpszsu posts; after a quiet hour those were last

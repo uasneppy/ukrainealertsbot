@@ -324,3 +324,124 @@ describe('createEventWatcher — a new wave is told by its content, not by a clo
   });
 });
 
+
+describe('createEventWatcher — the type of a post may come from a slower, smarter reader', () => {
+  function makeWith(detect, messages = []) {
+    const notify = vi.fn();
+    const box = { messages };
+    let clock = T0;
+    const watcher = createEventWatcher({
+      fetchMessages: async () => box.messages,
+      notify,
+      detect,
+      now: () => clock,
+      log: { warn() {}, error() {} },
+    });
+    return { watcher, notify, box, advance: (ms) => { clock += ms; } };
+  }
+  const kindsSent = (notify) => notify.mock.calls.map(([e]) => e.kind);
+
+  it('waits for an asynchronous verdict and announces what it says', async () => {
+    const detect = vi.fn(async () => [{ kind: 'ballistic_threat', count: null, sentence: 'ризик застосування балістики підвищено' }]);
+    const { watcher, notify, box, advance } = makeWith(detect);
+    await watcher.tick();
+
+    box.messages = [msg('По балістиці: пуск можливий, ризик застосування балістики підвищено', { channel: '@ukrainian_intelligence', date: at(20) })];
+    advance(20_000);
+    await watcher.tick();
+
+    expect(kindsSent(notify)).toEqual(['ballistic_threat']);
+    expect(notify.mock.calls[0][0].quote).toBe('ризик застосування балістики підвищено');
+  });
+
+  it('tells the reader which channel wrote the post and when', async () => {
+    const detect = vi.fn(async () => []);
+    const { watcher, box, advance } = makeWith(detect);
+    await watcher.tick();
+
+    box.messages = [msg('Пуск балістики з Брянщини', { channel: '@rozvidkaneba', date: at(20) })];
+    advance(20_000);
+    await watcher.tick();
+
+    expect(detect).toHaveBeenCalledWith('Пуск балістики з Брянщини', { channel: '@rozvidkaneba', date: at(20) });
+  });
+
+  it('announces nothing for a post the verdict clears', async () => {
+    const { watcher, notify, box, advance } = makeWith(async () => []);
+    await watcher.tick();
+
+    box.messages = [msg('Балістика — тема сьогоднішнього ефіру', { date: at(20) })];
+    advance(20_000);
+    const result = await watcher.tick();
+
+    expect(notify).not.toHaveBeenCalled();
+    expect(result.announced).toEqual([]);
+  });
+
+  it('reads the posts of one poll side by side, and still announces oldest first', async () => {
+    let inFlight = 0;
+    let peak = 0;
+    const detect = async (text) => {
+      inFlight += 1;
+      peak = Math.max(peak, inFlight);
+      // The older post is the slower one.
+      await new Promise((resolve) => setTimeout(resolve, text.includes('МіГ') ? 30 : 1));
+      inFlight -= 1;
+      return text.includes('МіГ')
+        ? [{ kind: 'mig31k_takeoff', count: null, sentence: text }]
+        : [{ kind: 'kinzhal_launch', count: null, sentence: text }];
+    };
+    const { watcher, notify, box, advance } = makeWith(detect);
+    await watcher.tick();
+
+    box.messages = [
+      msg('Пуск «Кинджала»!', { date: at(25) }),
+      msg('Зліт МіГ-31К з Саваслейки', { date: at(20) }),
+    ];
+    advance(30_000);
+    await watcher.tick();
+
+    expect(peak).toBe(2);
+    expect(kindsSent(notify)).toEqual(['mig31k_takeoff', 'kinzhal_launch']);
+  });
+
+  it('falls back to the keyword detector when the reader throws — the launch still goes out', async () => {
+    const { watcher, notify, box, advance } = makeWith(async () => { throw new Error('classifier exploded'); });
+    await watcher.tick();
+
+    box.messages = [msg('Пуск балістики з Брянщини! Курс на Київ', { date: at(20) })];
+    advance(20_000);
+    await watcher.tick();
+
+    expect(kindsSent(notify)).toEqual(['ballistic_launch']);
+  });
+
+  it('falls back to the keyword detector when the reader answers with something that is not a list', async () => {
+    const { watcher, notify, box, advance } = makeWith(async () => ({ kind: 'ballistic_launch' }));
+    await watcher.tick();
+
+    box.messages = [msg('Пуск балістики з Брянщини! Курс на Київ', { date: at(20) })];
+    advance(20_000);
+    await watcher.tick();
+
+    expect(kindsSent(notify)).toEqual(['ballistic_launch']);
+  });
+
+  it('one post the reader fails on does not cost the others their verdict', async () => {
+    const detect = async (text) => {
+      if (text.includes('Брянщини')) throw new Error('boom');
+      return [];
+    };
+    const { watcher, notify, box, advance } = makeWith(detect);
+    await watcher.tick();
+
+    box.messages = [
+      msg('Пуск балістики з Брянщини! Курс на Київ', { date: at(20) }),
+      msg('Балістика — тема сьогоднішнього ефіру', { channel: '@rozvidkaneba', date: at(22) }),
+    ];
+    advance(25_000);
+    await watcher.tick();
+
+    expect(kindsSent(notify)).toEqual(['ballistic_launch']);
+  });
+});

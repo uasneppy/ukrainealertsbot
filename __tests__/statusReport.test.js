@@ -153,3 +153,60 @@ describe('formatStatusReport — the clocks and the socket after a reconnect', (
     expect(text).toContain('🟠 NEPTUN потік: перепідключено, чекає повного знімка');
   });
 });
+
+describe('event classifier line', () => {
+  // The classifier fails silently by design — keywords take over — so /status
+  // is the only place an operator can see that it stopped answering.
+  const classifier = { configured: true, off: false, model: 'claude-haiku-5-5', paused: false, calls: 12, failures: 1, fallbacks: 1, lastOkAt: NOW - 30_000, lastFailAt: NOW - 600_000, lastError: '429' };
+
+  it('says nothing when the facts carry no classifier', () => {
+    expect(formatStatusReport(base)).not.toContain('AI-класифікація');
+  });
+
+  it('shows a working classifier with its model and how often keywords had to answer', () => {
+    const text = formatStatusReport({ ...base, classifier });
+    expect(text).toContain('🟢 AI-класифікація подій: claude-haiku-5-5');
+    expect(text).toContain('запитів 12');
+    expect(text).toContain('без відповіді 1');
+  });
+
+  it('says it is off for lack of a key', () => {
+    const text = formatStatusReport({ ...base, classifier: { configured: false, off: false } });
+    expect(text).toContain('⚪ AI-класифікація подій: вимкнено (немає ANTHROPIC_API_KEY)');
+    expect(text).toContain('ключові слова');
+  });
+
+  it('says it is off on request', () => {
+    const text = formatStatusReport({ ...base, classifier: { configured: false, off: true } });
+    expect(text).toContain('⚪ AI-класифікація подій: вимкнено (AI_CLASSIFY=off)');
+  });
+
+  it('flags a classifier that has never answered', () => {
+    const text = formatStatusReport({ ...base, classifier: { ...classifier, lastOkAt: 0, lastFailAt: NOW - 1_000, failures: 9, lastError: '401 invalid x-api-key' } });
+    expect(text).toContain('🔴 AI-класифікація подій');
+    expect(text).toContain('401 invalid x-api-key');
+    expect(text).toContain('ключові слова');
+  });
+
+  it('flags the pause after repeated failures', () => {
+    const text = formatStatusReport({ ...base, classifier: { ...classifier, paused: true, lastFailAt: NOW - 1_000, lastError: 'no answer in 4000 ms' } });
+    expect(text).toContain('🔴 AI-класифікація подій: пауза');
+    expect(text).toContain('no answer in 4000 ms');
+  });
+
+  it('distinguishes a recent blip', () => {
+    const text = formatStatusReport({ ...base, classifier: { ...classifier, lastFailAt: NOW - 1_000 } });
+    expect(text).toContain('🟠 AI-класифікація подій');
+    expect(text).toContain('429');
+  });
+
+  it('says so when it has not been asked yet', () => {
+    const text = formatStatusReport({ ...base, classifier: { ...classifier, calls: 0, failures: 0, lastOkAt: 0, lastFailAt: 0, lastError: '' } });
+    expect(text).toContain('⚪ AI-класифікація подій: ще не викликалась (claude-haiku-5-5)');
+  });
+
+  it('escapes the error text', () => {
+    const text = formatStatusReport({ ...base, classifier: { ...classifier, lastOkAt: 0, failures: 2, lastFailAt: NOW - 1_000, lastError: '<html>502</html>' } });
+    expect(text).toContain('&lt;html&gt;502');
+  });
+});

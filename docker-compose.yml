@@ -60,6 +60,9 @@ services:
       - BOT_TOKEN=${BOT_TOKEN:?BOT_TOKEN is required — set it in .env or your shell}
       - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-}
       - ANTHROPIC_MODEL=${ANTHROPIC_MODEL:-}
+      - AI_CLASSIFY=${AI_CLASSIFY:-}
+      - AI_CLASSIFY_MODEL=${AI_CLASSIFY_MODEL:-}
+      - AI_CLASSIFY_TIMEOUT_MS=${AI_CLASSIFY_TIMEOUT_MS:-}
       # Timezone for log timestamps (defaults to UTC). e.g. TZ=Europe/Kyiv
       - TZ=${TZ:-UTC}
       # Optional street tiles for the city view (see .env.example). Off unless set.
@@ -89,6 +92,7 @@ services:
       - CONFIRM_OFF_THREAT_MS=${CONFIRM_OFF_THREAT_MS:-}
       - DATA_LOST_MS=${DATA_LOST_MS:-}
       - BALLISTIC_ALERT_KM=${BALLISTIC_ALERT_KM:-}
+      - BALLISTIC_NO_COURSE_KM=${BALLISTIC_NO_COURSE_KM:-}
       - DRONE_ALERT_KM=${DRONE_ALERT_KM:-}
       - DRONE_QUIET_MS=${DRONE_QUIET_MS:-}
       # Off unless set (see .env.example): linking a target that changed id,

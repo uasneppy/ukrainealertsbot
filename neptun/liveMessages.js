@@ -51,7 +51,9 @@ function whereNow(t) {
   if (t.stage === 'in') return t.destination && t.locality ? `курсом на ${esc(t.locality)}` : 'у регіоні';
   if (t.stage === 'dest') return t.locality ? `курсом на ${esc(t.locality)}` : 'курсом на регіон';
   if (t.stage === 'area') return 'по області, точне місце невідоме';
-  const lead = t.stage === 'far' ? 'на курсі, ще далеко' : 'наближається';
+  // The watcher marks a target the feed gives no course for; the board must
+  // not claim an approach the first message was careful not to.
+  const lead = t.courseUnknown ? 'курс невідомий' : t.stage === 'far' ? 'на курсі, ще далеко' : 'наближається';
   const distance = Number.isFinite(t.distanceKm) ? `, ~${Math.round(t.distanceKm)} км` : '';
   const eta = formatEta(t.etaMin);
   return `${lead}${distance}${eta ? `, підліт ${eta}${t.estimated ? ' (оцінка)' : ''}` : ''}`;
