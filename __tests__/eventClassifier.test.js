@@ -324,6 +324,45 @@ describe('when Claude cannot answer, the keyword detector answers — a launch i
   });
 });
 
+// Some posts the keywords will not announce on their own but cannot rule out:
+// a bare «Балістика!» after a forecast sentence. Dropping those unread lost a
+// live report; they are what a second reader is for.
+describe('a post the keywords are unsure about still gets a reader', () => {
+  const UNSURE = 'Ризик повторних атак підвищено. Балістика';
+  const launch = { kind: 'ballistic_launch', status: 'happening', count: null, quote: 'Балістика' };
+
+  it('the model is asked, and the launch it confirms is announced', async () => {
+    const { client, classifier } = make(() => reply([launch]));
+    const events = await classifier.classify(UNSURE);
+    expect(kinds(events)).toEqual(['ballistic_launch']);
+    expect(client.calls).toHaveLength(1);
+    expect('unsure' in events[0]).toBe(false);
+  });
+
+  it('nothing is sent when the model calls it background', async () => {
+    const { classifier } = make(() => reply([{ ...launch, status: 'background' }]));
+    expect(await classifier.classify(UNSURE)).toEqual([]);
+  });
+
+  it('nothing is sent when the model cannot answer: keywords alone would not have sent it', async () => {
+    const { classifier } = make(() => { throw new Error('529 overloaded'); });
+    expect(await classifier.classify(UNSURE)).toEqual([]);
+    expect(classifier.health().fallbacks).toBe(1);
+  });
+
+  it('nothing is sent with no model at all', async () => {
+    const classifier = createEventClassifier({ client: null, log: quiet });
+    expect(await classifier.classify(UNSURE)).toEqual([]);
+  });
+
+  it('what the keywords are sure of still goes out when the model fails', async () => {
+    const { classifier } = make(() => { throw new Error('timeout'); });
+    const events = await classifier.classify(OUTLOOK_POST);
+    expect(kinds(events)).toEqual(['ballistic_threat']);
+    expect(events.some((e) => 'unsure' in e)).toBe(false);
+  });
+});
+
 describe('a dead API must not add its deadline to every post', () => {
   const failing = (opts = {}) => {
     let t = 1_000_000;

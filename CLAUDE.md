@@ -124,7 +124,12 @@ means the point is where a target is *heading*, so it reads "курсом на",
 sentence by sentence, conservatively: a missed take-off is covered by the
 siren that follows; a false "Kalibr launched" gets the bot muted. An outlook
 ("ризик підвищено", "має арсенал", "підвіз на пускові") is a warning at most,
-never a launch.
+never a launch. The outlook starts at its first stock or forecast sentence,
+not at the top of the post: «Балістика на Черкаси! Ризик повторних атак
+підвищено.» opens with a live report and is announced as one. After that
+sentence a ballistic mention is a launch only with its own verb, course,
+target or direction, or as the one-word shout «Балістика!»; any other bare
+mention there is an inventory line to the keywords.
 
 **A ballistic marker without a course is not "approaching".** A marker with a
 heading toward the city is announced from `BALLISTIC_ALERT_KM`; one whose
@@ -188,6 +193,11 @@ its negations with care) and Claude the precise one. The other half of the
 rule: **a launch must not wait for an API.**
 The call has a hard deadline (4 s), no retries, and a pause after repeated
 failures; on any of those the detector's own verdict goes out unchanged.
+One exception to "the detector decides": the bare mention inside an outlook
+that the keywords will not announce is still handed to Claude, marked
+`unsure` (`detectEvents(text, { unsure: true })`). Claude can confirm it as a
+launch; with no answer, or no key, it stays unsent, exactly as the keywords
+alone would leave it.
 
 **Every fact handed to the AI carries its time.** «чому тривога» once fed the
 model the last 20 undated @kpszsu posts; after a quiet hour those were last

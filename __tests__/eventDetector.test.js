@@ -279,6 +279,103 @@ describe('detectEvents — an outlook is not a launch', () => {
   });
 });
 
+// The outlook rule first held for the whole post, so one forecast sentence
+// anywhere silenced a live shout elsewhere in it: «Балістика на Черкаси! Ризик
+// повторних атак підвищено.» sent nothing. An outlook starts where it starts;
+// what the channel shouted before that is still a launch.
+describe('detectEvents — a live report next to a forecast is still a launch', () => {
+  it('a shout that comes before the forecast sentence is a launch', () => {
+    expect(kinds('Балістика на Черкаси! Ризик повторних атак підвищено.')).toEqual(['ballistic_launch']);
+    expect(kinds('Балістика! Ризик повторних пусків високий.')).toEqual(['ballistic_launch']);
+    expect(kinds('Балістика з Криму!\nНайближчими годинами залишайтесь в укриттях')).toEqual(['ballistic_launch']);
+  });
+
+  it('quotes the shout, not the forecast', () => {
+    expect(one('Балістика на Черкаси! Ризик повторних атак підвищено.').sentence).toBe('Балістика на Черкаси');
+  });
+
+  it('a named target is a launch wherever it stands in an outlook post', () => {
+    expect(kinds('Ризик повторних атак підвищено. Балістика на Старокостянтинів!')).toEqual(['ballistic_launch']);
+    expect(kinds('Прогноз на ніч невтішний. Балістика на Черкаси!')).toEqual(['ballistic_launch']);
+    expect(kinds('Ворог накопичив ракети. Балістика на Павлоград')).toEqual(['ballistic_launch']);
+    expect(kinds(`${OUTLOOK_POST}\n\nБалістика на Херсон!`)).toEqual(['ballistic_threat', 'ballistic_launch']);
+  });
+
+  it('once the outlook has begun, a bare mention is still an inventory line', () => {
+    expect(kinds('Ворог підвіз ракети на пускові локації. Балістика: Іскандер-М, KN-23')).toEqual([]);
+    expect(kinds(OUTLOOK_POST)).toEqual(['ballistic_threat']);
+  });
+
+  it('a direction is a launch wherever it stands in an outlook post', () => {
+    expect(kinds('Ризик повторних атак підвищено. Балістика з Криму на Одещину!')).toEqual(['ballistic_launch']);
+    expect(kinds('Прогноз на ніч невтішний. Балістика на Київщину')).toEqual(['ballistic_launch']);
+    expect(kinds('Ворог накопичив ракети. Балістика на Сумську область')).toEqual(['ballistic_launch']);
+    expect(kinds('Ворог накопичив ракети. Балістика в напрямку Дніпра')).toEqual(['ballistic_launch']);
+    expect(kinds('Ризик повторних атак підвищено.\nБалістика з Криму!')).toEqual(['ballistic_launch']);
+    expect(kinds('Ризик повторних атак підвищено.\nБаллистика из Крыма!')).toEqual(['ballistic_launch']);
+  });
+
+  it('a one-word shout with an exclamation mark is a launch even after a forecast', () => {
+    expect(kinds('Ризик повторних атак підвищено. Балістика!')).toEqual(['ballistic_launch']);
+    expect(kinds('Прогноз на ніч невтішний.\n‼️ Балістика!!!')).toEqual(['ballistic_launch']);
+    expect(one('Ризик повторних атак підвищено. Балістика!').sentence).toBe('Балістика');
+  });
+
+  it('an inventory heading or line is not a shout', () => {
+    expect(kinds('Ворог накопичив ракети.\nБалістика:\n- Іскандер-М — до 40 од')).toEqual([]);
+    expect(kinds('Ворог накопичив ракети.\nБалістика\n- Іскандер-М — до 40 од')).toEqual([]);
+    expect(kinds('Ворог накопичив ракети. Балістика — основна загроза цієї ночі!')).toEqual(['ballistic_threat']);
+  });
+
+  it('«на рівні» is not a course on Рівне', () => {
+    expect(kinds('Ризик підвищено. Балістика на рівні минулого тижня')).toEqual([]);
+  });
+});
+
+// Keywords cannot tell «Ризик підвищено. Балістика» from an inventory line.
+// They stay silent on it, as the repo's rule on false alarms asks, but hand it
+// to the second reader marked unsure instead of dropping it unread.
+describe('detectEvents — what the keywords are unsure about', () => {
+  const UNSURE = 'Ризик повторних атак підвищено. Балістика';
+
+  it('is not announced by keywords alone', () => {
+    expect(detectEvents(UNSURE)).toEqual([]);
+  });
+
+  it('is offered to a second reader when asked for', () => {
+    expect(detectEvents(UNSURE, { unsure: true }))
+      .toEqual([{ kind: 'ballistic_launch', count: null, sentence: 'Балістика', unsure: true }]);
+  });
+
+  it('comes after what the keywords are sure of', () => {
+    const events = detectEvents(OUTLOOK_POST, { unsure: true });
+    expect(events.map((e) => e.kind)).toEqual(['ballistic_threat', 'ballistic_launch']);
+    expect(events.map((e) => Boolean(e.unsure))).toEqual([false, true]);
+  });
+
+  it('a sure reading of the same kind replaces it', () => {
+    const events = detectEvents(`${OUTLOOK_POST}\n\nОНОВЛЕНО: пуск балістики з Брянщини!`, { unsure: true });
+    expect(events.map((e) => e.kind)).toEqual(['ballistic_threat', 'ballistic_launch']);
+    expect(events.some((e) => e.unsure)).toBe(false);
+    expect(events[1].sentence).toContain('пуск балістики з Брянщини');
+  });
+});
+
+// «Пускові» stopped counting as a launch so that «підвіз на пускові локації»
+// would not. Drones reported as coming FROM the launch sites are a launch.
+describe('detectEvents — from the launch sites', () => {
+  it('«з пускових майданчиків» is a launch', () => {
+    expect(kinds('Шахеди з пускових майданчиків Приморсько-Ахтарська')).toEqual(['uav_launch']);
+    expect(kinds('Нові групи шахедів із пускових локацій Курська')).toEqual(['uav_launch']);
+    expect(kinds('Шахеды с пусковых площадок Курска')).toEqual(['uav_launch']);
+  });
+
+  it('delivered TO the launch sites is still not a launch', () => {
+    expect(kinds('Ворог підвіз на пускові локації ударні БпЛА різних видів')).toEqual([]);
+    expect(kinds('На пускових майданчиках у Приморсько-Ахтарську помічено шахеди')).toEqual([]);
+  });
+});
+
 describe('mentionsSubject — what a post must name before a kind can be announced', () => {
   it('every kind has a subject to look for', () => {
     for (const kind of Object.keys(EVENT_KINDS)) {
