@@ -210,7 +210,9 @@ function parseVerdict(response) {
 /**
  * @param {object}   opts
  * @param {object|null} opts.client    Anthropic client ({ messages.create }); null = classifier off.
- * @param {Function} [opts.fallback]   Keyword detector: text → [{ kind, count, sentence }].
+ * @param {Function} [opts.fallback]   Keyword detector: (text, { unsure }) → [{ kind, count, sentence, unsure? }].
+ *   With `unsure: true` it also returns what it would not announce by itself;
+ *   those reach the model and are sent only if the model confirms them.
  * @returns {{ classify: (text: string, meta?: { channel?: string, date?: string }) => Promise<Array>, health: () => object }}
  */
 export function createEventClassifier({
@@ -286,16 +288,20 @@ export function createEventClassifier({
   }
 
   async function classify(text, meta = {}) {
-    const candidates = fallback(text);
-    // Nothing to announce, nothing to ask: the model only ever reviews what
-    // would otherwise be sent.
-    if (!client || !candidates.length) return candidates;
+    // `flagged` is everything the keywords found a weapon in; `candidates` is
+    // the part of it they would send on their own word. The rest — a bare
+    // «Балістика!» after a forecast sentence — goes out only if the model
+    // confirms it, and is not sent at all when the model cannot answer.
+    const flagged = fallback(text, { unsure: true }) ?? [];
+    const candidates = flagged.filter((c) => !c.unsure);
+    // Nothing flagged, nothing to ask.
+    if (!client || !flagged.length) return candidates;
     if (paused()) {
       stats.fallbacks += 1;
       return candidates;
     }
     try {
-      const events = reconcile(await verdictFor(text, meta), candidates, text);
+      const events = reconcile(await verdictFor(text, meta), flagged, text);
       const before = candidates.map((c) => c.kind).join(',');
       const after = events.map((e) => e.kind).join(',');
       if (before !== after) {

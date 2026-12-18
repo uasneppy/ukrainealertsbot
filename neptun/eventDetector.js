@@ -41,17 +41,21 @@ const SUBJECT = {
 // act: one evening outlook that said the enemy «підвіз на пускові локації
 // ударні БпЛА» went out as «Пуски ударних БпЛА». The Russian genitive plural
 // («5 пусков») ends the word there and still counts.
-const LAUNCH_RE   = re(`${B}(?:за)?пуск(?!ов[а-яіїєґ])|${B}старт(?:ув|ов|$)|${B}в${I}дстр${I}л|${B}запущен|${B}випущен|${B}выпущен`);
+// Coming FROM those places is the act again: «шахеди з пускових майданчиків».
+const LAUNCH_RE   = re(`${B}(?:за)?пуск(?!ов[а-яіїєґ])|${B}(?:з|${I}з|з${I}|с|из) пусков|${B}старт(?:ув|ов|$)|${B}в${I}дстр${I}л|${B}запущен|${B}випущен|${B}выпущен`);
 const TAKEOFF_RE  = re(`${B}зл${I}т|${B}зльот|${B}зл${I}та|${B}злет${I}л|${B}взлет|${B}взлёт|${B}п${I}дн(?:ял|ят)|${B}поднял|${B}вил${I}т|${B}вылет|у? ?пов${I}тр${I}|в воздухе`);
 const AIRCRAFT_ACTIVITY_RE = re(`${B}активн${I}сть|${B}активность|${B}активн[аі]`);
 const AT_SEA_RE   = re(`${B}вийш|${B}вихід|${B}вывед|${B}вывел|${B}вышл|${B}вивед|${B}вивел|${B}у мор|${B}в мор|${B}на бойов`);
 const THREAT_RE   = re(`${B}загроз|${B}угроз|${B}ризик|${B}риск|${B}можлив|${B}ймов${I}рн|${B}вероятн|${B}не виключ`);
-const COURSE_RE   = re(`${B}курс|${B}на (?:київ|ки[їі]в|одес|дн${I}пр|харк${I}в|запор|микола|льв${I}в|полтав|черн|суми|житомир|в${I}нниц|кременчу|кривий)`);
+// Oblast centres and the towns ballistics is most often reported on. «на рівні»
+// is "at the level of", so Рівне is spelt out to its ending.
+const COURSE_RE   = re(`${B}курс|${B}на (?:київ|ки[їі]в|одес|дн${I}пр|харк${I}в|запор|микола|льв${I}в|полтав|черн|суми|житомир|в${I}нниц|кременчу|кривий|черкас|херсон|хмельниц|старокост|луцьк|р${I}вне|терноп|ужгород|${I}вано-франк|франк${I}вськ|кропивниц|б${I}лу церкв|павлоград|умань|кам'янськ|н${I}копол|васильк${I}в|миргород|конотоп|шостк|${I}зма[їі]л|краматорськ|слов'янськ|чугу[їі]в|бровар|борисп${I}л)`);
 
 // A sentence that says it did NOT happen, or that it is over, is dropped whole.
 const NEGATION_RE = re(`${B}не (?:заф${I}ксов|було|п${I}дтверд|спостер|зазнач|фиксир|было|подтвержд|активн)|${B}неактивн|${B}без (?:за)?пуск|в${I}дсутн|отсутств|спростов|опроверг|фейк|${B}минул|${B}знят|${B}в${I}дб${I}й|${B}отбой|скасов|отмен|${B}зак${I}нч|${B}заверш|${B}посадк|${B}приземл|${B}с${I}в на|${B}сели на|${B}сіли на|${B}повернул|${B}вернул`);
 
 const SENTENCE_SPLIT_RE = /[.!?\n]+|(?<=\S)\s+[—–-]\s+(?=[А-ЯІЇЄҐ])/u;
+const SENTENCE_SPLIT_KEEP_RE = new RegExp(`(${SENTENCE_SPLIT_RE.source})`, 'u');
 
 // «Відбій по Харкову, але новий пуск балістики на Дніпро» retracts one thing
 // and reports another. A retraction cancels its own clause; the other side of
@@ -82,9 +86,19 @@ const RESULT_RE = re(`${B}збит|${B}знищ|${B}подавлен|${B}сби�
 // пускові локації», «ракетний арсенал: Іскандер-М — до 40 од», «на сьогоднішню
 // ніч ризик підвищено». Nothing in it has been launched. Elsewhere a bare
 // «Балістика на Харків» is a launch report; inside an outlook a bare mention is
-// an inventory line, so there a launch needs its own verb, course or target.
+// an inventory line, so there a launch needs its own verb, course, target or
+// direction, or to be the one-word shout «Балістика!».
 const STOCK_RE = re(`${B}арсенал|${B}накопич|${B}п${I}дв${I}з|${B}п${I}двез|${B}зав${I}з|${B}завез|пусков(?:${I}|их) локац|${B}має (?:ор${I}єнтовно|близько|приблизно|до )|${B}в наявност${I}|${B}запас(?:и|${I}в|ах|ом)?${NOT_LETTER}`);
 const FORECAST_RE = re(`ризик[^.!?\\n]{0,80}(?:п${I}двищ|зрос|висок)|${B}на (?:сьогодн${I}шню|найближчу|наступну|цю) н${I}ч${NOT_LETTER}|${B}найближч(?:ими|${I}|у|о[їі]) (?:годин|доб|н${I}ч)|${B}прогноз`);
+
+// Where it flies to or from: «з Криму на Одещину», «на Сумську область», «в
+// напрямку Дніпра», «з півночі». Read only once an outlook has begun: there a
+// bare mention that names a direction is a report, one that does not is stock.
+const DIRECTION_RE = re(`${B}на [а-яіїєґ'-]+(?:щин|ччин)[уи]|${B}на [а-яіїєґ'-]+(?:ську|цьку|зьку|скую|цкую) област|${B}(?:в|у) (?:напрямку|направлении|б${I}к|сторону)|${B}напрям|${B}(?:з|${I}з|с|из) (?:криму|крыма|брянщини|курщини|б[єе]лгородщини|курськ|курск|брянськ|брянск|таганрог|воронеж|ростов|б[єе]лгород|капустин|м${I}ллєров|миллеров|п${I}вноч|п${I}вдня|сходу|заходу|севера|юга|востока|запада)`);
+
+// «Балістика!» — the whole sentence is the word and an exclamation mark. An
+// inventory heading («Балістика:», «Балістика» above a list) never ends so.
+const SHOUT_RE = /^(?:увага[,\s]+|внимание[,\s]+)?бал{1,2}[іiи]стика$/u;
 
 /** True for a post that sizes up stocks or forecasts the night ahead. */
 export function isOutlook(text) {
@@ -193,6 +207,7 @@ function detectInClause(s, outlook = false) {
   const activity = AIRCRAFT_ACTIVITY_RE.test(s);
   const threat = THREAT_RE.test(s);
   const kinds = new Set();
+  let bare = false;
 
   if (subj.mig31k) {
     if (launch && (subj.kinzhal || !subj.strategic)) kinds.add('kinzhal_launch');
@@ -216,10 +231,11 @@ function detectInClause(s, outlook = false) {
     // Any concrete report — a launch, a course, a "fast target" — is a launch;
     // "загроза застосування" wording is the advisory. A bare mention with
     // neither is how the channels shout a launch («Балістика на Харків!»),
-    // except in an outlook, where it is a line of the inventory.
+    // except once an outlook has begun, where it is a line of the inventory.
     if (launch || COURSE_RE.test(s) || /швидк[іi]сн|скоростн/iu.test(s)) kinds.add('ballistic_launch');
     else if (threat) kinds.add('ballistic_threat');
-    else if (!outlook) kinds.add('ballistic_launch');
+    else if (!outlook || DIRECTION_RE.test(s)) kinds.add('ballistic_launch');
+    else bare = true;
   }
 
   if (subj.uav && (launch || takeoff) && !subj.strategic && !subj.mig31k) {
@@ -227,7 +243,12 @@ function detectInClause(s, outlook = false) {
   }
 
   const count = kinds.size ? extractCount(s) : null;
-  return [...kinds].map((kind) => ({ kind, count, sentence: s }));
+  const events = [...kinds].map((kind) => ({ kind, count, sentence: s }));
+  // Keywords cannot tell an inventory line from a shout that follows a
+  // forecast. Not announced on their word; kept for a reader who can tell.
+  // No count: «Іскандер-М — до 40 од» is a stock, not forty launches.
+  if (bare) events.push({ kind: 'ballistic_launch', count: null, sentence: s, unsure: true });
+  return events;
 }
 
 /** True for a periodic status summary, which restates rather than reports. */
@@ -246,25 +267,44 @@ export function isDigest(text) {
 
 /**
  * @param {string} text  Raw channel message.
- * @returns {Array<{ kind: string, count: number|null, sentence: string }>}
+ * @param {object} [opts]
+ * @param {boolean} [opts.unsure]  Also return what the keywords would not
+ *          announce but cannot rule out, each marked `unsure: true`, after the
+ *          rest. For a second reader; never for sending as they are.
+ * @returns {Array<{ kind: string, count: number|null, sentence: string, unsure?: true }>}
  *          Distinct kinds in the order found; count is the first number that
  *          reads as a quantity (or null); sentence is the triggering sentence
  *          in the channel's own casing, for quoting.
  */
-export function detectEvents(text) {
+export function detectEvents(text, { unsure = false } = {}) {
   const raw = String(text ?? '');
   if (!raw.trim() || isDigest(raw)) return [];
-  const outlook = isOutlook(raw);
+  // An outlook starts at its first stock or forecast sentence. What the
+  // channel shouted before that — «Балістика на Черкаси! Ризик повторних атак
+  // підвищено.» — is a live report and is read as one.
+  let outlook = false;
   const found = new Map();
-  for (const piece of raw.split(SENTENCE_SPLIT_RE)) {
-    const original = piece.replace(SENTENCE_PREFIX_RE, '').trim();
+  const doubted = new Map();
+  // Split with the delimiters kept: what ended a sentence tells a shout
+  // («Балістика!») from a heading («Балістика» above a list).
+  const parts = raw.split(SENTENCE_SPLIT_KEEP_RE);
+  for (let i = 0; i < parts.length; i += 2) {
+    const original = parts[i].replace(SENTENCE_PREFIX_RE, '').trim();
     const s = normalizeText(original);
-    for (const ev of detectInSentence(s, outlook)) {
+    outlook ||= isOutlook(s);
+    const shout = (parts[i + 1] ?? '').startsWith('!') && SHOUT_RE.test(s);
+    for (const ev of detectInSentence(s, outlook && !shout)) {
+      if (ev.unsure) {
+        if (!doubted.has(ev.kind)) doubted.set(ev.kind, { ...ev, sentence: original });
+        continue;
+      }
       const prev = found.get(ev.kind);
       if (!prev || (prev.count == null && ev.count != null)) found.set(ev.kind, { ...ev, sentence: original });
     }
   }
-  return [...found.values()];
+  const sure = [...found.values()];
+  if (!unsure) return sure;
+  return [...sure, ...[...doubted.values()].filter((ev) => !found.has(ev.kind))];
 }
 
 // Channel boilerplate — "Підписатись", "Наш додаток", donate links — is not
