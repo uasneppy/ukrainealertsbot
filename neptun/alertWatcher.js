@@ -1013,10 +1013,13 @@ const heldKabLine = (n) => (n > 0 ? [i(`Також ${n} КАБ по област
 // 'dest' already read as a place ("над …", "курсом на …") and take no lead.
 const STAGE_LEAD = { far: 'на курсі, ще далеко:', near: 'наближається:', area: 'по області:' };
 
-// «наближається» and «на курсі» are claims about a course. A target outside
-// the region with no course in the feed has not made them, and the message
-// must not make them for it.
+// «наближається» and «на курсі» are claims about a course. A ballistic marker
+// outside the region with no course in the feed has not made them, and the
+// message must not make them for it. Only ballistics: it is the one type
+// announced from far enough for the claim to matter, and the wording of the
+// others stays as subscribers know it.
 const courseUnknown = (threat) =>
+  threat.type === 'ballistic' &&
   !threat.destination && !threat.inRegion && !threat.headingWord && !Number.isFinite(threat.heading);
 const stageLead = ({ stage, threat }) =>
   ((stage === 'near' || stage === 'far') && courseUnknown(threat) ? 'курс невідомий:' : STAGE_LEAD[stage]);

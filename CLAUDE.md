@@ -129,7 +129,7 @@ never a launch.
 **A ballistic marker without a course is not "approaching".** A marker with a
 heading toward the city is announced from `BALLISTIC_ALERT_KM`; one whose
 course is unknown only from `BALLISTIC_NO_COURSE_KM` (200), and it is worded
-«курс невідомий». A dot 395 km away with no direction told a whole city a
+«курс невідомий» (ballistics only; other types keep their wording). A dot 395 km away with no direction told a whole city a
 missile was coming for it.
 
 **Everything outbound needs a deadline.** Use `fetchWithTimeout`. A bare `fetch`

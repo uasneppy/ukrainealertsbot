@@ -215,6 +215,20 @@ describe('A1 — time to arrival, not kilometres', () => {
     expect(stripHtml(formatThreatNotification(event))).toContain('наближається');
   });
 
+  // The new wording is for ballistics, whose radius is wide enough for the
+  // claim to be false. A cruise missile or a KAB is only announced close by,
+  // and its messages stay exactly as they were.
+  it('leaves the wording of other targets alone', async () => {
+    const { watcher, set } = make();
+    await watcher.tick();
+    // Чернігівщина, about 100 km out, no course in the feed.
+    set([{ id: 'm1', type: 'missile', title: 'Ракета', lat: 51.2, lon: 31.5 }]);
+    const [event] = kinds(await watcher.tick(), 'threat');
+    const text = stripHtml(formatThreatNotification(event));
+    expect(text).toContain('наближається');
+    expect(text).not.toContain('курс невідомий');
+  });
+
   it('lets the operator widen or narrow the no-course radius', async () => {
     const far = { id: 'b1', type: 'ballistic', title: 'Балістика', lat: 47.5, lon: 33.5 };
     const wide = make({ ballisticNoCourseKm: 400 });
