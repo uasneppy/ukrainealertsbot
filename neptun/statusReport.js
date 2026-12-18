@@ -96,6 +96,30 @@ export function formatStatusReport(facts = {}) {
     lines.push('⚪ AI-аналіз: ще не викликався');
   }
 
+  // The classifier in front of event notifications falls back to keywords
+  // without a sound, so a dead one looks like a working bot that has merely
+  // gone back to its old mistakes.
+  const cls = facts.classifier;
+  if (cls) {
+    const name = 'AI-класифікація подій';
+    const keywords = 'тип визначають ключові слова';
+    if (!cls.configured) {
+      lines.push(`⚪ ${name}: вимкнено (${cls.off ? 'AI_CLASSIFY=off' : 'немає ANTHROPIC_API_KEY'}) — ${keywords}`);
+    } else if (cls.paused) {
+      lines.push(`🔴 ${name}: пауза після помилок поспіль, ${keywords} — ${esc(cls.lastError)}`);
+    } else if (cls.failures && !cls.lastOkAt) {
+      lines.push(`🔴 ${name}: усі запити з помилкою (${cls.failures}), ${keywords} — ${esc(cls.lastError)}`);
+    } else if (cls.lastFailAt > cls.lastOkAt) {
+      lines.push(`🟠 ${name}: остання помилка ${ago(cls.lastFailAt, now)} — ${esc(cls.lastError)}`);
+    } else if (cls.lastOkAt) {
+      lines.push(
+        `🟢 ${name}: ${esc(cls.model)}, запитів ${cls.calls ?? 0}, без відповіді ${cls.failures ?? 0} (востаннє ${ago(cls.lastOkAt, now)})`
+      );
+    } else {
+      lines.push(`⚪ ${name}: ще не викликалась (${esc(cls.model)})`);
+    }
+  }
+
   const q = facts.renderQueue ?? {};
   lines.push(`🖼 Рендер: ${q.active ?? 0}/${q.limit ?? '?'} активних, у черзі ${q.queued ?? 0}`);
   // geoCacheAgeMs() reports Infinity when any boundary file is missing —

@@ -30,6 +30,12 @@ const track = (live, extra = {}) =>
   live.track({ chatId: 1, region: REGION.cacheKey, messageId: 77, text: '⚠️ 🚀 <b>Ракета — Київ</b>', ids: ['m1'], ...extra });
 
 describe('formatLiveBoard', () => {
+  it('does not say «наближається» about a target whose course is unknown', () => {
+    const board = formatLiveBoard({ targets: [target({ etaMin: undefined, courseUnknown: true })], at: T0 });
+    expect(board).toContain('🚀 Ракета: курс невідомий, ~90 км');
+    expect(board).not.toContain('наближається');
+  });
+
   it('says where each target is now and when that was true', () => {
     const board = formatLiveBoard({ targets: [target(), target({ id: 'k', name: 'КАБ', emoji: '💣', stage: 'in', etaMin: undefined, distanceKm: null })], at: T0 });
     expect(board).toContain('Оновлено: 22:00');

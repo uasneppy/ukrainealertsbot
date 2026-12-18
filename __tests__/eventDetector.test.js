@@ -6,7 +6,7 @@
  */
 import { describe, it, expect } from 'vitest';
 
-import { detectEvents, formatEventNotification, quoteMessage, EVENT_KINDS } from '../neptun/eventDetector.js';
+import { detectEvents, formatEventNotification, quoteMessage, mentionsSubject, EVENT_KINDS } from '../neptun/eventDetector.js';
 import { stripHtml } from '../neptun/telegramFormat.js';
 
 const kinds = (text) => detectEvents(text).map((e) => e.kind);
@@ -229,5 +229,80 @@ describe('detectEvents — a timestamp is not a digest, a look back is', () => {
     expect(kinds('Вночі зліт МіГ-31К з Саваслейки')).toEqual(['mig31k_takeoff']);
     expect(kinds('Цієї ночі зафіксовано пуск балістики з Курщини на Харків')).toEqual(['ballistic_launch']);
     expect(kinds('Як і вчора, зліт Ту-95МС з Оленьї')).toEqual(['strategic_takeoff']);
+  });
+});
+
+// 18 December 2026, @ukrainian_intelligence: one evening outlook post became
+// three pushes — «Пуски ударних БпЛА», «Пуск балістики» and «Загроза
+// балістики» — though nothing had been launched. The wording below is the
+// three sentences the bot quoted, in the list shape such posts have.
+const OUTLOOK_POST = `За наявною інформацією, ворог підвіз на пускові локації ударні БпЛА різних видів, а саме:
+- Шахед/Герань — до 600 од.
+- Гербера — до 200 од.
+
+⚠По балістиці ворог має орієнтовно такий ракетний арсенал:
+- Іскандер-М — до 40 од.
+- KN-23 — до 20 од.
+
+Тому на сьогоднішню ніч ризик застосування балістичного озброєння підвищено до високого рівня.`;
+
+describe('detectEvents — an outlook is not a launch', () => {
+  it('reads the 18 December outlook post as one warning, not as launches', () => {
+    expect(kinds(OUTLOOK_POST)).toEqual(['ballistic_threat']);
+  });
+
+  it('quotes the forecast sentence for that warning', () => {
+    const [event] = detectEvents(OUTLOOK_POST);
+    expect(event.sentence).toContain('ризик застосування балістичного озброєння');
+    expect(event.count).toBeNull();
+  });
+
+  it('«пускові локації» is a place, not a launch', () => {
+    expect(kinds('Ворог підвіз на пускові локації ударні БпЛА різних видів')).toEqual([]);
+    expect(kinds('На пускових майданчиках у Приморсько-Ахтарську помічено шахеди')).toEqual([]);
+  });
+
+  it('a stock of missiles is not a launch', () => {
+    expect(kinds('По балістиці ворог має орієнтовно такий ракетний арсенал:')).toEqual([]);
+    expect(kinds('Ворог накопичив до 40 ракет Іскандер-М')).toEqual([]);
+  });
+
+  it('a real launch inside an outlook post is still announced', () => {
+    expect(kinds(`${OUTLOOK_POST}\n\nОНОВЛЕНО: пуск балістики з Брянщини!`)).toEqual(['ballistic_threat', 'ballistic_launch']);
+  });
+
+  it('still reads the terse live reports as launches', () => {
+    expect(kinds('Балістика на Харків!')).toEqual(['ballistic_launch']);
+    expect(kinds('Пуски шахедів з Приморсько-Ахтарська')).toEqual(['uav_launch']);
+    expect(kinds('Зафиксировано 5 пусков шахедов из Курска')).toEqual(['uav_launch']);
+    expect(kinds('Запуск БпЛА з пускових майданчиків у Брянській області')).toEqual(['uav_launch']);
+  });
+});
+
+describe('mentionsSubject — what a post must name before a kind can be announced', () => {
+  it('every kind has a subject to look for', () => {
+    for (const kind of Object.keys(EVENT_KINDS)) {
+      expect(mentionsSubject(kind, 'Сьогодні сонячно, +3')).toBe(false);
+    }
+    expect(mentionsSubject('no_such_kind', 'Балістика на Харків')).toBe(false);
+  });
+
+  it('finds the subject of each kind in the channels\' wording', () => {
+    expect(mentionsSubject('ballistic_launch', 'Балістика на Харків!')).toBe(true);
+    expect(mentionsSubject('ballistic_threat', 'Швидкісна ціль на Київ')).toBe(true);
+    expect(mentionsSubject('uav_launch', 'Пуски шахедів з Приморсько-Ахтарська')).toBe(true);
+    expect(mentionsSubject('strategic_takeoff', 'Зліт Ту-95МС з Оленьї')).toBe(true);
+    expect(mentionsSubject('cruise_launch', 'Пуски ракет з бортів Ту-95МС')).toBe(true);
+    expect(mentionsSubject('cruise_launch', 'Пуски крилатих ракет')).toBe(true);
+    expect(mentionsSubject('kalibr_carriers', 'Носії «Калібрів» вийшли в море')).toBe(true);
+    expect(mentionsSubject('kalibr_launch', 'Пуски крилатих ракет з акваторії Чорного моря')).toBe(true);
+    expect(mentionsSubject('mig31k_takeoff', 'Зліт МіГ-31К')).toBe(true);
+    expect(mentionsSubject('kinzhal_launch', 'Пуск «Кинджала»')).toBe(true);
+  });
+
+  it('a post about one weapon does not name another', () => {
+    expect(mentionsSubject('kalibr_launch', 'Пуск балістики з Брянщини')).toBe(false);
+    expect(mentionsSubject('ballistic_launch', 'Пуски шахедів з Курська')).toBe(false);
+    expect(mentionsSubject('uav_launch', 'Зліт МіГ-31К')).toBe(false);
   });
 });

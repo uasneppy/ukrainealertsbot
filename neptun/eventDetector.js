@@ -37,7 +37,11 @@ const SUBJECT = {
 
 // Verbs. "активність" counts only for aircraft: "активність дрона" is a
 // hyperlocal channel narrating a drone that is already here, not a launch.
-const LAUNCH_RE   = re(`${B}(?:за)?пуск|${B}старт(?:ув|ов|$)|${B}в${I}дстр${I}л|${B}запущен|${B}випущен|${B}выпущен`);
+// «пускові локації», «пускових установок» name a place or a machine, not an
+// act: one evening outlook that said the enemy «підвіз на пускові локації
+// ударні БпЛА» went out as «Пуски ударних БпЛА». The Russian genitive plural
+// («5 пусков») ends the word there and still counts.
+const LAUNCH_RE   = re(`${B}(?:за)?пуск(?!ов[а-яіїєґ])|${B}старт(?:ув|ов|$)|${B}в${I}дстр${I}л|${B}запущен|${B}випущен|${B}выпущен`);
 const TAKEOFF_RE  = re(`${B}зл${I}т|${B}зльот|${B}зл${I}та|${B}злет${I}л|${B}взлет|${B}взлёт|${B}п${I}дн(?:ял|ят)|${B}поднял|${B}вил${I}т|${B}вылет|у? ?пов${I}тр${I}|в воздухе`);
 const AIRCRAFT_ACTIVITY_RE = re(`${B}активн${I}сть|${B}активность|${B}активн[аі]`);
 const AT_SEA_RE   = re(`${B}вийш|${B}вихід|${B}вывед|${B}вывел|${B}вышл|${B}вивед|${B}вивел|${B}у мор|${B}в мор|${B}на бойов`);
@@ -74,6 +78,20 @@ const TONIGHT_RE = re(`${B}у?вноч${I}${NOT_LETTER}|${B}ц${I}є[їі] но�
 const WAS_RE = re(`${B}бу(?:в|ла|ло|ли)${NOT_LETTER}|${B}был[аио]?${NOT_LETTER}`);
 const RESULT_RE = re(`${B}збит|${B}знищ|${B}подавлен|${B}сбит|${B}уничтож|${B}випустив|${B}запустив|${B}застосував|${B}атакував|${B}завдав|${B}не досягли|локац${I}йно втрачен`);
 
+// An outlook says what the enemy has and what the night may bring: «підвіз на
+// пускові локації», «ракетний арсенал: Іскандер-М — до 40 од», «на сьогоднішню
+// ніч ризик підвищено». Nothing in it has been launched. Elsewhere a bare
+// «Балістика на Харків» is a launch report; inside an outlook a bare mention is
+// an inventory line, so there a launch needs its own verb, course or target.
+const STOCK_RE = re(`${B}арсенал|${B}накопич|${B}п${I}дв${I}з|${B}п${I}двез|${B}зав${I}з|${B}завез|пусков(?:${I}|их) локац|${B}має (?:ор${I}єнтовно|близько|приблизно|до )|${B}в наявност${I}|${B}запас(?:и|${I}в|ах|ом)?${NOT_LETTER}`);
+const FORECAST_RE = re(`ризик[^.!?\\n]{0,80}(?:п${I}двищ|зрос|висок)|${B}на (?:сьогодн${I}шню|найближчу|наступну|цю) н${I}ч${NOT_LETTER}|${B}найближч(?:ими|${I}|у|о[їі]) (?:годин|доб|н${I}ч)|${B}прогноз`);
+
+/** True for a post that sizes up stocks or forecasts the night ahead. */
+export function isOutlook(text) {
+  const s = normalizeText(text);
+  return STOCK_RE.test(s) || FORECAST_RE.test(s);
+}
+
 // Leading bullets and emoji on a quoted sentence are the channel's layout,
 // not its words.
 const SENTENCE_PREFIX_RE = /^[\s•·\-–—*▪◾◼◻◽\p{Extended_Pictographic}\uFE0F\u200D]+/u;
@@ -90,6 +108,29 @@ export const EVENT_KINDS = Object.freeze({
   ballistic_launch:  { category: 'ballistic', emoji: '💥', title: 'Пуск балістики' },
   uav_launch:        { category: 'uav',       emoji: '🛵', title: 'Пуски ударних БпЛА' },
 });
+
+/**
+ * Which subjects a post has to name before a kind may be announced from it.
+ * The classifier's verdict is checked against this: a model can misread a
+ * post, but it must not be able to announce a weapon the post never mentions.
+ */
+const KIND_SUBJECTS = {
+  strategic_takeoff: ['strategic'],
+  cruise_launch:     ['cruise', 'strategic'],
+  kalibr_carriers:   ['kalibr'],
+  kalibr_launch:     ['kalibr', 'cruise'],
+  mig31k_takeoff:    ['mig31k'],
+  kinzhal_launch:    ['mig31k'],
+  ballistic_threat:  ['ballistic'],
+  ballistic_launch:  ['ballistic'],
+  uav_launch:        ['uav'],
+};
+
+/** True when the post names the weapon or aircraft that `kind` is about. */
+export function mentionsSubject(kind, text) {
+  const s = normalizeText(text);
+  return (KIND_SUBJECTS[kind] ?? []).some((key) => SUBJECT[key].test(s));
+}
 
 const WORD_NUMBERS = {
   пара: 2, два: 2, дві: 2, двох: 2, три: 3, трьох: 3, чотири: 4, чотирьох: 4,
@@ -135,17 +176,17 @@ export function normalizeText(text) {
     .trim();
 }
 
-function detectInSentence(s) {
+function detectInSentence(s, outlook) {
   if (!s) return [];
   if (NEGATION_RE.test(s)) {
     const clauses = s.split(CONTRAST_SPLIT_RE).filter(Boolean);
     if (clauses.length < 2) return [];
-    return clauses.filter((c) => !NEGATION_RE.test(c)).flatMap((c) => detectInClause(c));
+    return clauses.filter((c) => !NEGATION_RE.test(c)).flatMap((c) => detectInClause(c, outlook));
   }
-  return detectInClause(s);
+  return detectInClause(s, outlook);
 }
 
-function detectInClause(s) {
+function detectInClause(s, outlook = false) {
   const subj = Object.fromEntries(Object.entries(SUBJECT).map(([k, r]) => [k, r.test(s)]));
   const launch = LAUNCH_RE.test(s);
   const takeoff = TAKEOFF_RE.test(s);
@@ -173,9 +214,12 @@ function detectInClause(s) {
 
   if (subj.ballistic && !subj.mig31k) {
     // Any concrete report — a launch, a course, a "fast target" — is a launch;
-    // only pure "загроза застосування" wording is the advisory.
-    if (launch || COURSE_RE.test(s) || /швидк[іi]сн|скоростн/iu.test(s) || !threat) kinds.add('ballistic_launch');
-    else kinds.add('ballistic_threat');
+    // "загроза застосування" wording is the advisory. A bare mention with
+    // neither is how the channels shout a launch («Балістика на Харків!»),
+    // except in an outlook, where it is a line of the inventory.
+    if (launch || COURSE_RE.test(s) || /швидк[іi]сн|скоростн/iu.test(s)) kinds.add('ballistic_launch');
+    else if (threat) kinds.add('ballistic_threat');
+    else if (!outlook) kinds.add('ballistic_launch');
   }
 
   if (subj.uav && (launch || takeoff) && !subj.strategic && !subj.mig31k) {
@@ -210,11 +254,12 @@ export function isDigest(text) {
 export function detectEvents(text) {
   const raw = String(text ?? '');
   if (!raw.trim() || isDigest(raw)) return [];
+  const outlook = isOutlook(raw);
   const found = new Map();
   for (const piece of raw.split(SENTENCE_SPLIT_RE)) {
     const original = piece.replace(SENTENCE_PREFIX_RE, '').trim();
     const s = normalizeText(original);
-    for (const ev of detectInSentence(s)) {
+    for (const ev of detectInSentence(s, outlook)) {
       const prev = found.get(ev.kind);
       if (!prev || (prev.count == null && ev.count != null)) found.set(ev.kind, { ...ev, sentence: original });
     }

@@ -67,6 +67,7 @@ import {
 export { alertRoute, advisoryRoute, threatRoute };
 import { createEventWatcher, DEFAULT_EVENT_CHANNELS } from './neptun/eventWatcher.js';
 import { formatEventNotification } from './neptun/eventDetector.js';
+import { createEventClassifierFromEnv } from './neptun/eventClassifier.js';
 import { createNightLog } from './neptun/nightLog.js';
 import { mentionedRegions } from './neptun/regionMentions.js';
 import {
@@ -909,6 +910,7 @@ if (token && !isTestEnv) {
     // region; drones, ballistics and the data-gap notice have their own knobs.
     ...(numEnv('CONFIRM_OFF_THREAT_MS') !== undefined ? { confirmOffThreatMs: numEnv('CONFIRM_OFF_THREAT_MS') } : {}),
     ...(numEnv('BALLISTIC_ALERT_KM') !== undefined ? { ballisticKm: numEnv('BALLISTIC_ALERT_KM') } : {}),
+    ...(numEnv('BALLISTIC_NO_COURSE_KM') !== undefined ? { ballisticNoCourseKm: numEnv('BALLISTIC_NO_COURSE_KM') } : {}),
     ...(numEnv('DRONE_ALERT_KM') !== undefined ? { droneKm: numEnv('DRONE_ALERT_KM') } : {}),
     ...(numEnv('DRONE_QUIET_MS') !== undefined ? { droneQuietMs: numEnv('DRONE_QUIET_MS') } : {}),
     ...(numEnv('DATA_LOST_MS') !== undefined ? { dataLostMs: numEnv('DATA_LOST_MS') } : {}),
@@ -932,6 +934,17 @@ if (token && !isTestEnv) {
   // that hasn't muted the category. EVENT_CHANNELS=none disables it.
   // The same fetch feeds the night log, so it polls even with no subscribers:
   // a chat asking «що за ніч» needs the posts whether or not anyone subscribed.
+  // What kind of event a post announces is read by Claude when a key is set;
+  // the keyword detector stays in front (it decides which posts are worth a
+  // request at all) and behind (it answers whenever Claude is slow, down, or
+  // rate-limited), so a launch is never lost to the API.
+  const eventClassifier = createEventClassifierFromEnv(process.env);
+  {
+    const c = eventClassifier.health();
+    console.log(c.configured
+      ? `[event-classifier] on: ${c.model}`
+      : `[event-classifier] off (${c.off ? 'AI_CLASSIFY=off' : 'no ANTHROPIC_API_KEY'}) — keywords decide alone`);
+  }
   const eventChannels = parseListEnv(process.env.EVENT_CHANNELS, undefined);
   if (eventChannels?.length) eventChannelSet = eventChannels.includes('all') ? null : new Set(eventChannels);
   const eventWatcher = eventChannels && eventChannels.length === 0
@@ -939,6 +952,7 @@ if (token && !isTestEnv) {
     : createEventWatcher({
         fetchMessages: fetchChannelMessages,
         getSnapshot: () => watcherSnapshot.get(),
+        detect: (text, meta) => eventClassifier.classify(text, meta),
         onMessages: (list) => {
           recorder?.posts(list);
           nightLog.recordMessages(list);
@@ -1346,6 +1360,7 @@ if (token && !isTestEnv) {
         renderQueue: renderQueueStats(),
         subscriptions: listSubscriptions(chatId).length,
         watchedRegions: subscribedRegions().length,
+        classifier: eventWatcher ? eventClassifier.health() : null,
         eventFeed: eventWatcher ? eventWatcher.stats() : null,
         nightLog: nightLog.size(),
         extraChannels: channelPoller ? channelPoller.stats() : null,

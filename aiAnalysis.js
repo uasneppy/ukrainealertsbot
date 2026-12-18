@@ -4,9 +4,11 @@ import { formatPostLines, kyivNow, WHY_WINDOW_MS } from './neptun/whyContext.js'
 
 /**
  * Every AI text the bot sends — «чому тривога», the region "why" and the
- * night digest — goes through one Claude call here. AI reads; it never
- * wakes anyone: nothing in alerting depends on this module, and every caller
- * has a factual answer to send when it throws.
+ * night digest — goes through one Claude call here. Nothing in alerting
+ * depends on this module, and every caller has a factual answer to send when
+ * it throws. (The one Claude call that sits in front of a notification — what
+ * kind of event a channel post reports — lives in neptun/eventClassifier.js,
+ * with its own model, deadline and keyword fallback.)
  *
  * Config (env): ANTHROPIC_API_KEY (required), ANTHROPIC_MODEL (optional).
  */

@@ -130,6 +130,15 @@ export const DEFAULT_LIVE_ALERT_KM = 120;
  */
 export const DEFAULT_BALLISTIC_KM = 400;
 /**
+ * The same, for a ballistic marker the feed gives no course for. With a course
+ * the wide radius is safe: the missile is flying at the region or it is not.
+ * Without one, 400 km took in half the country — Київ was told a missile
+ * «наближається» that sat over Високопілля, 395 km away, with nothing saying
+ * it was coming. Inside 200 km the unknown is still a minute or two of flight,
+ * so it is said, as what it is: a target whose course nobody knows.
+ */
+export const DEFAULT_BALLISTIC_NO_COURSE_KM = 200;
+/**
  * While a target is in or close to a region, its all-clear must hold this
  * long instead of the usual confirmOffMs: an alert lifted with a missile still
  * overhead is the case where a flapping feed costs the most.
@@ -233,6 +242,7 @@ export function createAlertWatcher({
   liveAlertTypes = DEFAULT_LIVE_ALERT_TYPES,
   liveAlertKm = DEFAULT_LIVE_ALERT_KM,
   ballisticKm = DEFAULT_BALLISTIC_KM,
+  ballisticNoCourseKm = DEFAULT_BALLISTIC_NO_COURSE_KM,
   advisoryQuietMs = DEFAULT_ADVISORY_QUIET_MS,
   droneTypes = DEFAULT_DRONE_TYPES,
   droneKm = DEFAULT_DRONE_KM,
@@ -277,6 +287,12 @@ export function createAlertWatcher({
   let dataLostTold = null;
 
   /** How far out a given threat is still worth looking at (see buildRegionStatus). */
+  // How far out a ballistic missile is announced at once. `isApproaching`
+  // answers "yes" for an unknown course, which is right next door and wrong
+  // 400 km away, so the unknown gets its own, shorter radius.
+  const ballisticReachKm = (threat) =>
+    (Number.isFinite(threat.heading) ? ballisticKm : Math.min(ballisticKm, ballisticNoCourseKm));
+
   const reachKm = (threat) => {
     const type = String(threat?.type ?? '').toLowerCase();
     if (!prioritySet.has(type)) return 0;
@@ -325,7 +341,7 @@ export function createAlertWatcher({
       const lead = etaThresholdMin(threat.type);
       if (threat.distanceKm <= liveAlertKm && approaching) consider(threat, 'near', extra);
       else if (eta && eta.minutes <= lead) consider(threat, 'near', extra);
-      else if (threat.type === 'ballistic' && threat.distanceKm <= ballisticKm && approaching) consider(threat, 'near', extra);
+      else if (threat.type === 'ballistic' && threat.distanceKm <= ballisticReachKm(threat) && approaching) consider(threat, 'near', extra);
       else if ((eta && eta.minutes <= lead * FAR_FACTOR) || (threat.distanceKm <= liveAlertKm * 1.5 && approaching)) {
         consider(threat, 'far', extra);
       }
@@ -557,6 +573,7 @@ export function createAlertWatcher({
         direction: threat?.direction ?? '',
         locality: threat?.locality ?? '',
         destination: threat?.destination === true,
+        ...(threat && courseUnknown(threat) ? { courseUnknown: true } : {}),
       });
     }
     if (!targets.length && !state.liveOpen) return;
@@ -996,6 +1013,17 @@ const heldKabLine = (n) => (n > 0 ? [i(`Також ${n} КАБ по област
 // 'dest' already read as a place ("над …", "курсом на …") and take no lead.
 const STAGE_LEAD = { far: 'на курсі, ще далеко:', near: 'наближається:', area: 'по області:' };
 
+// «наближається» and «на курсі» are claims about a course. A ballistic marker
+// outside the region with no course in the feed has not made them, and the
+// message must not make them for it. Only ballistics: it is the one type
+// announced from far enough for the claim to matter, and the wording of the
+// others stays as subscribers know it.
+const courseUnknown = (threat) =>
+  threat.type === 'ballistic' &&
+  !threat.destination && !threat.inRegion && !threat.headingWord && !Number.isFinite(threat.heading);
+const stageLead = ({ stage, threat }) =>
+  ((stage === 'near' || stage === 'far') && courseUnknown(threat) ? 'курс невідомий:' : STAGE_LEAD[stage]);
+
 // "Ракета ×3" when one track is a salvo.
 const targetName = (threat) => (threat.count > 1 ? `${threat.name} ×${threat.count}` : threat.name);
 
@@ -1023,7 +1051,7 @@ export function formatThreatNotification({ region, events, heldKab = 0 }) {
 
   if (events.length === 1) {
     const e = events[0];
-    const lead = STAGE_LEAD[e.stage];
+    const lead = stageLead(e);
     const detail = lead ? `${i(lead)} ${esc(threatWhere(e))}` : esc(threatWhere(e));
     return [
       `${head} ${e.threat.emoji} ${b(`${targetName(e.threat)} — ${region.name}`)}`,
@@ -1038,7 +1066,7 @@ export function formatThreatNotification({ region, events, heldKab = 0 }) {
   for (const e of events.slice(0, 6)) {
     // In a list the stage has to be said per line: «ще далеко» and
     // «наближається» side by side are different instructions.
-    const lead = e.stage === 'far' || e.stage === 'near' ? `${i(STAGE_LEAD[e.stage])} ` : '';
+    const lead = e.stage === 'far' || e.stage === 'near' ? `${i(stageLead(e))} ` : '';
     lines.push(`  • ${e.threat.emoji} ${b(targetName(e.threat))} — ${lead}${esc(threatWhere(e))}`);
   }
   if (events.length > 6) lines.push(`  ${i(`…та ще ${events.length - 6}`)}`);
