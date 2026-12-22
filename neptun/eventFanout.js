@@ -10,8 +10,8 @@
  * really have been sent.
  */
 
-import { formatEventNotification, CLOSES } from './eventDetector.js';
-import { relevantRegionKeys } from './regionMentions.js';
+import { formatEventNotification, quoteMessage, namesWeapon, CLOSES } from './eventDetector.js';
+import { mentionedRegions, relevantRegionKeys } from './regionMentions.js';
 import { eventPriority, eventTtlMs, quietAtNight } from './notifyPolicy.js';
 import { PRIORITY } from '../telegramSender.js';
 
@@ -24,8 +24,26 @@ const IN_THE_AIR = new Set([
 ]);
 
 /**
+ * The words of the post about these regions. One post tells of several groups
+ * of missiles, and Умань was warned with the line about Новий Буг.
+ */
+function quoteFor(event, own) {
+  const keys = new Set(own.flatMap((region) => [...relevantRegionKeys(region)]));
+  const names = (text) => [...mentionedRegions(text)].some((key) => keys.has(key));
+  if (names(event.quote)) return event.quote;
+  const lines = String(event.text ?? '').split('\n');
+  const at = lines.findIndex(names);
+  if (at < 0) return event.quote;
+  // «Далі Кам'янський район»: what goes there is said in the line above.
+  let from = at;
+  while (from > 0 && !namesWeapon(lines[from]) && lines[from - 1].trim()) from -= 1;
+  if (!namesWeapon(lines[from])) from = at;
+  return quoteMessage(lines.slice(from, at + 1).join('\n').replace(/^[^\p{L}\p{N}]+/u, '').replace(/[.!\s]+$/u, '')) || event.quote;
+}
+
+/**
  * @param {object} deps
- * @param {{ deliver: Function }} deps.chatNotifier   createChatNotifier()
+ * @param {{ deliver: Function, reset: Function }} deps.chatNotifier   createChatNotifier()
  * @param {() => Array<{ chatId: string, regions: object[] }>} deps.subscriptions
  *   every chat with a subscription and the regions it follows
  * @param {(chatId: string) => string} deps.getMode   the chat's mode
@@ -38,7 +56,10 @@ export function createEventFanout({
   repeatMs = DEFAULT_REGIONAL_REPEAT_MS,
   now = () => Date.now(),
 }) {
-  const told = new Map(); // `${chatId}|${kind}` → at
+  // `${chatId}|${kind}|${region}` → at. By region, not by chat: «2х Циркони на
+  // Харків» is news to a chat that was told about Київ two minutes ago.
+  const told = new Map();
+  const toldKeys = (chatId, kind, own) => own.map((region) => `${chatId}|${kind}|${region.cacheKey}`);
 
   /** The chat's own regions that the event names, in the chat's order. */
   function ownRegions(event, regions) {
@@ -77,8 +98,13 @@ export function createEventFanout({
     const t = now();
     const reached = new Set(sent);
     for (const { chatId, regions } of chats) {
-      if (reached.has(String(chatId)) && ownRegions(event, regions).length) told.set(`${chatId}|${event.kind}`, t);
+      if (!reached.has(String(chatId))) continue;
+      for (const key of toldKeys(chatId, event.kind, ownRegions(event, regions))) told.set(key, t);
     }
+    // What was called off is news when it comes back, also from the map: a
+    // NEPTUN risk over the city twelve minutes later used to find the old
+    // warning still "just said" and stay silent.
+    if (CLOSES[event.kind]) chatNotifier.reset(CLOSES[event.kind]);
   }
 
   function regional(event, chats) {
@@ -86,8 +112,8 @@ export function createEventFanout({
     for (const [key, at] of told) if (t - at >= repeatMs) told.delete(key);
     for (const { chatId, regions } of chats) {
       const own = ownRegions(event, regions);
-      const key = `${chatId}|${event.kind}`;
-      if (!own.length || told.has(key)) continue;
+      const keys = toldKeys(chatId, event.kind, own);
+      if (keys.every((key) => told.has(key))) continue; // also when none is its own
       const { sent } = chatNotifier.deliver({
         category: event.category,
         text: '',
@@ -95,15 +121,16 @@ export function createEventFanout({
         // One that expired in the queue is followed by where the region stands.
         context: { region: own[0], kind: 'event' },
         render: () => ({
-          text: formatEventNotification(event),
+          text: formatEventNotification({ ...event, quote: quoteFor(event, own) }),
           // "Told" means delivered.
           onSettled: (result) => {
-            if (result !== 'sent' && result !== undefined && told.get(key) === t) told.delete(key);
+            if (result === 'sent' || result === undefined) return;
+            for (const key of keys) if (told.get(key) === t) told.delete(key);
           },
         }),
         sendOpts: { priority: PRIORITY.target, ttlMs: eventTtlMs(event.kind) },
       });
-      if (sent.length) told.set(key, t);
+      if (sent.length) for (const key of keys) told.set(key, t);
     }
   }
 

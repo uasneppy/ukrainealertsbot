@@ -266,3 +266,66 @@ describe('targetRegions — where a missile is going, not where it came from', (
     expect(at('Київ — спуск балістики')).toEqual(['c:київ']);
   });
 });
+
+describe('the same words again', () => {
+  const DESCENT = '‼️ Київ — спуск балістики!';
+
+  it('twenty minutes later they are another missile (10 December, 22:00)', async () => {
+    const h = await running();
+    await h.post(1, DESCENT);
+    await h.post(2, DESCENT);
+    expect(h.sent()).toHaveLength(1);
+    await h.post(21, DESCENT);
+    expect(h.sent()).toHaveLength(2);
+    expect(h.sent()[1]).toMatchObject({ kind: 'ballistic_launch', regions: ['c:київ'] });
+  });
+
+  it('from another channel, minutes later, they are a copy', async () => {
+    const h = await running();
+    await h.post(1, DESCENT, '@war_monitor');
+    await h.post(8, DESCENT, '@rozvidkaneba');
+    expect(h.sent()).toHaveLength(1);
+  });
+
+  it('a launch shouted in the same words after a quiet spell is a new wave', async () => {
+    const h = await running();
+    await h.post(1, 'Балістика на Київ!');
+    await h.post(20, 'Балістика на Київ!');
+    expect(h.nationwide()).toEqual(['ballistic_launch', 'ballistic_launch']);
+    expect(h.sent()[1].wave).toBe(true);
+  });
+
+  it('cruise missiles fly for hours: the same post again is a reminder', async () => {
+    const h = await running();
+    await h.post(1, 'Пуски крилатих ракет з Ту-95МС');
+    await h.post(20, 'Пуски крилатих ракет з Ту-95МС');
+    expect(h.sent()).toHaveLength(1);
+  });
+});
+
+describe('a post of several lines', () => {
+  async function regionsOfSecond(text) {
+    const h = await running();
+    await h.post(1, 'КР повз Полтаву');
+    await h.post(5, text);
+    return h.sent().at(-1).regions;
+  }
+
+  it('the line after the missiles is about them too', async () => {
+    // 5 December, 06:07, word for word.
+    expect(await regionsOfSecond("Перша хвиля:\n❗️ до 10 груп КР Х-101 повз Новий Буг, Миколаївщина.\nДалі вектор Вознесенськ.\n\nДруга хвиля:\n❗️ 8 груп КР повз Горішні Плавні.\nДалі Кам'янський район Дніпропетровщини."))
+      .toEqual(expect.arrayContaining(['o:миколаївська', 'o:дніпропетровська']));
+  });
+
+  it('and so is the one before them', async () => {
+    expect(await regionsOfSecond('Перша хвиля:\n❗️ 4 групи далі у напрямку Умані.\n\nДруга хвиля:\n❗️ До 7 груп КР повз Кременчук.'))
+      .toEqual(expect.arrayContaining(['c:умань', 'c:кременчук']));
+  });
+
+  it('but not a line about another weapon', async () => {
+    const regions = await regionsOfSecond('КР на Черкаси.\nШахеди на Суми.\nТакож Конотоп.');
+    expect(regions).toContain('c:черкаси');
+    expect(regions).not.toContain('c:суми');
+    expect(regions).not.toContain('c:конотоп');
+  });
+});

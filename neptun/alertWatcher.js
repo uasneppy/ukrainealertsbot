@@ -53,7 +53,7 @@ import { subscribedRegions } from './subscriptions.js';
 import { ALERT_LEVEL_EMOJI, ALERT_LEVEL_WORDS, THREAT_EMOJI, maxAlertLevel } from './threatMeta.js';
 import { esc, b, i } from './telegramFormat.js';
 import {
-  typicalSpeedKmh, etaThresholdMin, etaToCircle, etaToPoint, etaToFeature, estimatePosition, formatEtaTo,
+  typicalSpeedKmh, warningSpeedKmh, etaThresholdMin, etaToCircle, etaToPoint, etaToFeature, estimatePosition, formatEtaTo,
 } from './kinematics.js';
 import { isFastMissile } from './weapons.js';
 import { linkTracks } from './trackLinking.js';
@@ -300,7 +300,7 @@ export function createAlertWatcher({
     const type = String(threat?.type ?? '').toLowerCase();
     if (!prioritySet.has(type)) return 0;
     if (isFastMissile(threat)) return ballisticKm;
-    const lead = (typicalSpeedKmh(threat) * etaThresholdMin(type, FAR_FACTOR)) / 60;
+    const lead = (warningSpeedKmh(threat) * etaThresholdMin(type, FAR_FACTOR)) / 60;
     return Math.min(500, Math.max(liveAlertKm * 1.5, lead + 70));
   };
 
@@ -310,15 +310,17 @@ export function createAlertWatcher({
    * sooner of the two wins — an estimate may bring a warning forward, never
    * push it back.
    *
-   * `minutes` is the time to the region's edge, which decides when to warn;
-   * `say` is what people are told — for a city, the time to the city itself.
+   * `minutes` is the time to the region's edge, at no less than the type's
+   * usual speed: it decides when to warn. `say` is what people are told — for
+   * a city, the time to the city itself, at the missile's own speed.
    */
   function arrival(threat, region, feature, feedNow, ringKm = null) {
     if (threat.destination || threat.areaOnly || !Number.isFinite(threat.heading)) return null;
     const speed = typicalSpeedKmh(threat);
     const city = region.kind === 'city';
     const ring = ringKm ?? region.radiusKm ?? 60;
-    const reach = city ? (p) => etaToCircle(p, region, ring, speed) : (p) => etaToFeature(p, feature, speed);
+    const reachAt = (kmh) => (city ? (p) => etaToCircle(p, region, ring, kmh) : (p) => etaToFeature(p, feature, kmh));
+    const reach = reachAt(speed);
     const result = (position, edge, estimated) => {
       // Inside the zone the pass has to be close: a missile crossing its edge
       // is over the region without being minutes from the city.
@@ -326,11 +328,19 @@ export function createAlertWatcher({
       const say = city
         ? toCity && Number.isFinite(toCity.minutes) ? { etaMin: toCity.minutes, estimated } : {}
         : edge.minutes > 0 ? { etaMin: edge.minutes, etaTo: 'border', estimated } : {};
-      return { minutes: edge.minutes, say };
+      return { minutes: Math.min(edge.minutes, soonest()), say };
+    };
+    const movedAt = (kmh) => {
+      const guess = estimatePosition(threat, feedNow, { speedKmh: kmh });
+      return guess.estimated ? { lat: guess.lat, lon: guess.lon, heading: threat.heading } : null;
+    };
+    const soonest = () => {
+      const kmh = warningSpeedKmh(threat);
+      if (kmh === speed) return Infinity;
+      return Math.min(...[threat, movedAt(kmh)].map((p) => (p && reachAt(kmh)(p)?.minutes) ?? Infinity));
     };
     const reported = reach(threat);
-    const guess = estimatePosition(threat, feedNow);
-    const moved = guess.estimated ? { lat: guess.lat, lon: guess.lon, heading: threat.heading } : null;
+    const moved = movedAt(speed);
     const estimated = moved ? reach(moved) : null;
     if (estimated && Number.isFinite(estimated.minutes) && (!reported || estimated.minutes < reported.minutes || threat.inRegion)) {
       return result(moved, estimated, true);

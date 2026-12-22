@@ -97,6 +97,29 @@ describe('the event watcher hears a channel under either name', () => {
     expect(notify).toHaveBeenCalledTimes(1);
   });
 
+  it('…also with a title only the directory knows, before and after it is read', async () => {
+    const posts = [];
+    const notify = vi.fn();
+    let clock = T0;
+    let answer;
+    const directory = createChannelDirectory({ fetchSources: () => new Promise((resolve) => { answer = resolve; }), now: () => clock, log: quiet });
+    const watcher = createEventWatcher({ fetchMessages: async () => posts, notify, directory, channels: ['Радар Дніпра'], now: () => clock, log: quiet });
+    const post = async (text) => {
+      clock += 40 * 60_000;
+      posts.push({ channel: 'Радар Дніпра', text, date: new Date(clock).toISOString() });
+      await watcher.tick();
+    };
+    await watcher.tick();
+    await post('Зліт 3 бортів Ту-95МС');
+    expect(notify).toHaveBeenCalledTimes(1);
+    answer(SOURCES);
+    await new Promise((resolve) => setImmediate(resolve));
+    await post('Зліт 5 бортів Ту-160');
+    expect(notify).toHaveBeenCalledTimes(2);
+    expect(notify.mock.calls[1][0].channel).toBe('@radar_dnipra');
+    expect(watcher.stats().channels).toEqual([{ channel: '@radar_dnipra', lastPostAt: clock }]);
+  });
+
   it('an untrusted title is still untrusted', async () => {
     const { notify } = await hear('Радар Дніпра');
     expect(notify).not.toHaveBeenCalled();

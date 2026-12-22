@@ -186,3 +186,63 @@ describe('a «Циркон» is handled as what it is, not as a cruise missile',
     expect(first.item).toMatchObject({ stage: 'near', tier: 'calm' });
   });
 });
+
+/** One look at one threat that has just appeared, `ageMin` after its last report. */
+async function look(threat, { region = KYIV, ageMin = 0 } = {}) {
+  const now = 1.8e12;
+  let threats = [];
+  const events = [];
+  const watcher = createAlertWatcher({
+    now: () => now,
+    getGeo: async () => ({ oblasts: { features: [] }, raions: { features: [] } }),
+    listRegions: () => [{ region, chatIds: ['1'] }],
+    getSnapshot: async () => ({ alerts: { oblasts: [], raions: [] }, threats }),
+    notify: (e) => events.push(...(e.events ?? [])),
+  });
+  await watcher.tick();
+  threats = [{ id: 'x', updatedAt: new Date(now - ageMin * 60_000).toISOString(), ...threat }];
+  await watcher.tick();
+  return events;
+}
+const inbound = (km, extra = {}) => {
+  const p = projectPoint(KYIV.lat, KYIV.lon, 90, km);
+  return missile({ title: 'Х-101', lat: p.lat, lon: p.lon, heading: bearingDeg(p.lat, p.lon, KYIV.lat, KYIV.lon), ...extra });
+};
+
+describe('a report that is minutes old', () => {
+  it('counts every minute since, as long as it counts as live', async () => {
+    // 140 km at 800 km/h is 10.5 minutes; 6.9 of them are gone.
+    const [item] = await look(inbound(140), { ageMin: 6.9 });
+    expect(item.estimated).toBe(true);
+    expect(item.etaMin).toBeCloseTo(3.6, 0);
+  });
+});
+
+describe('no time where there is no place', () => {
+  it.each([
+    ['only where it is heading is known', { destination: true }],
+    ['only the oblast is known', { areaOnly: true, region: 'Дніпропетровська область' }],
+  ])('%s', async (_name, extra) => {
+    // Kyiv is its own alert unit, so an oblast-only report is Dnipro's here.
+    const events = extra.areaOnly
+      ? await look({ ...missile({ title: 'Х-101', heading: 270, lat: 48.4, lon: 35.6 }), ...extra }, { region: resolveRegion('дніпро') })
+      : await look(inbound(30, extra));
+    expect(events.length).toBeGreaterThan(0);
+    for (const item of events) {
+      expect(item.etaMin).toBeUndefined();
+      expect(item.etaTo).toBeUndefined();
+    }
+  });
+});
+
+describe('knowing that a missile is slow', () => {
+  it.each([
+    ['«Бандероль»', { title: 'Бандероль' }, 550],
+    ['a slow measured speed', { title: 'Х-101', motion: { speedKmh: 500, speedSource: 'measured' } }, 500],
+  ])('%s: changes the time that is said, not how early the warning comes', async (_name, extra, speed) => {
+    const unnamed = await fly({ threat: { type: 'missile', title: 'Крилата ракета' }, startKm: 350, speed });
+    const named = await fly({ threat: { type: 'missile', ...extra }, startKm: 350, speed });
+    expect(named[0].real).toBeGreaterThanOrEqual(unnamed[0].real - 0.2);
+    expect(Math.abs(named[0].item.etaMin - named[0].real)).toBeLessThan(1);
+  });
+});

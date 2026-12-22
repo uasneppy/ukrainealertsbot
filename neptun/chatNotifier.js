@@ -136,5 +136,12 @@ export function createChatNotifier({
     return result;
   }
 
-  return { deliver };
+  /** Those kinds are over: the next one is news, nationwide or for one region. */
+  function reset(kinds) {
+    for (const byKey of recent.values()) {
+      for (const key of [...byKey.keys()]) if (kinds.includes(key.split('|')[0])) byKey.delete(key);
+    }
+  }
+
+  return { deliver, reset };
 }

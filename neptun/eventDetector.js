@@ -37,7 +37,8 @@ const SUBJECT = {
   // missile" in anything that depends on how long people have.
   kh22:      re(`${B}[хx][\\s-]?(?:22|32)(?!\\d)`),
   zircon:    re(`${B}циркон|${B}он${I}кс`),
-  banderol:  re(`${B}бандерол`),
+  // «мгКР»: a small cruise missile of the same class, posted the same way.
+  banderol:  re(`${B}бандерол|${B}мгкр(?![а-яіїєґ])`),
   uav:       re(`${B}(?:р?бпла|бпак|шахед|герань|геран|дрон|мопед|ударн(?:і|их|ые|ых)|реактивн)`),
 };
 
@@ -58,7 +59,7 @@ const DESCENT_RE  = re(`${B}спуск`);
 // A drone that is «в повітрі» is not a drone being launched.
 const DRONE_TAKEOFF_RE = re(`${B}зл${I}т|${B}зльот|${B}злет${I}л|${B}взлет|${B}взлёт|${B}вил${I}т|${B}вылет`);
 const AT_SEA_RE   = re(`${B}вийш|${B}вихід|${B}вывед|${B}вывел|${B}вышл|${B}вивед|${B}вивел|${B}у мор|${B}в мор|${B}на бойов`);
-const THREAT_RE   = re(`${B}загроз|${B}угроз|${B}ризик|${B}риск|${B}можлив|${B}[йіi]мов${I}рн|${B}вероятн|${B}не виключ`);
+const DOUBT_RE    = re(`${B}ризик|${B}риск|${B}можлив|${B}[йіi]мов${I}рн|${B}вероятн|${B}не виключ`);
 // The word itself, next to what makes a threat a possibility rather than an
 // act: «може», «готові до», «очікуємо».
 const THREAT_NOUN_RE = re(`${B}загроз|${B}угроз|${B}небезпек`);
@@ -74,13 +75,19 @@ const COURSE_WORD_RE = re(`${B}курс(?!к|ьк|щин|ант)`);
 // is "at the level of", so Рівне is spelt out to its ending.
 const TO_CITY_RE  = re(`${B}на (?:київ|ки[їі]в|одес|дн${I}пр|харк${I}в|запор|микола|льв${I}в|полтав|черн|суми|житомир|в${I}нниц|кременчу|кривий|черкас|херсон|хмельниц|старокост|луцьк|р${I}вне|терноп|ужгород|${I}вано-франк|франк${I}вськ|кропивниц|б${I}лу церкв|павлоград|умань|кам'янськ|н${I}копол|васильк${I}в|миргород|конотоп|шостк|${I}зма[їі]л|краматорськ|слов'янськ|чугу[їі]в|бровар|борисп${I}л)`);
 
+const TO_OBLAST_RE = re(`${B}на [а-яіїєґ'-]+(?:щин|ччин)у|${B}на [а-яіїєґ'-]+(?:ську|цьку|зьку|скую|цкую) обл`);
+
 // A missile already on its way: «повз Полтаву у напрямку…», «вектор Канів»,
 // «заходять на…», «входження у повітряний простір» — or simply counted next to
 // a place («Черкаси 4 групи КР», «Чернігів 3х Х-32»).
-const MOVE_RE     = re(`${B}повз|${B}напрям|${B}вектор|${B}дал${I}(?![а-яіїєґ])|${B}через |${B}заход[ия]|${B}зайшл|${B}вх${I}д|${B}входжен|${B}ув${I}йшл|${B}прол${I}т|${B}прол[еі]т|на м${I}сто|${B}атак`);
+const MOVE_RE     = re(`${B}повз|${B}напрям|${B}вектор|${B}дал${I}(?![а-яіїєґ])|${B}через |${B}заход[ия]|${B}зайшл|${B}вх${I}д|${B}входжен|${B}ув${I}йшл|${B}прол${I}т|${B}прол[еі]т|на м${I}сто|${B}атак(?!ува|ован)`);
 const GROUPS_RE   = re(`${B}груп(?:а|и|у)?(?![а-яіїєґ])|(?<!\\d)\\d{1,2}\\s?[хx×](?![\\s-]?\\d)`);
 // Shot down, lost or being looked for: nothing is coming.
 const DOWNED_RE   = re(`${B}м${I}нус|${B}зби(?:т|л|в)|${B}знищ|${B}впал|${B}дорозв${I}д`);
+// What a post says afterwards, or about hardware nobody has fired: «атакувала
+// Харків ракетою, двоє поранених», «розмістили «Орєшнік» у Білорусі».
+const AFTERMATH_RE = re(`${B}поранен|${B}постражд|${B}загибл|${B}загинул|${B}атакува(?:в|л)|${B}атакован`);
+const HARDWARE_NEWS_RE = re(`${B}розм${I}[сщ]|${B}розгорн|${B}розташ|${B}постав(?:к|ил|ля)|${B}вироб|${B}закуп`);
 const MISSILE_WORD_RE = re(`${B}ракет[аиу](?![а-яіїєґ])`);
 // Moving between airfields, or practising. The channels report every one of
 // these flights, and none of them is on its way to a launch line.
@@ -90,6 +97,22 @@ const PREPARE_RE  = re(`${B}п${I}дготов|${B}комун${I}кац|${B}го
 const MASS_STRIKE_RE = re(`${B}мрау(?![а-яіїєґ])|${B}(?:масован|комб${I}нован)[а-яіїє]* (?:[а-яіїє-]+ )?(?:удар|атак|обстр${I}л)`);
 const EXPECTED_STRIKE_RE = re(`${B}завдасть|${B}готу[єю]|${B}готовий|${B}п${I}дготов|${B}планує|${B}оч${I}ку|${B}загроз|${B}[йіi]мов${I}рн|${B}найближч`);
 const OUR_SIDE_RE = re(`${B}сил[аи]?м?и? оборони|${B}пов${I}трян[іi] сил|${B}наш[аіої]`);
+
+// «Мінус 1 Циркон, ще 2 на Київ»: the other ones are a report of their own.
+const OTHERS_RE = re(`^(?:та |${I} |й |а )?(?:ще|${I}нш|решт|також|друг|нов)`);
+
+// Part of a sentence, as commas, colons and dashes set it off. Not a decimal.
+const CLAUSE_SPLIT_RE = /,\s+|;\s*|:\s+|\s\(|\s[—–-]\s/gu;
+// «…, ймовірно, о 04:30» — a doubt about all that stands before it, and not a
+// sentence about something else.
+const LONE_GUESS_RE = re(`^(?:[йіi]мов${I}рно|можливо|мабуть|ор${I}єнтовно)(?:,? (?:(?:о|об|п${I}сля|близько|до|не ран${I}ше) )?\\d.*)?$`);
+// «Загроза балістики, пуски з Брянська»: the nominative says it happened. In
+// «загроза балістики, пусків Циркону» the genitive is still the threat's.
+const NEW_LAUNCH_RE = re(`^(?:(?:вже|є|ф${I}ксу[а-яіїє]+|нов[а-яіїє]+|перш[а-яіїє]+|повторн[а-яіїє]+|масован[а-яіїє]+) )*(?:за)?пуски?(?![а-яіїєґ])`);
+const BOMB_RE = re(`${B}каб(?![а-яіїєґ])|${B}каб${I}в|${B}ав${I}абомб|${B}умпк|${B}рсзв`);
+
+// «Загрози Цирконів немає». Not «часу немає» beside a launch.
+const DENIED_RE = re(`${B}(?:загроз|небезпек|(?:за)?пуск)[^,;]{0,60} нема|${B}нема[єе]? (?:[а-яіїєґ']+ ){0,2}(?:загроз|небезпек|(?:за)?пуск)`);
 
 // A sentence that says it did NOT happen, or that it is over, is dropped whole.
 const NEGATION_RE = re(`${B}не (?:заф${I}ксов|було|п${I}дтверд|спостер|зазнач|фиксир|было|подтвержд|активн|вбача)|${B}неактивн|${B}без (?:(?:за)?пуск|крилат|ракет|бал${I}ст|загроз)|в${I}дсутн|отсутств|спростов|опроверг|фейк|${B}минул|${B}знят|${B}в${I}дб${I}й|${B}отбой|скасов|отмен|${B}зак${I}нч|${B}заверш|${B}посадк|${B}приземл|${B}с${I}в на|${B}сели на|${B}сіли на|${B}повернул|${B}вернул`);
@@ -101,6 +124,12 @@ const STAND_DOWN = [
   ['ballistic_over', re(`${B}в${I}дб${I}й.{0,40}(?:загроз|небезпек).{0,40}бал${I}ст|${B}в${I}дб${I}й бал${I}стичн`)],
   ['mig31k_over', re(`${B}в${I}дб${I}й.{0,40}(?:загроз|небезпек).{0,40}(?:м${I}г[\\s-]?31|кинджал)`)],
 ];
+
+// …and nothing but that. «Відбій … ще не оголошено», «чекаємо на відбій», «до
+// відбою» all hold the same words, and an all-clear that is not one takes
+// people out of the shelter. Every real one in the corpus starts with the word.
+const STAND_DOWN_START_RE = re(`^(?:(?:увага|оголошено|оф${I}ц${I}йно|загальний|повний)[,:]? )*в${I}дб${I}й(?![а-яіїєґ])`);
+const STAND_DOWN_DOUBT_RE = re(`${B}(?:не|ще|поки|доки|п${I}сля|якщо|коли|буде|майже|частков[а-яіїє]*|чека[а-яіїє]*|оч${I}ку[а-яіїє]*)(?![а-яіїєґ])|\\?`);
 
 const SENTENCE_SPLIT_RE = /[.!?\n]+|(?<=\S)\s+[—–-]\s+(?=[А-ЯІЇЄҐ])/u;
 const SENTENCE_SPLIT_KEEP_RE = new RegExp(`(${SENTENCE_SPLIT_RE.source})`, 'u');
@@ -250,6 +279,12 @@ export function mentionsSubject(kind, text) {
   return (KIND_SUBJECTS[kind] ?? []).some((key) => named[key].test(s));
 }
 
+/** True when the line is about any weapon or aircraft at all. */
+export function namesWeapon(text) {
+  const s = normalizeText(text);
+  return MISSILE_WORD_RE.test(s) || Object.values(SUBJECT).some((r) => r.test(s));
+}
+
 const WORD_NUMBERS = {
   пара: 2, два: 2, дві: 2, двох: 2, три: 3, трьох: 3, чотири: 4, чотирьох: 4,
   "п'ять": 5, "п'яти": 5, шість: 6, шести: 6, сім: 7, семи: 7, вісім: 8, восьми: 8,
@@ -294,8 +329,40 @@ export function normalizeText(text) {
     .trim();
 }
 
+const isHedged = (s) => THREAT_NOUN_RE.test(s) || READY_RE.test(s) || DOUBT_RE.test(s) || HEDGE_RE.test(s);
+
+/** The parts of a sentence between its commas and dashes, each with where it begins. */
+function clausesOf(s) {
+  const out = [];
+  let from = 0;
+  for (const m of s.matchAll(CLAUSE_SPLIT_RE)) {
+    out.push({ text: s.slice(from, m.index).trim(), at: from });
+    from = m.index + m[0].length;
+  }
+  out.push({ text: s.slice(from).trim(), at: from });
+  return out.filter((c) => c.text);
+}
+
+/**
+ * True when `voids` (shot down, moving house) takes back the whole sentence:
+ * unless one of its parts is about others, and shows them in the act.
+ */
+function takenBack(s, voids, shows) {
+  if (!voids.test(s)) return false;
+  const parts = clausesOf(s);
+  const live = parts.filter((c) => !voids.test(c.text) && shows(c.text));
+  const voidedAreOthers = parts.some((c) => voids.test(c.text) && OTHERS_RE.test(c.text));
+  return !live.some((c) => voidedAreOthers || OTHERS_RE.test(c.text));
+}
+
 function detectInSentence(s, context) {
   if (!s) return [];
+  if (DENIED_RE.test(s)) {
+    // Only that part is denied: «Пуски КР, інформації про кількість пусків
+    // немає». The rest has to be a report in its own words.
+    const rest = clausesOf(s).filter((c) => !DENIED_RE.test(c.text)).map((c) => c.text).join(', ');
+    return DENIED_RE.test(rest) ? [] : detectInSentence(rest, { ...context, concrete: true }).filter((e) => !e.unsure);
+  }
   if (NEGATION_RE.test(s)) {
     const clauses = s.split(CONTRAST_SPLIT_RE).filter(Boolean);
     const live = clauses.length < 2
@@ -303,11 +370,34 @@ function detectInSentence(s, context) {
       : clauses.filter((c) => !NEGATION_RE.test(c)).flatMap((c) => detectInClause(c, context));
     if (live.length) return live;
     const over = STAND_DOWN.find(([, r]) => r.test(s));
-    // «Відбій загрози балістики по Харкову» is one city's; the threat stands
-    // everywhere else, and an all-clear must not be read too widely.
-    return over && !mentionedRegions(s).size ? [{ kind: over[0], count: null, sentence: s }] : [];
+    // «Відбій загрози балістики по Харкову» is one city's, «… з півночі» one
+    // direction's; the threat stands everywhere else, and an all-clear must
+    // not be read too widely.
+    const whole = over && STAND_DOWN_START_RE.test(s) && !STAND_DOWN_DOUBT_RE.test(s)
+      && !DIRECTION_RE.test(s) && !mentionedRegions(s).size;
+    return whole ? [{ kind: over[0], count: null, sentence: s }] : [];
   }
   return detectInClause(s, context);
+}
+
+/** Kinds that say something may come, as opposed to something that has left. */
+const WARNING_KINDS = new Set(['strike_prepare', 'cruise_threat', 'ballistic_threat', 'zircon_threat', 'kalibr_carriers']);
+const isLaunch = (e) => !e.unsure && (e.kind.endsWith('_launch') || e.kind === 'cruise_inbound');
+
+/**
+ * «Пуски балістики з Брянщини, загроза для Києва»: the threat is what follows
+ * from the launch, not a doubt about it. When the sentence as a whole reads as
+ * a warning, what stands before its first doubtful part is read by itself.
+ */
+function detectInClause(s, context) {
+  const whole = judgeClause(s, context);
+  if (whole.some(isLaunch) || !isHedged(s)) return whole;
+  const parts = clausesOf(s);
+  const doubt = parts.findIndex((c) => isHedged(c.text));
+  if (doubt < 1 || LONE_GUESS_RE.test(s.slice(parts[doubt].at)) || LONE_GUESS_RE.test(parts[doubt].text)) return whole;
+  const said = judgeClause(s.slice(0, parts[doubt].at), { ...context, concrete: true })
+    .filter((e) => !e.unsure && !WARNING_KINDS.has(e.kind));
+  return said.length ? said : whole;
 }
 
 /** A bare «Балістика на…» is a shout; a sentence this long is prose. */
@@ -320,23 +410,25 @@ const SHOUT_MAX_LEN = 120;
  *   sentence of the post: a bare mention is no longer a report
  * @param {boolean} context.far     the post talks about the days ahead: its
  *   threats are not for tonight's shelter
+ * @param {boolean} context.concrete  a piece of a longer sentence: a bare
+ *   mention in it is no report either
  */
-function detectInClause(s, { strict = false, far = false } = {}) {
+function judgeClause(s, { strict = false, far = false, concrete = false } = {}) {
   const subj = Object.fromEntries(Object.entries(SUBJECT).map(([k, r]) => [k, r.test(s)]));
   const threatNoun = THREAT_NOUN_RE.test(s);
   const ready = READY_RE.test(s);
-  const hedged = threatNoun || ready || THREAT_RE.test(s) || HEDGE_RE.test(s);
+  const hedged = isHedged(s);
   const performed = PERFORMED_RE.test(s) && !ready;
   const named = LAUNCH_RE.test(s);
   // A launch that happened, as opposed to one that is feared or prepared:
   // «Борти готові до перших пусків» once stood for the launch itself, and the
   // real one 25 minutes later was taken for a repeat.
-  const launch = named && (performed || !hedged);
+  const launch = named && (performed || !hedged || launchedAfterThreat(s));
   const left = MISSILE_OUT_RE.test(s) && !threatNoun;
   const takeoff = TAKEOFF_RE.test(s);
   const activity = AIRCRAFT_ACTIVITY_RE.test(s);
   const course = COURSE_WORD_RE.test(s);
-  const toCity = TO_CITY_RE.test(s);
+  const toCity = TO_CITY_RE.test(s) || TO_OBLAST_RE.test(s);
   const kinds = new Map(); // kind → extra fields
   const add = (kind, extra = {}) => { if (!kinds.has(kind)) kinds.set(kind, extra); };
   let bare = false;
@@ -349,12 +441,17 @@ function detectInClause(s, { strict = false, far = false } = {}) {
   // Weapons with a name of their own are read under it, never as "a cruise
   // missile", even where the channel spells out «крилата ракета «Циркон»».
   const special = subj.kh22 || subj.zircon || subj.banderol;
-  const moving = !DOWNED_RE.test(s) && (MOVE_RE.test(s) || course || toCity || (!strict && GROUPS_RE.test(s)));
+  const inMotion = (part) => MOVE_RE.test(part) || COURSE_WORD_RE.test(part) || TO_CITY_RE.test(part) || TO_OBLAST_RE.test(part)
+    || (!strict && GROUPS_RE.test(part));
+  const downed = takenBack(s, DOWNED_RE, inMotion);
+  const moving = !downed && !AFTERMATH_RE.test(s) && inMotion(s);
 
   if (subj.strategic && !subj.kh22) {
     if (named) add(launch ? 'cruise_launch' : 'cruise_threat');
     else if (PREPARE_RE.test(s) || threatNoun) add('strike_prepare');
-    else if ((takeoff || activity) && (!RELOCATION_RE.test(s) || GUESS_RE.test(s))) add('strategic_takeoff');
+    else if ((takeoff || activity) && (GUESS_RE.test(s) || !takenBack(s, RELOCATION_RE, (part) => TAKEOFF_RE.test(part) || AIRCRAFT_ACTIVITY_RE.test(part)))) {
+      add('strategic_takeoff');
+    }
   } else if (MASS_STRIKE_RE.test(s) && EXPECTED_STRIKE_RE.test(s) && !OUR_SIDE_RE.test(s) && !WAS_RE.test(s)) {
     add('strike_prepare');
   }
@@ -396,13 +493,14 @@ function detectInClause(s, { strict = false, far = false } = {}) {
     else if (toCity || fast) add('ballistic_launch');
     else if (hedged) add('ballistic_threat');
     else if (DIRECTION_RE.test(s)) add('ballistic_launch');
-    else if (!strict && s.length <= SHOUT_MAX_LEN) add('ballistic_launch');
+    else if (!strict && !concrete && s.length <= SHOUT_MAX_LEN
+      && !DOWNED_RE.test(s) && !AFTERMATH_RE.test(s) && !HARDWARE_NEWS_RE.test(s)) add('ballistic_launch');
     else bare = true;
   }
 
   // «Дві ракети на Харків», «Кременчук - бандероль!»: a missile and a place.
   const weapon = subj.ballistic || subj.kalibr || subj.kh22 || subj.zircon || subj.cruise || subj.strategic || subj.mig31k;
-  if (!strict && !hedged && !DOWNED_RE.test(s) && !WAS_RE.test(s) && s.length <= SHOUT_MAX_LEN) {
+  if (!strict && !hedged && !downed && !AFTERMATH_RE.test(s) && !WAS_RE.test(s) && s.length <= SHOUT_MAX_LEN) {
     if (subj.banderol && (moving || mentionedRegions(s).size)) add('missile_local', { track: true });
     else if (!weapon && !subj.uav && MISSILE_WORD_RE.test(s) && (course || toCity)) add('missile_local', { track: true });
   }
@@ -424,6 +522,14 @@ function detectInClause(s, { strict = false, far = false } = {}) {
   // No count: «Іскандер-М — до 40 од» is a stock, not forty launches.
   if (bare) events.push({ kind: 'ballistic_launch', count: null, sentence: s, unsure: true });
   return events;
+}
+
+/** A part of its own that says «пуски», after nothing but the word «загроза». */
+function launchedAfterThreat(s) {
+  const parts = clausesOf(s);
+  return parts.some((c, n) => n > 0
+    && NEW_LAUNCH_RE.test(c.text) && !isHedged(c.text) && !BOMB_RE.test(c.text)
+    && parts.slice(0, n).every((p) => !READY_RE.test(p.text) && !DOUBT_RE.test(p.text) && !HEDGE_RE.test(p.text)));
 }
 
 /** True for a periodic status summary, which restates rather than reports. */
@@ -497,6 +603,8 @@ export function detectEvents(text, { unsure = false } = {}) {
   const local = found.get('missile_local');
   if (local && !SUBJECT.banderol.test(normalizeText(local.sentence))
     && [...found.keys()].some((k) => k !== 'missile_local' && k !== 'uav_launch')) found.delete('missile_local');
+  // «Відбій загрози балістики. Загроза з півдня зберігається»: not over.
+  for (const [over, ended] of Object.entries(CLOSES)) if (ended.some((kind) => found.has(kind))) found.delete(over);
   const sure = [...found.values()];
   if (sure.some((ev) => TIMED_KINDS.has(ev.kind))) {
     const note = expectedNote(raw);

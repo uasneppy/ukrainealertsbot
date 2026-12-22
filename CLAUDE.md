@@ -158,7 +158,11 @@ of a weapon goes to everyone; the turns it takes after that go only to the
 chats whose region a post names, and a place it comes *from* («з Херсонщини»)
 is not one of them. A stand-down is said when @kpszsu says it, or when no
 channel that raised the threat still stands by it, and it makes the next threat
-news again.
+news again. The detector takes one only from a sentence that is nothing but the
+stand-down: «ще не оголошено», «чекаємо на відбій» and «з півночі» hold the
+same words, and a false all-clear takes people out of the shelter. In the other
+direction, «загроза для Києва» *after* «пуски балістики» follows from the
+launch and does not make it a threat (`detectInClause`).
 
 **A group has twenty messages a minute, and the warnings own the last of
 them.** Anything that answers a person takes its place with `takeRoom` when it

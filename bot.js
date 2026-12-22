@@ -173,7 +173,9 @@ const nightLog = createNightLog({ mentions: mentionedRegions });
 const channelDirectory = createChannelDirectory({ fetchSources: fetchChannelSources });
 
 /** Channels whose posts count as nationwide event sources for the digest (null = all). */
-let eventChannelSet = new Set(DEFAULT_EVENT_CHANNELS);
+let eventChannelNames = DEFAULT_EVENT_CHANNELS;
+/** Asked anew each time: what a title stands for is known once the directory is read. */
+const eventChannelSet = () => eventChannelNames && new Set(eventChannelNames.flatMap((name) => [name.toLowerCase(), channelDirectory.canonical(name)]));
 
 async function getNeptunMapData() {
   const data = await liveSnapshot.get();
@@ -186,7 +188,7 @@ const dataStamp = (snap) => ({ dataAt: snap?.dataAt, dataAgeMs: snap?.dataAgeMs,
 const dataTimeOf = (snap) => describeDataTime({ ...dataStamp(snap), now: Date.now() });
 
 async function nightFactsFor(region, geo) {
-  return buildNightFacts({ region, log: nightLog, geo: geo ?? (await getGeoData()), eventChannels: eventChannelSet });
+  return buildNightFacts({ region, log: nightLog, geo: geo ?? (await getGeoData()), eventChannels: eventChannelSet() });
 }
 
 // The alert watcher reads the freshest source (live stream first), not the
@@ -999,7 +1001,7 @@ if (token && !isTestEnv) {
   }
   const eventChannels = parseListEnv(process.env.EVENT_CHANNELS, undefined);
   if (eventChannels?.length) {
-    eventChannelSet = eventChannels.includes('all') ? null : new Set(eventChannels.map(channelDirectory.canonical));
+    eventChannelNames = eventChannels.includes('all') ? null : eventChannels;
   }
   const eventWatcher = eventChannels && eventChannels.length === 0
     ? null

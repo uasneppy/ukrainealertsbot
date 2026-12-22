@@ -3,7 +3,7 @@
  * named first, how loud it is at night, and how often a chat hears about the
  * same missiles while a channel posts every turn they take.
  */
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { mkdtemp, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -19,12 +19,13 @@ import { recordEventState, loadEventState, flushEventState, __resetEventState } 
 
 const MIN = 60_000;
 /** chats: { id: ['київ', …] } */
-function make(chats, { settings = {}, mode = 'standard', result = 'sent' } = {}) {
+function make(chats, { settings = {}, mode = 'standard', result = 'sent', onUndelivered = null } = {}) {
   let clock = 1_000_000;
   const sent = [];
   const notifier = createChatNotifier({
     sendTo: (chatId, text, opts) => { sent.push({ chatId, text: stripHtml(text), opts }); return Promise.resolve(result); },
     getSettings: () => settings,
+    onUndelivered,
     now: () => clock,
   });
   const fanout = createEventFanout({
@@ -33,7 +34,7 @@ function make(chats, { settings = {}, mode = 'standard', result = 'sent' } = {})
     getMode: () => mode,
     now: () => clock,
   });
-  return { fanout, sent, to: () => sent.map((s) => s.chatId), advance: (ms) => { clock += ms; } };
+  return { fanout, sent, notifier, to: () => sent.map((s) => s.chatId), advance: (ms) => { clock += ms; } };
 }
 const CHATS = { kyiv: ['київ'], kyivObl: ['київщина'], lviv: ['львів'], both: ['київ', 'київщина'] };
 
@@ -223,5 +224,82 @@ describe('the saved event state', () => {
       __resetEventState();
       await rm(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe('what a chat was told, by region and by wave', () => {
+  const TWO = { pair: ['київ', 'харків'], obl: ['київ', 'київщина'] };
+
+  it('a second city of the same chat gets its own warning', () => {
+    const h = make(TWO);
+    h.fanout(TRACK);
+    h.advance(2 * MIN);
+    h.fanout({ ...TRACK, regions: ['c:харків'], quote: '2х Циркони на Харків', text: '2х Циркони на Харків' });
+    expect(h.to()).toEqual(['pair', 'obl', 'pair']);
+    expect(h.sent.at(-1).text).toContain('на Харків');
+    h.advance(2 * MIN);
+    h.fanout({ ...TRACK, regions: ['c:київ', 'c:харків'] });
+    expect(h.to()).toHaveLength(3);
+  });
+
+  it('a nationwide launch that named one city has not told the other', () => {
+    const h = make({ pair: TWO.pair });
+    h.fanout(LAUNCH);
+    h.advance(MIN);
+    h.fanout({ ...TRACK, kind: 'ballistic_launch', regions: ['c:харків'] });
+    h.fanout({ ...TRACK, kind: 'ballistic_launch', regions: ['c:київ'] });
+    expect(h.to()).toHaveLength(2);
+  });
+
+  it('a new wave goes out inside the repeat window, a repeat does not', () => {
+    const h = make({ lviv: ['львів'] });
+    h.fanout(LAUNCH);
+    h.advance(6 * MIN);
+    h.fanout(LAUNCH);
+    expect(h.sent).toHaveLength(1);
+    h.fanout({ ...LAUNCH, wave: true });
+    expect(h.sent).toHaveLength(2);
+  });
+
+  it('a regional warning that expired in the queue is handed back with its region', async () => {
+    const onUndelivered = vi.fn();
+    const h = make({ kyiv: ['київ'] }, { result: 'expired', onUndelivered });
+    h.fanout(TRACK);
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(onUndelivered).toHaveBeenCalledWith(expect.objectContaining({
+      chatId: 'kyiv', result: 'expired', context: { region: expect.objectContaining({ name: 'Київ' }), kind: 'event' },
+    }));
+  });
+
+  it('after a stand-down the same risk is news again, by any route', () => {
+    const h = make({ kyiv: ['київ'] });
+    const advise = () => h.notifier.deliver({ category: 'ballistic', key: 'ballistic_threat|c:київ', text: 'ризик', chatIds: ['kyiv'] }).sent;
+    h.fanout({ ...LAUNCH, kind: 'ballistic_threat', regions: [] });
+    h.advance(MIN);
+    expect(advise()).toEqual([]);
+    h.advance(4 * MIN);
+    h.fanout({ ...LAUNCH, kind: 'ballistic_over', wave: true, regions: [] });
+    h.advance(7 * MIN);
+    expect(advise()).toEqual(['kyiv']);
+    expect(advise()).toEqual([]);
+  });
+});
+
+describe('a chat is quoted the line about its own region', () => {
+  const POST = "Перша хвиля:\n❗️ 4 групи далі у напрямку Умані.\n\nДруга хвиля:\n❗️ До 7 груп КР повз Новий Буг, Миколаївщина.\nДалі Кам'янський район Дніпропетровщини.";
+  const event = {
+    ...TRACK, kind: 'cruise_inbound', category: 'strategic', count: null, text: POST,
+    quote: 'До 7 груп КР повз Новий Буг, Миколаївщина', regions: ['c:умань', 'o:миколаївська', 'o:дніпропетровська'],
+  };
+
+  it('not another region\'s', () => {
+    const h = make({ uman: ['умань'], mykolaiv: ['миколаївщина'], dnipro: ['дніпропетровщина'] });
+    h.fanout(event);
+    const text = Object.fromEntries(h.sent.map((s) => [s.chatId, s.text]));
+    expect(text.uman).toContain('4 групи далі у напрямку Умані');
+    expect(text.uman).not.toContain('Новий Буг');
+    expect(text.mykolaiv).toContain('«До 7 груп КР повз Новий Буг, Миколаївщина»');
+    // The line that names the oblast says nothing without the one it continues.
+    expect(text.dnipro).toContain("До 7 груп КР повз Новий Буг, Миколаївщина.\nДалі Кам'янський район Дніпропетровщини");
   });
 });

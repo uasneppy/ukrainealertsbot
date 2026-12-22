@@ -14,6 +14,7 @@
 import { haversineKm, bearingDeg, pointInFeature, featureBbox, distanceToBboxKm } from './regionContext.js';
 import { threatClass } from './threatMeta.js';
 import { identifyWeapon, FAST_KMH } from './weapons.js';
+import { FRESHNESS_BY_TYPE } from './threatFreshness.js';
 
 /**
  * Typical cruise speeds, km/h. Rough by design (the analysis asked for them to
@@ -47,6 +48,15 @@ export function typicalSpeedKmh(threat) {
   const typical = named && !(cls === 'ballistic' && named < FAST_KMH) ? named : byType;
   const measured = threat?.motion?.speedSource === 'measured' ? Number(threat.motion.speedKmh) : NaN;
   return measured >= typical * MEASURED_RANGE[0] && measured <= typical * MEASURED_RANGE[1] ? measured : typical;
+}
+
+/**
+ * The speed for deciding *when to warn*: never below the type's own. Knowing
+ * that it is a slow «Бандероль» makes the time we say longer; it is no reason
+ * to say it later than for a missile nobody named.
+ */
+export function warningSpeedKmh(threat) {
+  return Math.max(typicalSpeedKmh(threat), TYPICAL_SPEED_KMH[threatClass(threat)] ?? TYPICAL_SPEED_KMH.unknown);
 }
 
 /**
@@ -173,6 +183,15 @@ export function etaToFeature(position, feature, speedKmh, { maxKm = 500 } = {}) 
 const ESTIMATE_MIN_AGE_MS = 20_000;
 /** Beyond this a straight line is no longer a prediction worth acting on. */
 const ESTIMATE_MAX_AGE_MS = 3 * 60_000;
+/**
+ * A missile is counted on for as long as its report counts as live: stopped at
+ * three minutes, one last seen seven minutes ago was given four minutes more
+ * than it had. Drones turn too often for that.
+ */
+const estimateMaxAgeMs = (threat) => {
+  const type = String(threat?.type ?? '').toLowerCase();
+  return type === 'missile' || type === 'kab' ? FRESHNESS_BY_TYPE[type].staleMs : ESTIMATE_MAX_AGE_MS;
+};
 /** Share of the distance flown that is added to the uncertainty. */
 const ESTIMATE_DRIFT = 0.35;
 
@@ -186,7 +205,7 @@ const ESTIMATE_DRIFT = 0.35;
  * Only ever used to warn earlier. A threat is never dropped, or called gone,
  * because its estimated position left a region.
  */
-export function estimatePosition(threat, nowMs, { maxMs = ESTIMATE_MAX_AGE_MS, minMs = ESTIMATE_MIN_AGE_MS } = {}) {
+export function estimatePosition(threat, nowMs, { maxMs = estimateMaxAgeMs(threat), minMs = ESTIMATE_MIN_AGE_MS, speedKmh = typicalSpeedKmh(threat) } = {}) {
   const base = {
     lat: threat?.lat ?? null,
     lon: threat?.lon ?? null,
@@ -198,7 +217,7 @@ export function estimatePosition(threat, nowMs, { maxMs = ESTIMATE_MAX_AGE_MS, m
   if (!Number.isFinite(threat.seenAt) || !Number.isFinite(nowMs)) return base;
   const ageMs = nowMs - threat.seenAt;
   if (ageMs < minMs) return { ...base, ageMs: Math.max(0, ageMs) };
-  const flownKm = (typicalSpeedKmh(threat) * Math.min(ageMs, maxMs)) / 3_600_000;
+  const flownKm = (speedKmh * Math.min(ageMs, maxMs)) / 3_600_000;
   const p = projectPoint(threat.lat, threat.lon, threat.heading, flownKm);
   return {
     lat: p.lat,

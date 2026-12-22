@@ -121,8 +121,8 @@ describe('estimatePosition', () => {
     expect(later.uncertaintyKm).toBeGreaterThan(est.uncertaintyKm);
   });
 
-  it('stops extrapolating after a few minutes — an old track is not a prediction', () => {
-    const a = estimatePosition(threat, t0 + 4 * 60_000);
+  it('stops extrapolating once the report is stale — an old track is not a prediction', () => {
+    const a = estimatePosition(threat, t0 + 7 * 60_000);
     const b = estimatePosition(threat, t0 + 40 * 60_000);
     expect(haversineKm(a.lat, a.lon, b.lat, b.lon)).toBeLessThan(1);
   });

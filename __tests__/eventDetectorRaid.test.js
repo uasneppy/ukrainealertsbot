@@ -243,3 +243,118 @@ describe('mentionsSubject knows the new weapons', () => {
     expect(mentionsSubject('kh22_launch', 'Пуски Х-101')).toBe(false);
   });
 });
+
+const kindsOf = (text) => leadingEvents(detectEvents(text)).map((e) => e.kind);
+
+describe('a launch, and what is feared or expected because of it', () => {
+  it.each([
+    ['🚀 Пуски балістики з Брянщини, загроза для Києва та області!', 'ballistic_launch'],
+    ['Вихід балістики з Брянська, загроза для Києва', 'ballistic_launch'],
+    ['Балістика на Київ, загроза для області', 'ballistic_launch'],
+    ['Загроза для Києва, пуски балістики з Брянська', 'ballistic_launch'],
+    ['Пуски крилатих ракет з Ту-95МС, очікуємо у повітряному просторі о 04:30', 'cruise_launch'],
+    ['Пуск Кинджала, загроза для Києва', 'kinzhal_launch'],
+    ['Пуски Калібрів з Чорного моря, можлива зміна курсу', 'kalibr_launch'],
+    ['Пуск Циркону з Криму, загроза для Одеси', 'zircon_launch'],
+    ['2х Циркони на Київ, загроза для області', 'zircon_launch'],
+    ['У повітрі 5х Ту-95МС, пуски очікуємо після 04:00', 'strategic_takeoff'],
+  ])('%s', (text, kind) => {
+    expect(kindsOf(text)).toEqual([kind]);
+  });
+
+  it.each([
+    ['Загроза застосування балістики, пусків Цирконів', ['ballistic_launch', 'zircon_launch']],
+    ['Ту-95МС на рубежах, готові до пуску', ['cruise_launch']],
+    ['Пуски крилатих ракет, ймовірно, о 04:30', ['cruise_launch']],
+    ['Очікуємо на зліт Ту-95, пуски крилатих ракет під ранок', ['cruise_launch', 'strategic_takeoff']],
+    ['Балістика, загроза для Києва', ['ballistic_launch']],
+    ['Є загроза балістики, пуски можливі', ['ballistic_launch']],
+  ])('still not a launch: %s', (text, never) => {
+    for (const kind of never) expect(kindsOf(text)).not.toContain(kind);
+  });
+});
+
+describe('an all-clear only when it is one', () => {
+  it.each([
+    'Відбій загрози балістики ще не оголошено, залишайтеся в укриттях!',
+    'Чекаємо на відбій загрози балістики',
+    'Залишайтесь в укриттях, поки не буде відбій загрози балістики',
+    'Це не відбій загрози балістики',
+    'Відбій загрози балістики з півночі',
+    'Відбій загрози балістики на Київщину',
+    'Коли відбій загрози балістики?',
+    'Відбій загрози балістики. Загроза балістики з півдня зберігається.',
+    'Відбій загрози балістики! Повторний пуск балістики на Київ!',
+    'До відбою загрози балістики залишайтеся в укриттях',
+  ])('not: %s', (text) => {
+    expect(kindsOf(text)).not.toContain('ballistic_over');
+  });
+
+  it.each([
+    ['⚪️ Відбій загрози балістики.', 'ballistic_over'],
+    ['📢 Відбій загрози застосування балістичного озброєння', 'ballistic_over'],
+    ['Увага! Відбій загрози балістики', 'ballistic_over'],
+    ['🟢 Відбій загрози МіГ-31К', 'mig31k_over'],
+  ])('yes: %s', (text, kind) => {
+    expect(kindsOf(text)).toEqual([kind]);
+  });
+});
+
+describe('missiles on their way to an oblast, and the small ones', () => {
+  it.each([
+    ['Циркон на Одещину', 'zircon_launch'],
+    ['КР на Черкащину', 'cruise_inbound'],
+    ['Х-22 на Одещину', 'kh22_launch'],
+    ['КР на Полтавську область', 'cruise_inbound'],
+    ['❗️ Запоріжжя 2х мгКР на місто', 'missile_local'],
+    ['❗️ 2х мгКР далі Нікополь', 'missile_local'],
+    ['❗️ Кременчук - 2х мгКР на місто', 'missile_local'],
+    ['Мінус 1 Циркон, ще 2 Циркони на Київ', 'zircon_launch'],
+  ])('%s', (text, kind) => {
+    expect(detectEvents(text)).toEqual([expect.objectContaining({ kind, track: true })]);
+  });
+
+  it.each(['Циркон на Київ, збито', '2 Циркони на Київ, обидва збито', 'КР збито, далі чисто'])('shot down is not on its way: %s', (text) => {
+    expect(kindsOf(text)).toEqual([]);
+  });
+
+  it('an oblast is a target the way a city is', () => {
+    expect(kindsOf('Ймовірно балістика на Харків')).toEqual(['ballistic_launch']);
+    expect(kindsOf('Ймовірно балістика на Одещину')).toEqual(['ballistic_launch']);
+  });
+});
+
+describe('take-off beside a relocation', () => {
+  it('others moving house do not hide the ones that took off', () => {
+    expect(detectEvents('В повітрі 6х Ту-95мс з ае «Оленья», ще 2х борти здійснюють передислокацію на Дягілєво')).toEqual([
+      expect.objectContaining({ kind: 'strategic_takeoff', count: 6 }),
+    ]);
+  });
+
+  it('the same aircraft moving house are still not news', () => {
+    expect(kindsOf('⚠️ В повітрі відмічається 2х борти Ту-95мс з аеродрому «Українка», здійснюють передислокацію на аеродром «Дягілєво»')).toEqual([]);
+  });
+});
+
+describe('news and denials are not warnings', () => {
+  it.each([
+    'Росія атакувала Харків крилатою ракетою Х-59, двоє поранених',
+    'Росія атакувала Харків балістикою, двоє поранених',
+    'Росіяни розмістили «Орєшнік» у Білорусі',
+    'Загрози Цирконів немає',
+    'Загрози застосування стратегічної авіації наразі немає',
+    'Немає загрози балістики',
+    'Загрози Цирконів немає, балістики теж',
+  ])('%s', (text) => {
+    expect(kindsOf(text)).toEqual([]);
+  });
+
+  it('what is not known about a launch does not cancel it', () => {
+    expect(kindsOf('Пуски КР з Ту-95МС, інформації про кількість пусків немає')).toEqual(['cruise_launch']);
+  });
+
+  it('«Орєшнік» launched or flying is still told', () => {
+    expect(kindsOf('Пуск Орєшніка з Капустиного Яру!')).toEqual(['ballistic_launch']);
+    expect(kindsOf('Загроза застосування Орєшніка')).toEqual(['ballistic_threat']);
+  });
+});

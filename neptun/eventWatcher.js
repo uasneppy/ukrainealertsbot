@@ -36,7 +36,7 @@
  */
 
 import {
-  detectEvents, leadingEvents, quoteMessage, normalizeText, mentionsSubject, EVENT_KINDS, CLOSES,
+  detectEvents, leadingEvents, quoteMessage, normalizeText, mentionsSubject, namesWeapon, EVENT_KINDS, CLOSES,
 } from './eventDetector.js';
 import { mentionedRegions, targetRegions } from './regionMentions.js';
 import { createChannelDirectory } from './channelIdentity.js';
@@ -83,6 +83,9 @@ export const DEFAULT_PREPARE_COOLDOWN_MS = 3 * 60 * 60 * 1000;
 const ONGOING_KINDS = new Set(['cruise_inbound']);
 const CLOCK_TIME_RE = /(?<!\d)\d{1,2}:\d{2}(?!\d)/u;
 const REPOST_WINDOW_MS = 12 * 60 * 60 * 1000;
+
+/** Over within minutes of the launch, so the same words later mean another one. */
+const SHORT_FLIGHT_KINDS = new Set(['ballistic_launch', 'zircon_launch', 'kinzhal_launch', 'kh22_launch']);
 
 /** Goes only to the chats of the city it names, first word or not. */
 const REGIONAL_KINDS = new Set(['missile_local']);
@@ -158,7 +161,11 @@ export function createEventWatcher({
   if (typeof notify !== 'function') throw new Error('notify is required');
 
   const allowAll = channels === 'all' || (Array.isArray(channels) && channels.includes('all'));
-  const channelSet = new Set((Array.isArray(channels) ? channels : []).filter((c) => c !== 'all').map(directory.canonical).filter(Boolean));
+  // Resolved anew on every poll: a title only NEPTUN's directory knows becomes
+  // a handle once that is read, and the posts change their name with it. Fixed
+  // at the start, the list went deaf to that channel minutes later.
+  const channelNames = (Array.isArray(channels) ? channels : []).filter((c) => c !== 'all' && directory.canonical(c));
+  const trusted = () => new Set(channelNames.map(directory.canonical));
 
   const seenMessages = new Map(); // key → seen-at (pruned by age)
   // kind → { announcedAt, lastSeenAt, count, regions, sigs } — the event as
@@ -183,7 +190,7 @@ export function createEventWatcher({
   let ticking = false;
   // When each trusted channel was last heard. A channel the feed stopped
   // carrying, or renamed, looks exactly like a quiet night; /status shows it.
-  const heard = new Map([...channelSet].map((c) => [c, 0]));
+  const heard = new Map(channelNames.map((name) => [name, 0]));
   const startedAt = now();
   const stats = { lastPollAt: 0, lastOkAt: 0, lastEventAt: 0, announced: 0, lastError: null };
 
@@ -220,11 +227,32 @@ export function createEventWatcher({
     return !wave || expired(kind, wave, t);
   }
 
-  /** Where this kind of missile is, by the lines of the post that are about it. */
+  /**
+   * Where this kind of missile is, by the lines of the post that are about it.
+   * A line that names no weapon goes on about the one above it («Далі
+   * Кам'янський район»), or about the first one named after it.
+   */
   function regionsOf(kind, text) {
-    const lines = String(text).split('\n').filter((line) => mentionsSubject(kind, line));
+    let mine = true;
+    const lines = String(text).split('\n').filter((line) => {
+      if (mentionsSubject(kind, line)) mine = true;
+      else if (namesWeapon(line)) mine = false;
+      return mine;
+    });
     const keys = targetRegions(lines.join('\n'));
     return keys.size ? keys : targetRegions(text);
+  }
+
+  /**
+   * The same words again. A «спуск балістики!» twenty minutes after the last is
+   * another missile, whatever it copies; one flight takes minutes. Cruise
+   * missiles fly for hours, and there the same post is a reminder.
+   */
+  function isRepeat(kind, prev, sig, channel, track, t) {
+    const said = prev.sigs.get(sig);
+    if (!said) return false;
+    if (!track && !SHORT_FLIGHT_KINDS.has(kind)) return true;
+    return t - said.at < (said.channel === channel ? waveGapMs : maxMessageAgeMs);
   }
 
   /**
@@ -232,15 +260,15 @@ export function createEventWatcher({
    * @returns {null | { wave: boolean, scope: 'all' | 'regions' }} null when it
    *   repeats what was announced
    */
-  function judge(kind, { count = null, regions = new Set(), sig = '', track = false, reopened = false }, t) {
+  function judge(kind, { count = null, regions = new Set(), sig = '', channel = '', track = false, reopened = false }, t) {
     if (REGIONAL_KINDS.has(kind)) return { wave: false, scope: 'regions' };
     const prev = waves.get(kind);
     if (!prev || expired(kind, prev, t)) {
-      waves.set(kind, { announcedAt: t, lastSeenAt: t, count, regions: new Set(regions), sigs: new Set([sig]) });
+      waves.set(kind, { announcedAt: t, lastSeenAt: t, count, regions: new Set(regions), sigs: new Map([[sig, { at: t, channel }]]) });
       return { wave: rearmed.delete(kind), scope: 'all' };
     }
 
-    const repeat = prev.sigs.has(sig);
+    const repeat = isRepeat(kind, prev, sig, channel, track, t);
     const launch = LAUNCH_KINDS.has(kind);
     const newDirection = launch && [...regions].some((r) => !prev.regions.has(r));
     const moreCount =
@@ -251,7 +279,7 @@ export function createEventWatcher({
     const news = reopened || (!repeat && !track && (newDirection || moreCount || afterQuiet));
 
     prev.lastSeenAt = t;
-    prev.sigs.add(sig);
+    if (!repeat) prev.sigs.set(sig, { at: t, channel });
     for (const r of regions) prev.regions.add(r);
     if (track) return repeat ? null : { wave: false, scope: 'regions' };
     if (count != null && (prev.count == null || count > prev.count)) prev.count = count;
@@ -316,13 +344,13 @@ export function createEventWatcher({
     // «… спуск балістики! 13та» and «… 14та» are two missiles in one sentence's
     // words: while they fall, the post is told by all of it, digits included.
     const sig = track ? normalizeText(m.text) : signature(sentence ?? m.text);
-    const verdict = judge(kind, { count, regions: mentionedRegions(m.text), sig, track, reopened }, t);
+    const verdict = judge(kind, { count, regions: mentionedRegions(m.text), sig, channel: m.channel, track, reopened }, t);
     if (verdict?.scope === 'all') {
       if (over) open.get(over).told = true;
       for (const earlier of OVERTAKES[kind] ?? []) {
         const wave = waves.get(earlier);
         if (wave) Object.assign(wave, { announcedAt: t, lastSeenAt: t });
-        else waves.set(earlier, { announcedAt: t, lastSeenAt: t, count: null, regions: new Set(), sigs: new Set() });
+        else waves.set(earlier, { announcedAt: t, lastSeenAt: t, count: null, regions: new Set(), sigs: new Map() });
       }
     }
     return verdict;
@@ -331,7 +359,7 @@ export function createEventWatcher({
   // ── What survives a restart ──
   const plainState = () => ({
     seen: Object.fromEntries(seenMessages),
-    waves: Object.fromEntries([...waves].map(([kind, w]) => [kind, { ...w, regions: [...w.regions], sigs: [...w.sigs] }])),
+    waves: Object.fromEntries([...waves].map(([kind, w]) => [kind, { ...w, regions: [...w.regions], sigs: Object.fromEntries(w.sigs) }])),
     open: Object.fromEntries([...open].map(([over, e]) => [over, {
       told: e.told, voices: Object.fromEntries(e.voices), withdrawn: [...e.withdrawn],
     }])),
@@ -355,7 +383,7 @@ export function createEventWatcher({
         lastSeenAt: w.lastSeenAt,
         count: Number.isFinite(w.count) ? w.count : null,
         regions: new Set(list(w.regions)),
-        sigs: new Set(list(w.sigs)),
+        sigs: new Map(Object.entries(w.sigs ?? {}).filter(([, said]) => Number.isFinite(said?.at))),
       });
     }
     for (const [over, e] of Object.entries(saved.open ?? {})) {
@@ -409,9 +437,12 @@ export function createEventWatcher({
           log.error?.('[event-watcher] onMessages failed:', err?.message ?? err);
         }
       }
+      const channelSet = trusted();
+      const nameOf = new Map(channelNames.map((name) => [directory.canonical(name), name]));
       const fresh = messages.filter((m) => {
         const at = Date.parse(m.date ?? '');
-        if (heard.has(m.channel) && at > heard.get(m.channel)) heard.set(m.channel, at);
+        const name = nameOf.get(m.channel);
+        if (name && at > heard.get(name)) heard.set(name, at);
         if (!allowAll && !channelSet.has(m.channel)) return false;
         return !Number.isFinite(at) || t - at <= maxMessageAgeMs;
       });
@@ -555,11 +586,15 @@ export function createEventWatcher({
     recent: () => [...airborne.values()]
       .filter((event) => now() - event.at < AIRBORNE_MS[event.kind])
       .sort((a, b) => b.at - a.at),
-    stats: () => ({
-      ...stats,
-      startedAt,
-      channels: [...heard].map(([channel, lastPostAt]) => ({ channel, lastPostAt })),
-    }),
+    stats() {
+      // A channel listed both by handle and by title is still one channel.
+      const byChannel = new Map();
+      for (const [name, at] of heard) {
+        const channel = directory.canonical(name);
+        byChannel.set(channel, Math.max(at, byChannel.get(channel) ?? 0));
+      }
+      return { ...stats, startedAt, channels: [...byChannel].map(([channel, lastPostAt]) => ({ channel, lastPostAt })) };
+    },
     start() {
       if (timer) return;
       timer = setInterval(() => {
