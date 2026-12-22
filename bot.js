@@ -32,7 +32,8 @@ import { buildRegionStatus, formatRegionReport, fmtKyivTime } from './neptun/reg
 import { getOrLaunchBrowser, closeBrowser } from './neptun/browser.js';
 import { renderNeptunMap, buildNationalReport, renderQueueStats } from './neptun/mapRenderer.js';
 import { describeDataTime } from './neptun/mapScene.js';
-import { fetchSnapshot, fetchChannelMessages } from './neptun/neptunApi.js';
+import { fetchSnapshot, fetchChannelMessages, fetchChannelSources } from './neptun/neptunApi.js';
+import { createChannelDirectory } from './neptun/channelIdentity.js';
 import { startStream, stopStream, getState, hasSnapshot, awaitingSnapshot, streamAgeMs, onUpdate as onStreamUpdate } from './neptun/neptunStream.js';
 import { getGeoData, geoCacheAgeMs } from './neptun/fetchGeo.js';
 import {
@@ -164,6 +165,9 @@ const liveSnapshot = createSnapshotSource({
 // fetched. Loaded and flushed inside the live-bot block; recording is a
 // no-op-cheap in-memory write, so it is wired into the shared data path here.
 const nightLog = createNightLog({ mentions: mentionedRegions });
+
+/** NEPTUN's feed names some channels by title; this turns every name into a handle. */
+const channelDirectory = createChannelDirectory({ fetchSources: fetchChannelSources });
 
 /** Channels whose posts count as nationwide event sources for the digest (null = all). */
 let eventChannelSet = new Set(DEFAULT_EVENT_CHANNELS);
@@ -946,11 +950,14 @@ if (token && !isTestEnv) {
       : `[event-classifier] off (${c.off ? 'AI_CLASSIFY=off' : 'no ANTHROPIC_API_KEY'}) — keywords decide alone`);
   }
   const eventChannels = parseListEnv(process.env.EVENT_CHANNELS, undefined);
-  if (eventChannels?.length) eventChannelSet = eventChannels.includes('all') ? null : new Set(eventChannels);
+  if (eventChannels?.length) {
+    eventChannelSet = eventChannels.includes('all') ? null : new Set(eventChannels.map(channelDirectory.canonical));
+  }
   const eventWatcher = eventChannels && eventChannels.length === 0
     ? null
     : createEventWatcher({
         fetchMessages: fetchChannelMessages,
+        directory: channelDirectory,
         getSnapshot: () => watcherSnapshot.get(),
         detect: (text, meta) => eventClassifier.classify(text, meta),
         onMessages: (list) => {

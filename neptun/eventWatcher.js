@@ -28,9 +28,15 @@
 
 import { detectEvents, quoteMessage, normalizeText, EVENT_KINDS } from './eventDetector.js';
 import { mentionedRegions } from './regionMentions.js';
+import { createChannelDirectory } from './channelIdentity.js';
 
-/** Channels whose messages may trigger a nationwide event (NEPTUN's official + intelligence tier). */
-export const DEFAULT_EVENT_CHANNELS = ['@kpszsu', '@rozvidkaneba', '@ukrainian_intelligence'];
+/**
+ * Channels whose messages may trigger a nationwide event: NEPTUN's official
+ * and intelligence tier, and @war_monitor, which reports launches and missiles
+ * in flight the other three often leave out. Its nightly outlooks and
+ * after-action tallies are turned away by the detector, not here.
+ */
+export const DEFAULT_EVENT_CHANNELS = ['@kpszsu', '@rozvidkaneba', '@ukrainian_intelligence', '@war_monitor'];
 /** The feed holds ~10 minutes; polling well inside that never misses a message. */
 export const DEFAULT_EVENT_POLL_MS = 20_000;
 /** Same take-off is re-reported for the better part of an hour. */
@@ -59,11 +65,6 @@ const LAUNCH_KINDS = new Set(['ballistic_launch', 'cruise_launch', 'kalibr_launc
 /** A message older than this on a poll (after an outage) is history, not news. */
 export const DEFAULT_MAX_MESSAGE_AGE_MS = 15 * 60 * 1000;
 
-const normalizeChannel = (c) => {
-  const s = String(c ?? '').trim().toLowerCase();
-  return s && !s.startsWith('@') ? `@${s}` : s;
-};
-
 export function createEventWatcher({
   fetchMessages,
   getSnapshot = null,
@@ -71,6 +72,7 @@ export function createEventWatcher({
   onMessages = null,     // (messages) => void — every fetched post, any channel; feeds the night log
   hasAudience = () => true,
   channels = DEFAULT_EVENT_CHANNELS,
+  directory = createChannelDirectory(), // handle ↔ title; see channelIdentity.js
   cooldownMs = DEFAULT_EVENT_COOLDOWN_MS,
   uavCooldownMs = DEFAULT_UAV_COOLDOWN_MS,
   waveGapMs = DEFAULT_WAVE_GAP_MS,
@@ -85,7 +87,7 @@ export function createEventWatcher({
   if (typeof notify !== 'function') throw new Error('notify is required');
 
   const allowAll = channels === 'all' || (Array.isArray(channels) && channels.includes('all'));
-  const channelSet = new Set((Array.isArray(channels) ? channels : []).map(normalizeChannel).filter(Boolean));
+  const channelSet = new Set((Array.isArray(channels) ? channels : []).filter((c) => c !== 'all').map(directory.canonical).filter(Boolean));
 
   const seenMessages = new Map(); // key → seen-at (pruned by age)
   // kind → { announcedAt, lastSeenAt, count, regions, sigs } — the event as
@@ -96,9 +98,13 @@ export function createEventWatcher({
   let migSeeded = false;
   let timer = null;
   let ticking = false;
+  // When each trusted channel was last heard. A channel the feed stopped
+  // carrying, or renamed, looks exactly like a quiet night; /status shows it.
+  const heard = new Map([...channelSet].map((c) => [c, 0]));
+  const startedAt = now();
   const stats = { lastPollAt: 0, lastOkAt: 0, lastEventAt: 0, announced: 0, lastError: null };
 
-  const messageKey = (m) => `${normalizeChannel(m.channel)}|${m.date ?? ''}|${String(m.text).slice(0, 200)}`;
+  const messageKey = (m) => `${m.channel}|${m.date ?? ''}|${String(m.text).slice(0, 200)}`;
   const cooldownFor = (kind) => (kind === 'uav_launch' ? uavCooldownMs : cooldownMs);
 
   // Wording stripped to its letters: the same sentence reposted with another
@@ -112,7 +118,7 @@ export function createEventWatcher({
    */
   async function read(m) {
     try {
-      const events = await detect(m.text, { channel: normalizeChannel(m.channel), date: m.date ?? null });
+      const events = await detect(m.text, { channel: m.channel, date: m.date ?? null });
       if (Array.isArray(events)) return events;
       log.warn?.('[event-watcher] detect returned no list — keywords used');
     } catch (err) {
@@ -168,7 +174,7 @@ export function createEventWatcher({
     // ── Channel feed ──
     let messages;
     try {
-      messages = await fetchMessages();
+      messages = directory.canonicalize(await fetchMessages());
       stats.lastOkAt = t;
       stats.lastError = null;
     } catch (err) {
@@ -186,8 +192,9 @@ export function createEventWatcher({
         }
       }
       const fresh = messages.filter((m) => {
-        if (!allowAll && !channelSet.has(normalizeChannel(m.channel))) return false;
         const at = Date.parse(m.date ?? '');
+        if (heard.has(m.channel) && at > heard.get(m.channel)) heard.set(m.channel, at);
+        if (!allowAll && !channelSet.has(m.channel)) return false;
         return !Number.isFinite(at) || t - at <= maxMessageAgeMs;
       });
       // Oldest first, so a take-off is announced before the launch that followed it.
@@ -217,7 +224,7 @@ export function createEventWatcher({
               category: EVENT_KINDS[kind].category,
               count,
               quote,
-              channel: normalizeChannel(m.channel),
+              channel: m.channel,
               date: m.date ?? null,
               // A follow-up inside the usual window: the watcher vouches it
               // is a new event, so a per-chat "said this recently" filter
@@ -286,7 +293,11 @@ export function createEventWatcher({
 
   return {
     tick,
-    stats: () => ({ ...stats }),
+    stats: () => ({
+      ...stats,
+      startedAt,
+      channels: [...heard].map(([channel, lastPostAt]) => ({ channel, lastPostAt })),
+    }),
     start() {
       if (timer) return;
       timer = setInterval(() => {

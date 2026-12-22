@@ -91,3 +91,18 @@ export async function fetchChannelMessages() {
   const list = Array.isArray(data) ? data : (data?.messages ?? []);
   return list.filter((m) => m && typeof m.text === 'string');
 }
+
+/**
+ * The channels behind that feed: handle, display title, kind. Posts of some
+ * channels carry the title instead of the handle (see channelIdentity.js).
+ *
+ * @returns {Promise<Array<{ handle: string, title: string, kind?: string }>>}
+ */
+export async function fetchChannelSources() {
+  const response = await fetchWithTimeout(`${BASE}/sources`, { timeoutMs: TIMEOUT_MS });
+  if (!response.ok) {
+    throw new Error(`NEPTUN sources API error: HTTP ${response.status}`);
+  }
+  const data = await response.json();
+  return Array.isArray(data) ? data : (data?.sources ?? []);
+}

@@ -93,7 +93,7 @@ const CITY_DEFS = [
   { name: 'Івано-Франківськ', lat: 48.9226, lon: 24.7111, radiusKm: 45, oblastGeoKey: 'івано-франківська', raionKey: 'івано-франківський', prefixes: ['івано-франківськ', 'франківськ'] },
   { name: 'Чернівці', lat: 48.2921, lon: 25.9358, radiusKm: 45, oblastGeoKey: 'чернівецька', raionKey: 'чернівецький', prefixes: ['чернівц', 'черновц'] },
   { name: 'Кривий Ріг', lat: 47.9105, lon: 33.3918, radiusKm: 45, oblastGeoKey: 'дніпропетровська', raionKey: 'криворізький', prefixes: ['кривий ріг', 'кривому роз', 'кривого рог', 'криворіж', 'кривой рог'] },
-  { name: 'Кременчук', lat: 49.067, lon: 33.4204, radiusKm: 45, oblastGeoKey: 'полтавська', raionKey: 'кременчуцький', prefixes: ['кременчу'] },
+  { name: 'Кременчук', lat: 49.067, lon: 33.4204, radiusKm: 45, oblastGeoKey: 'полтавська', raionKey: 'кременчуцький', prefixes: ['кременчук', 'кременчуц', 'кременчуг'] },
   { name: 'Біла Церква', lat: 49.7956, lon: 30.131, radiusKm: 45, oblastGeoKey: 'київська', raionKey: 'білоцерківський', prefixes: ['біла церк', 'білій церк', 'білоцерків', 'белая церк'] },
   { name: 'Севастополь', lat: 44.6166, lon: 33.5254, radiusKm: 45, oblastGeoKey: 'севастополь', raionKey: null, alertKey: 'севастополь', prefixes: ['севастопол'] },
   { name: 'Сімферополь', lat: 44.9521, lon: 34.1024, radiusKm: 45, oblastGeoKey: 'автономна республіка крим', raionKey: 'сімферопольський', prefixes: ['сімферопол', 'симферопол'] },
