@@ -52,6 +52,17 @@ export const DEFAULT_MAX_IN_FLIGHT = 8;
 /** How long "no rights to send" must persist before the chat counts as dead. */
 export const DEFAULT_SOFT_DEAD_AFTER_MS = 3 * 24 * 60 * 60 * 1000;
 
+/**
+ * Telegram takes about twenty messages a minute into one group, then refuses
+ * for the rest of that minute. Six are kept for warnings: routine news waits
+ * once fourteen have gone, so a missile warning never sits out a flood-wait
+ * that drone counts and map requests ran into.
+ */
+export const GROUP_WINDOW_MS = 60_000;
+export const GROUP_ROUTINE_PER_WINDOW = 14;
+/** A command is asked for on purpose, so it may go further, but not to the end. */
+export const GROUP_COMMANDS_PER_WINDOW = 17;
+
 /** Lower goes first. Ties go by urgency, then arrival order. */
 export const PRIORITY = Object.freeze({ target: 0, alert: 1, advisory: 2, event: 3 });
 /**
@@ -186,6 +197,8 @@ export function createSender({
   const chatBusy = new Set();
   /** chat key → first "no rights" refusal in the current streak */
   const noRightsSince = new Map();
+  /** group key → when each of its last messages went out, oldest first */
+  const postedAt = new Map();
   const drainWaiters = new Set();
 
   let running = false;
@@ -277,8 +290,33 @@ export function createSender({
     return [...byChat.values()];
   }
 
+  /** Group ids are negative; a private chat has no per-minute ceiling. */
+  const isGroup = (chatKey) => chatKey.startsWith('-');
+
+  function notePost(chatKey) {
+    if (!isGroup(chatKey)) return;
+    const t = now();
+    const recent = (postedAt.get(chatKey) ?? []).filter((at) => t - at < GROUP_WINDOW_MS);
+    recent.push(t);
+    postedAt.set(chatKey, recent);
+    // Groups that have gone quiet are not worth remembering.
+    if (postedAt.size > 500) {
+      for (const [k, list] of postedAt) if (t - list.at(-1) >= GROUP_WINDOW_MS) postedAt.delete(k);
+    }
+  }
+
+  /** When a group next has fewer than `limit` messages in its last minute. */
+  function roomAt(chatKey, limit = GROUP_ROUTINE_PER_WINDOW) {
+    const list = postedAt.get(chatKey);
+    if (!list || list.length < limit) return -Infinity;
+    return list[list.length - limit] + GROUP_WINDOW_MS;
+  }
+
   function readyAt(item) {
-    return Math.max(chatNextAt.get(item.key) ?? -Infinity, item.notBefore);
+    const paced = Math.max(chatNextAt.get(item.key) ?? -Infinity, item.notBefore);
+    // Targets and alerts go whatever has been said: at worst Telegram asks
+    // them to wait, which is no later than waiting here would be.
+    return item.priority > PRIORITY.alert ? Math.max(paced, roomAt(item.key)) : paced;
   }
 
   function withTimeout(promise) {
@@ -398,6 +436,7 @@ export function createSender({
     chatBusy.add(item.key);
     inFlight += 1;
     const chatKey = item.key;
+    notePost(chatKey);
     attempt(item).finally(() => {
       inFlight -= 1;
       item.busy = false;
@@ -530,6 +569,24 @@ export function createSender({
 
     pending() {
       return items.length;
+    },
+
+    /** False while a group's minute is full but for what warnings are owed. */
+    hasRoom(chatId, limit = GROUP_ROUTINE_PER_WINDOW) {
+      return roomAt(key(chatId), limit) <= now();
+    },
+
+    /**
+     * Room for one answer posted past this queue; counted from now, not from
+     * when the answer is ready, so that a burst of questions cannot all find
+     * the same free place.
+     * @returns {boolean} false: there is none, do not answer
+     */
+    takeRoom(chatId, limit = GROUP_ROUTINE_PER_WINDOW) {
+      const chatKey = key(chatId);
+      if (roomAt(chatKey, limit) > now()) return false;
+      notePost(chatKey);
+      return true;
     },
 
     /**

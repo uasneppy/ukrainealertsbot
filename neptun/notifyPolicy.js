@@ -8,6 +8,8 @@
  */
 
 import { b, i, esc } from './telegramFormat.js';
+import { isFastMissile } from './weapons.js';
+import { PRIORITY } from '../telegramSender.js';
 
 const MODE_RANK = { calm: 1, standard: 2, max: 3 };
 
@@ -54,11 +56,32 @@ export function threatTtlMs(type, overrideMs = undefined) {
   return TTL_BY_TYPE[type] ?? DEFAULT_TTL_MS;
 }
 
+/**
+ * The same question for a channel's word about missiles over one region: how
+ * long it may wait in the queue before it describes the past.
+ */
+export function eventTtlMs(kind) {
+  return kind === 'ballistic_launch' || kind === 'zircon_launch' || kind === 'kh22_launch' ? 90_000 : 180_000;
+}
+
+/**
+ * Queue priority for an event. A ballistic or «Кинджал» launch is minutes from
+ * impact and goes ahead of everything but live targets; launch counts and
+ * aviation take-offs can wait behind alerts, and so can the end of a threat.
+ */
+export function eventPriority(category, kind = null) {
+  if (kind === 'ballistic_over' || kind === 'mig31k_over') return PRIORITY.event;
+  return category === 'ballistic' || category === 'mig31k' ? PRIORITY.alert : PRIORITY.event;
+}
+
+/** The type to time and queue by: a «Циркон» is a `missile` that arrives like ballistics. */
+const paceOf = (threat) => (isFastMissile(threat) ? 'ballistic' : threat?.type);
+
 /** One message, several targets: it stays news as long as any of them is. */
 export function ttlForEvents(events, overrideMs = undefined) {
   if (Number.isFinite(overrideMs)) return overrideMs > 0 ? overrideMs : null;
   let ttl = 0;
-  for (const event of events ?? []) ttl = Math.max(ttl, threatTtlMs(event?.threat?.type));
+  for (const event of events ?? []) ttl = Math.max(ttl, threatTtlMs(paceOf(event?.threat)));
   return ttl || DEFAULT_TTL_MS;
 }
 
@@ -71,7 +94,7 @@ const STAGE_URGENCY = { in: 0, dest: 10, near: 20, area: 60, far: 70 };
  * region, heading for it, minutes away, far.
  */
 export function threatUrgency(event) {
-  const type = TYPE_URGENCY[event?.threat?.type] ?? 500;
+  const type = TYPE_URGENCY[paceOf(event?.threat)] ?? 500;
   const stage = STAGE_URGENCY[event?.stage] ?? 60;
   const eta = Number.isFinite(event?.etaMin) ? Math.min(Math.max(Math.round(event.etaMin), 0), 25) : 0;
   return type + stage + (event?.stage === 'near' || event?.stage === 'far' ? eta : 0);
@@ -83,14 +106,18 @@ export function urgencyForEvents(events) {
   return Number.isFinite(best) ? best : 500;
 }
 
+/** News that is not a reason to wake anyone: hours of warning, or its end. */
+const NIGHT_QUIET_KINDS = new Set(['strike_prepare', 'ballistic_over', 'mig31k_over']);
+
 /**
  * Whether a nationwide event may arrive without sound during quiet hours (the
- * chat's «Тихо вночі» still has to be on). Launch counts always; in calm mode
- * also carriers taking off — hours of warning, not minutes. Never ballistics
- * or a MiG-31K: those are the minutes.
+ * chat's «Тихо вночі» still has to be on). Launch counts, signs of preparation
+ * and stand-downs always; in calm mode also carriers taking off — hours of
+ * warning, not minutes. Never a ballistic or MiG-31K *threat*: those are the
+ * minutes.
  */
-export function quietAtNight(category, mode) {
-  if (category === 'uav') return true;
+export function quietAtNight(category, mode, kind = null) {
+  if (category === 'uav' || NIGHT_QUIET_KINDS.has(kind)) return true;
   if (mode === 'calm') return category === 'strategic' || category === 'kalibr';
   return false;
 }

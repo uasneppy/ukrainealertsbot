@@ -50,6 +50,8 @@ renderer — it needs no Telegram token and writes a PNG you can open.
 | `neptun/subscriptions.js` | Persisted per-chat region subscriptions |
 | `neptun/alertWatcher.js` | Polls subscribed regions; emits alert/all-clear transitions, live per-target events (by distance or by time to the region; stages `far`, `near`, `dest`, `in`), once-per-window advisories (a ballistic *risk* over a city), opt-in drone events and one `data` lost/restored event |
 | `neptun/kinematics.js` | Typical speeds by type, time to a circle or a boundary, where a target with an old report probably is by now (brings a warning forward, never cancels one) |
+| `neptun/weapons.js` | Which missile the feed names (`identifyWeapon`) and its speed; `isFastMissile` puts a «Циркон» on ballistic timing though its type is `missile` |
+| `neptun/etaBoard.js` | «що летить» / «підліт київ» / `/eta`: missiles in the air as text, with times to the cities on their course |
 | `neptun/trackLinking.js` | Links a target that reappears under a new id to the one that vanished (`TRACK_LINKING`, off by default; never ballistic) |
 | `neptun/notifyPolicy.js` | Pure: category of an alert/advisory/target message, message lifetime by type, urgency order |
 | `neptun/targetPresence.js` | Whether a queued warning's targets are gone: only when an authoritative read, taken well after any source last listed them, lacks them. Absence from the socket alone proves nothing |
@@ -57,9 +59,12 @@ renderer — it needs no Telegram token and writes a PNG you can open.
 | `neptun/liveMessages.js` | One target warning per chat and region kept current by silent edits (`LIVE_MESSAGES`, off by default) |
 | `neptun/recorder.js`, `neptun/replay.js` | `RECORD_FILE` writes what the watcher was shown; `scripts/replay.js` runs it through the same watcher and notifiers and prints what would have been sent |
 | `neptun/alertState.js` | Last announced state per region, so a restart doesn't swallow transitions |
-| `neptun/eventDetector.js` | Pure: monitoring-channel text → nationwide event kinds (strategic take-off, MiG-31K, Kalibr, drone launch counts) |
+| `neptun/channelIdentity.js` | The feed names some channels by title; this maps titles to `@handles` (built-in list, then `/sources`), so `EVENT_CHANNELS` matches either |
+| `neptun/eventDetector.js` | Pure: monitoring-channel text → event kinds, from preparation through launch and missiles in flight to the stand-down (`EVENT_KINDS`, `CLOSES`, `OUTRANKS`) |
 | `neptun/eventClassifier.js` | Claude (Haiku by default) reads the posts the detector flagged and says what each one is: happening now, a warning, or background. Can drop an event or retype it within its weapon, never add a weapon the detector did not flag; falls back to the detector on any failure (`AI_CLASSIFY`, `AI_CLASSIFY_MODEL`, `AI_CLASSIFY_TIMEOUT_MS`) |
-| `neptun/eventWatcher.js` | Polls NEPTUN's channel feed (`/api/v1/messages`) and the MiG-31K marker; announces each kind once per cooldown |
+| `neptun/eventWatcher.js` | Polls NEPTUN's channel feed (`/api/v1/messages`) and the MiG-31K marker; decides what is news and for whom (`scope`: everyone, or the regions named); `recent()` is what is in the air by the channels |
+| `neptun/eventFanout.js` | One event → each chat's message: nationwide or by region, the chat's own city first; shared with the replay |
+| `neptun/eventState.js` | What the event watcher has read and announced, persisted, so a restart neither repeats nor skips a launch |
 | `neptun/nightLog.js` | The bot's memory of the night: every NEPTUN track (with trail and swarm size) and every channel post (with mentioned regions), persisted to the data volume |
 | `neptun/nightDigest.js` | Facts for a region's night from the log (track tallies by geometry, launch waves, relevant posts), the caption line, the AI prompt body and the no-AI fallback |
 | `neptun/regionMentions.js` | Which regions a channel post mentions, via the resolver; computed once at record time |
@@ -69,13 +74,14 @@ renderer — it needs no Telegram token and writes a PNG you can open.
 | `neptun/targetDedupe.js` | Per-chat memory of live targets already announced, so a chat subscribed to a city and its oblast hears a missile once per stage |
 | `neptun/quietHours.js` | Kyiv night hours (`QUIET_HOURS`) in which drone-launch counts arrive without sound |
 | `neptun/adminGate.js` | Who may change settings and subscriptions: anyone in private, admins only in groups (cached `getChatMember`) |
+| `neptun/groupReplies.js` | Send options that keep an answer under its question and in its topic, the welcome message, commands meant for another bot |
 | `neptun/messageRouter.js` | Pure: message text → which reply it asks for |
 | `neptun/keyboards.js` | Inline buttons and their 64-byte callback payloads |
 | `neptun/statusReport.js` | /status — makes the deliberately-silent degradations visible (incl. the API's data age) |
 | `neptun/threatIcons.js`, `defaultIcons.js`, `threatMeta.js` | Marker icons and per-type metadata; `threatNature` tells an advisory from a tracked object; alert levels (`entryAlertLevel`), `isAreaOnly`, `groupSize` |
 | `neptun/telegramFormat.js` | HTML escaping/wrapping for every outbound message; `sanitizeAiHtml` for AI output |
 | `fetchWithTimeout.js` | Every outbound HTTP call goes through this |
-| `telegramSender.js` | Queue for unprompted fan-out: a lane per chat (a 429 holds only that chat), most urgent first, TTL for live targets, send timeout, group→supergroup migration, snapshot/restore for the outbox |
+| `telegramSender.js` | Queue for unprompted fan-out: a lane per chat (a 429 holds only that chat), most urgent first, room kept in a group's 20 a minute (`takeRoom`), TTL for live targets, send timeout, group→supergroup migration, snapshot/restore for the outbox |
 
 ## Conventions that matter here
 
@@ -136,6 +142,36 @@ heading toward the city is announced from `BALLISTIC_ALERT_KM`; one whose
 course is unknown only from `BALLISTIC_NO_COURSE_KM` (200), and it is worded
 «курс невідомий» (ballistics only; other types keep their wording). A dot 395 km away with no direction told a whole city a
 missile was coming for it.
+
+**A time needs a place, a course and a fresh report.** Without any one of them
+the text says which is missing («курс невідомий», «точне місце невідоме»,
+«давно не оновлювалась») and gives no minutes. For a city the time is to the
+city, not to the edge of its circle; for an oblast it is to the border and says
+so. When to warn and what time to say are different questions: `arrival()` in
+`alertWatcher.js` keeps them apart. An empty «що летить» says it is not an
+all-clear.
+
+**Stages of an attack are separate kinds.** Preparation, take-off, launch,
+missiles in flight and the stand-down each have their own window, because one
+kind for all of them let «готові до пуску» swallow the launch. The first word
+of a weapon goes to everyone; the turns it takes after that go only to the
+chats whose region a post names, and a place it comes *from* («з Херсонщини»)
+is not one of them. A stand-down is said when @kpszsu says it, or when no
+channel that raised the threat still stands by it, and it makes the next threat
+news again. The detector takes one only from a sentence that is nothing but the
+stand-down: «ще не оголошено», «чекаємо на відбій» and «з півночі» hold the
+same words, and a false all-clear takes people out of the shelter. In the other
+direction, «загроза для Києва» *after* «пуски балістики» follows from the
+launch and does not make it a threat (`detectInClause`).
+
+**A group has twenty messages a minute, and the warnings own the last of
+them.** Anything that answers a person takes its place with `takeRoom` when it
+is accepted, not when it is sent. Targets and alerts are never held.
+
+**A new city name is checked against everyday words.** Matching is by prefix,
+so «сміл» for Сміла also catches «сміливо» and «чорноморськ» catches the Black
+Sea Fleet. Add the longer forms, and the word it must not catch, to
+`__tests__/moreCities.test.js`.
 
 **Everything outbound needs a deadline.** Use `fetchWithTimeout`. A bare `fetch`
 against a half-open connection never settles and can wedge a whole code path.

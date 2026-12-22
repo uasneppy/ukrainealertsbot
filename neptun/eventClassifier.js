@@ -53,6 +53,14 @@ const CACHE_MAX = 200;
 
 const STATUSES = ['happening', 'warning', 'background'];
 
+/**
+ * Kinds the model is not asked about. A stand-down is a fixed phrase, and the
+ * prompt files «відбій» under background on purpose; a missile named over one
+ * city goes to that city only. The keywords' own reading of these stands.
+ */
+const KEYWORD_ONLY = new Set(['ballistic_over', 'mig31k_over', 'missile_local']);
+export const CLASSIFIED_KINDS = Object.freeze(Object.keys(EVENT_KINDS).filter((k) => !KEYWORD_ONLY.has(k)));
+
 const VERDICT_SCHEMA = {
   type: 'object',
   properties: {
@@ -61,7 +69,7 @@ const VERDICT_SCHEMA = {
       items: {
         type: 'object',
         properties: {
-          kind: { type: 'string', enum: Object.keys(EVENT_KINDS) },
+          kind: { type: 'string', enum: CLASSIFIED_KINDS },
           status: { type: 'string', enum: STATUSES },
           count: { type: 'integer' },
           quote: { type: 'string' },
@@ -82,20 +90,26 @@ export const CLASSIFY_SYSTEM = `Ти класифікуєш одне повід�
 Для кожної загрози, про яку йдеться в повідомленні, поверни одну подію.
 
 kind — одне з:
-- strategic_takeoff — зліт або перебування в повітрі стратегічної авіації (Ту-95, Ту-160, Ту-22М3)
+- strike_prepare — ознаки, що ворог готує удар найближчим часом: комунікації чи підготовка стратегічної авіації, очікуваний масований ракетний удар
+- strategic_takeoff — зліт або перебування в повітрі стратегічної авіації (Ту-95, Ту-160, Ту-22М3) для удару
+- cruise_threat — загроза пусків крилатих ракет: борти готові до пусків, можливі пуски; про самі пуски не повідомляють
 - cruise_launch — пуски крилатих ракет
+- cruise_inbound — крилаті ракети вже летять над Україною чи заходять у її повітряний простір («9 груп КР повз Полтаву»)
+- kh22_launch — ракети Х-22/Х-32: пуск або вже летять
 - kalibr_carriers — носії «Калібрів» вийшли в море або на бойове чергування
 - kalibr_launch — пуски «Калібрів» чи крилатих ракет із моря
 - mig31k_takeoff — зліт МіГ-31К (загроза «Кинджалів»)
 - kinzhal_launch — пуск «Кинджала»
 - ballistic_launch — пуск балістичної ракети; балістика чи швидкісна ціль уже летить
 - ballistic_threat — загроза застосування балістики, про пуск не повідомляють
+- zircon_launch — ракети «Циркон» чи «Онікс»: пуск або вже летять
+- zircon_threat — загроза «Цирконів» чи «Оніксів», про пуск не повідомляють
 - uav_launch — пуски (зльоти) ударних БпЛА з пускових майданчиків
 
 status — що саме канал каже про цю загрозу:
-- happening — це відбувається зараз або щойно відбулося; оперативне повідомлення: «пуск», «зліт», «балістика на Харків», «швидкісна ціль на Київ».
-- warning — це може статися: «загроза застосування», «ризик підвищено», «можливі пуски», «очікується», прогноз на ніч. Ракета ще не летить.
-- background — усе інше: аналітика, оцінка запасів чи арсеналу, підвезення на пускові позиції, підготовка, підсумки минулих атак, звіти про збиття, спростування, відбій, новини, роздуми.
+- happening — це відбувається зараз або щойно відбулося; оперативне повідомлення: «пуск», «зліт», «балістика на Харків», «швидкісна ціль на Київ», «2 Циркони повз Ніжин». Ознаки підготовки, які канал щойно зафіксував, — теж happening.
+- warning — це може статися: «загроза застосування», «ризик підвищено», «можливі пуски», «очікується», «борти готові до пусків», прогноз удару на ніч. Ракета ще не летить.
+- background — усе інше: аналітика, оцінка запасів чи арсеналу, підвезення на пускові позиції, перебазування чи тренувальні польоти авіації, підсумки минулих атак, звіти про збиття, спростування, відбій, новини, роздуми.
 
 Правила:
 - Перелік того, що ворог має, накопичив чи підвіз, — background, навіть якщо там є слова «пуск», «пускові», «балістика».
@@ -140,16 +154,41 @@ const hasNumber = (text, n) => new RegExp(`(?<!\\d)${n}(?!\\d)`, 'u').test(text)
 // keyword detector flagged (a "threat" may really be a launch, a "launch" a
 // warning); it cannot bring in a weapon the detector found nothing on — the
 // detector may have read «пусків балістики не зафіксовано» and dropped it.
-const WEAPON = {
-  strategic_takeoff: 'cruise',
-  cruise_launch: 'cruise',
-  kalibr_carriers: 'kalibr',
-  kalibr_launch: 'kalibr',
-  mig31k_takeoff: 'mig31k',
-  kinzhal_launch: 'mig31k',
-  ballistic_threat: 'ballistic',
-  ballistic_launch: 'ballistic',
-  uav_launch: 'uav',
+const WEAPONS = {
+  strike_prepare: ['cruise'],
+  strategic_takeoff: ['cruise'],
+  cruise_threat: ['cruise'],
+  cruise_launch: ['cruise'],
+  // «3 групи КР Калібр повз Первомайськ» — the same missiles by either name.
+  cruise_inbound: ['cruise', 'kalibr'],
+  kh22_launch: ['cruise'],
+  kalibr_carriers: ['kalibr'],
+  kalibr_launch: ['kalibr'],
+  mig31k_takeoff: ['mig31k'],
+  kinzhal_launch: ['mig31k'],
+  ballistic_threat: ['ballistic'],
+  ballistic_launch: ['ballistic'],
+  zircon_threat: ['zircon'],
+  zircon_launch: ['zircon'],
+  uav_launch: ['uav'],
+};
+const sameWeapon = (a, b) => (WEAPONS[a] ?? []).some((w) => (WEAPONS[b] ?? []).includes(w));
+
+/**
+ * "A warning is not a missile": what each kind becomes when the post only
+ * warns of it. A kind that is missing here has no advisory to send — a warning
+ * about it is dropped.
+ */
+const AS_WARNING = {
+  ballistic_launch: 'ballistic_threat',
+  ballistic_threat: 'ballistic_threat',
+  zircon_launch: 'zircon_threat',
+  zircon_threat: 'zircon_threat',
+  cruise_launch: 'cruise_threat',
+  kh22_launch: 'cruise_threat',
+  cruise_threat: 'cruise_threat',
+  strategic_takeoff: 'strike_prepare',
+  strike_prepare: 'strike_prepare',
 };
 
 /**
@@ -158,25 +197,33 @@ const WEAPON = {
  * the keyword detector read from it.
  */
 function reconcile(verdict, candidates, text) {
-  const byKind = new Map(candidates.map((c) => [c.kind, c]));
-  const flagged = new Set(candidates.map((c) => WEAPON[c.kind]));
-  const out = new Map();
+  const asked = candidates.filter((c) => !KEYWORD_ONLY.has(c.kind));
+  const byKind = new Map(asked.map((c) => [c.kind, c]));
+  // Kinds the model has no say in keep their place at the front.
+  const out = new Map(candidates.filter((c) => KEYWORD_ONLY.has(c.kind)).map((c) => [c.kind, c]));
   for (const ev of verdict) {
     if (ev.status === 'background') continue;
-    let { kind } = ev;
-    if (ev.status === 'warning') {
-      // "A warning is not a missile." Ballistics is the only kind with an
-      // advisory to send; a possible cruise launch is not a notification.
-      if (kind === 'ballistic_launch') kind = 'ballistic_threat';
-      if (kind !== 'ballistic_threat') continue;
-    }
-    if (out.has(kind) || !flagged.has(WEAPON[kind]) || !mentionsSubject(kind, text)) continue;
-    const candidate = byKind.get(kind) ?? byKind.get(ev.kind) ?? candidates.find((c) => WEAPON[c.kind] === WEAPON[kind]) ?? null;
-    const count = Number.isInteger(ev.count) && ev.count > 0 && hasNumber(text, ev.count)
+    let kind = ev.status === 'warning' ? AS_WARNING[ev.kind] : ev.kind;
+    if (!kind || KEYWORD_ONLY.has(kind)) continue;
+    const related = asked.filter((c) => sameWeapon(c.kind, kind));
+    if (!related.length) continue;
+    // Missiles the post follows across the map are not a new launch, whichever
+    // of the two the model called them.
+    const tracked = !byKind.has(kind) && ev.status === 'happening' ? related.find((c) => c.track) : null;
+    if (tracked) kind = tracked.kind;
+    if (out.has(kind) || !mentionsSubject(kind, text)) continue;
+    const candidate = byKind.get(kind) ?? byKind.get(ev.kind) ?? related[0];
+    const count = kind !== 'cruise_inbound' && Number.isInteger(ev.count) && ev.count > 0 && hasNumber(text, ev.count)
       ? ev.count
-      : (candidate?.count ?? null);
-    const sentence = groundedQuote(ev.quote, text) ?? candidate?.sentence ?? candidates[0]?.sentence ?? null;
-    out.set(kind, { kind, count, sentence });
+      : (candidate.count ?? null);
+    const sentence = groundedQuote(ev.quote, text) ?? candidate.sentence ?? null;
+    out.set(kind, {
+      kind,
+      count,
+      sentence,
+      ...(candidate.track && candidate.kind === kind ? { track: true } : {}),
+      ...(candidate.note ? { note: candidate.note } : {}),
+    });
   }
   return [...out.values()];
 }
@@ -201,7 +248,7 @@ function parseVerdict(response) {
   const events = parsed?.events;
   if (!Array.isArray(events)) throw new Error('answer has no events list');
   for (const ev of events) {
-    if (!EVENT_KINDS[ev?.kind]) throw new Error(`unknown kind in the answer: ${String(ev?.kind).slice(0, 40)}`);
+    if (!CLASSIFIED_KINDS.includes(ev?.kind)) throw new Error(`unknown kind in the answer: ${String(ev?.kind).slice(0, 40)}`);
     if (!STATUSES.includes(ev.status)) throw new Error(`unknown status in the answer: ${String(ev.status).slice(0, 40)}`);
   }
   return events;
@@ -294,8 +341,8 @@ export function createEventClassifier({
     // confirms it, and is not sent at all when the model cannot answer.
     const flagged = fallback(text, { unsure: true }) ?? [];
     const candidates = flagged.filter((c) => !c.unsure);
-    // Nothing flagged, nothing to ask.
-    if (!client || !flagged.length) return candidates;
+    // Nothing flagged, or nothing the model has a say in: nothing to ask.
+    if (!client || flagged.every((c) => KEYWORD_ONLY.has(c.kind))) return candidates;
     if (paused()) {
       stats.fallbacks += 1;
       return candidates;

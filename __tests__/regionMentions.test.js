@@ -9,7 +9,7 @@ import { resolveRegion } from '../neptun/regionResolver.js';
 
 describe('mentionedRegions', () => {
   it('finds regions in headings, prepositional phrases and colloquial forms', () => {
-    expect([...mentionedRegions('Київщина: реактивний БпЛА курсом на Бровари')]).toEqual(['o:київська']);
+    expect([...mentionedRegions('Київщина: реактивний БпЛА курсом на Бровари')]).toEqual(['o:київська', 'c:бровари']);
     expect([...mentionedRegions('Київ:\nРеактивний БпЛА курсом на Козин')]).toEqual(['c:київ']);
     expect([...mentionedRegions('Балістика з Криму на Одещину!')].sort()).toEqual(['o:автономна республіка крим', 'o:одеська']);
     expect([...mentionedRegions('на Буковині тихо')]).toEqual(['o:чернівецька']);
@@ -17,7 +17,7 @@ describe('mentionedRegions', () => {
 
   it('finds several regions in one multi-section post', () => {
     const keys = mentionedRegions('Сумщина:\nБпЛА курсом на Шостку\n\nПолтавщина:\nРеактивний БпЛА');
-    expect([...keys].sort()).toEqual(['o:полтавська', 'o:сумська']);
+    expect([...keys].sort()).toEqual(['c:шостка', 'o:полтавська', 'o:сумська']);
   });
 
   it('finds nothing in a post without regions', () => {

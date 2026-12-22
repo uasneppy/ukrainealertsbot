@@ -210,3 +210,11 @@ describe('event classifier line', () => {
     expect(text).toContain('&lt;html&gt;502');
   });
 });
+
+describe('privacy mode', () => {
+  it('says why ordinary messages go unanswered in this group, and only then', () => {
+    expect(formatStatusReport({ commandsOnly: true })).toContain('бачу лише команди');
+    expect(formatStatusReport({ commandsOnly: false })).not.toContain('бачу лише команди');
+    expect(formatStatusReport({})).not.toContain('бачу лише команди');
+  });
+});

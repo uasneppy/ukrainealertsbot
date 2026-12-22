@@ -18,7 +18,7 @@ import { createRegionNotifier } from './regionNotifier.js';
 import { createChatNotifier } from './chatNotifier.js';
 import { createTargetDedupe } from './targetDedupe.js';
 import { createEventWatcher, DEFAULT_EVENT_POLL_MS } from './eventWatcher.js';
-import { formatEventNotification } from './eventDetector.js';
+import { createEventFanout } from './eventFanout.js';
 import { alertRoute, advisoryRoute, threatRoute } from './notifyPolicy.js';
 import { NOTIFY_CATEGORIES, DEFAULT_CHAT_MODE } from './chatSettings.js';
 import { stripHtml } from './telegramFormat.js';
@@ -144,6 +144,12 @@ export async function replayRecording({
     ...watcherOptions,
   });
 
+  const announceEvent = createEventFanout({
+    chatNotifier,
+    subscriptions: () => [{ chatId: REPLAY_CHAT, regions }],
+    getMode: () => mode,
+    now,
+  });
   const eventWatcher = createEventWatcher({
     // The feed as it stood at this moment: every post seen so far (the
     // watcher itself drops the ones that have grown old).
@@ -152,13 +158,7 @@ export async function replayRecording({
     notify: (event) => {
       cause = { kind: 'event', region: '' };
       try {
-        chatNotifier.deliver({
-          category: event.category,
-          key: event.kind,
-          text: formatEventNotification(event),
-          chatIds: [REPLAY_CHAT],
-          fresh: event.wave === true,
-        });
+        announceEvent(event);
       } finally {
         cause = null;
       }

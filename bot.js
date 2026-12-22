@@ -29,10 +29,12 @@ import {
   CALLBACK_MODE,
 } from './neptun/keyboards.js';
 import { buildRegionStatus, formatRegionReport, fmtKyivTime } from './neptun/regionContext.js';
+import { buildEtaBoard, formatEtaBoard, postsForRegion } from './neptun/etaBoard.js';
 import { getOrLaunchBrowser, closeBrowser } from './neptun/browser.js';
 import { renderNeptunMap, buildNationalReport, renderQueueStats } from './neptun/mapRenderer.js';
 import { describeDataTime } from './neptun/mapScene.js';
-import { fetchSnapshot, fetchChannelMessages } from './neptun/neptunApi.js';
+import { fetchSnapshot, fetchChannelMessages, fetchChannelSources } from './neptun/neptunApi.js';
+import { createChannelDirectory } from './neptun/channelIdentity.js';
 import { startStream, stopStream, getState, hasSnapshot, awaitingSnapshot, streamAgeMs, onUpdate as onStreamUpdate } from './neptun/neptunStream.js';
 import { getGeoData, geoCacheAgeMs } from './neptun/fetchGeo.js';
 import {
@@ -42,7 +44,7 @@ import {
   unsubscribe,
   listSubscriptions,
   subscribedRegions,
-  subscribedChats,
+  subscriptionsByChat,
   migrateChat,
   getSubscriptionsFile,
   MAX_PER_CHAT,
@@ -56,7 +58,7 @@ import {
   isSuperseded,
   formatCatchUp,
   createCatchUpGate,
-  quietAtNight,
+  eventPriority,
   alertRoute,
   advisoryRoute,
   threatRoute,
@@ -64,9 +66,10 @@ import {
 
 // Category routing lives with the rest of the notification policy (the replay
 // tool needs it without starting a bot); re-exported for the tests here.
-export { alertRoute, advisoryRoute, threatRoute };
+export { alertRoute, advisoryRoute, threatRoute, eventPriority };
 import { createEventWatcher, DEFAULT_EVENT_CHANNELS } from './neptun/eventWatcher.js';
-import { formatEventNotification } from './neptun/eventDetector.js';
+import { createEventFanout } from './neptun/eventFanout.js';
+import { loadEventState, recordEventState, flushEventState, getEventState } from './neptun/eventState.js';
 import { createEventClassifierFromEnv } from './neptun/eventClassifier.js';
 import { createNightLog } from './neptun/nightLog.js';
 import { mentionedRegions } from './neptun/regionMentions.js';
@@ -94,6 +97,7 @@ import {
   setChatMode,
 } from './neptun/chatSettings.js';
 import { createAdminGate, isGroupChat } from './neptun/adminGate.js';
+import { replyingTo, addressedTo, isWelcomeMoment, formatWelcome } from './neptun/groupReplies.js';
 import { createChatNotifier } from './neptun/chatNotifier.js';
 import {
   loadAlertState,
@@ -101,7 +105,7 @@ import {
   flushAlertState,
   getAlertState,
 } from './neptun/alertState.js';
-import { createSender, PRIORITY } from './telegramSender.js';
+import { createSender, PRIORITY, GROUP_COMMANDS_PER_WINDOW } from './telegramSender.js';
 import { parseQuietHours, isQuietHour } from './neptun/quietHours.js';
 import { createTargetDedupe } from './neptun/targetDedupe.js';
 import { createSnapshotSource, createWatcherSource } from './neptun/liveState.js';
@@ -165,8 +169,13 @@ const liveSnapshot = createSnapshotSource({
 // no-op-cheap in-memory write, so it is wired into the shared data path here.
 const nightLog = createNightLog({ mentions: mentionedRegions });
 
+/** NEPTUN's feed names some channels by title; this turns every name into a handle. */
+const channelDirectory = createChannelDirectory({ fetchSources: fetchChannelSources });
+
 /** Channels whose posts count as nationwide event sources for the digest (null = all). */
-let eventChannelSet = new Set(DEFAULT_EVENT_CHANNELS);
+let eventChannelNames = DEFAULT_EVENT_CHANNELS;
+/** Asked anew each time: what a title stands for is known once the directory is read. */
+const eventChannelSet = () => eventChannelNames && new Set(eventChannelNames.flatMap((name) => [name.toLowerCase(), channelDirectory.canonical(name)]));
 
 async function getNeptunMapData() {
   const data = await liveSnapshot.get();
@@ -179,7 +188,7 @@ const dataStamp = (snap) => ({ dataAt: snap?.dataAt, dataAgeMs: snap?.dataAgeMs,
 const dataTimeOf = (snap) => describeDataTime({ ...dataStamp(snap), now: Date.now() });
 
 async function nightFactsFor(region, geo) {
-  return buildNightFacts({ region, log: nightLog, geo: geo ?? (await getGeoData()), eventChannels: eventChannelSet });
+  return buildNightFacts({ region, log: nightLog, geo: geo ?? (await getGeoData()), eventChannels: eventChannelSet() });
 }
 
 // The alert watcher reads the freshest source (live stream first), not the
@@ -390,6 +399,45 @@ async function sendRegionMap(botInstance, chatId, region) {
   }
 }
 
+// ── «Що летить» / «підліт київ» ───────────────────────────────────────────────
+
+const ETA_FAILED = 'Не вдалося отримати дані про цілі. Це не означає, що їх немає — орієнтуйтеся на офіційну тривогу.';
+
+/** The chat's own regions are answered first; more than a few is a wall of text. */
+const ETA_OWN_REGIONS = 3;
+
+/**
+ * Text, not a picture: it is asked mid-raid, and a render takes seconds that a
+ * ballistic missile does not leave.
+ * @param {Array} [posts]  what the channels last reported (eventWatcher.recent())
+ */
+async function sendEta(botInstance, chatId, region, posts = []) {
+  botInstance.sendChatAction(chatId, 'typing').catch(() => {});
+  const [snap, geo] = await Promise.all([
+    getNeptunMapData(),
+    // Boundaries only place oblasts; a city, or the whole country, does without.
+    getGeoData().catch((err) => {
+      console.error('[eta] boundaries unavailable:', err?.message ?? err);
+      return {};
+    }),
+  ]);
+  const own = region
+    ? []
+    : (subscriptionsByChat().find((c) => c.chatId === String(chatId))?.regions ?? []).filter((r) => r.kind !== 'country');
+  const board = buildEtaBoard({
+    threats: snap.threats,
+    geo,
+    now: Date.now() - (snap.skewMs ?? 0),
+    region,
+    own: own.slice(0, ETA_OWN_REGIONS),
+  });
+  const alertLine = region
+    ? formatSubscribeStatus(buildRegionStatus({ region, threats: snap.threats, alerts: snap.alerts, geo }))
+    : '';
+  const text = formatEtaBoard(board, { alertLine, data: dataTimeOf(snap), recent: postsForRegion(posts, region) });
+  await botInstance.sendMessage(chatId, text, htmlOpts());
+}
+
 // ── Night digest ──────────────────────────────────────────────────────────────
 // Claude reads the night's posts for the region — the phrasing a regex can't
 // ("наче мінус", "далі на центр"). The answer is reused only while nothing
@@ -518,11 +566,14 @@ export function formatHelp() {
     b('Напиши в чат:'),
     `  • ${b('тривога')} — мапа загроз України`,
     `  • ${b('київ')} або ${b('тривога харків')} — мапа регіону`,
+    `  • ${b('що летить')} — ракети в повітрі й час до міст`,
+    `  • ${b('підліт київ')} — що летить на місто і за скільки буде`,
     `  • ${b('чому тривога')} — що пишуть канали моніторингу`,
     `  • ${b('що за ніч київ')} — підсумок ночі`,
     '',
     b('Команди:'),
     `  • /map ${esc('<регіон>')} — мапа`,
+    `  • /eta ${esc('<місто>')} — підліт ракет`,
     `  • /subscribe ${esc('<регіон>')} — тривога й відбій (жовтий і червоний рівні), цілі поблизу`,
     '  • /settings — що саме надсилати',
     `  • /night ${esc('<регіон>')} — підсумок ночі`,
@@ -568,6 +619,18 @@ export function formatSubscribeTargets(status) {
 }
 
 export function formatSubscribeReply(result, query, statusLine = '', targetsLine = '') {
+  if (result.ok && result.region.kind === 'country') {
+    return [
+      `✅ ${b('Підписано на сповіщення:')} ${b(result.region.name)}`,
+      '',
+      'Надсилатиму лише загальнодержавні загрози: зліт стратегічної авіації, МіГ-31К, пуски крилатих ракет і «Калібрів», балістику, пуски БпЛА.',
+      `Тривог і цілей конкретного міста не надсилатиму — для них додай своє: ${b('/subscribe київ')}`,
+      '',
+      `⚙️ Що саме надсилати: /settings`,
+      '',
+      i(OFFICIAL_ALERTS_NOTE),
+    ].join('\n');
+  }
   if (result.ok) {
     return [
       `✅ ${b('Підписано на сповіщення:')} ${b(result.region.name)}`,
@@ -588,7 +651,7 @@ export function formatSubscribeReply(result, query, statusLine = '', targetsLine
       return `⚠️ Досягнуто ліміт підписок (${MAX_PER_CHAT}). Спочатку відпишись від зайвого: /unsubscribe`;
     default:
       // The query is the user's own text — escaped, never trusted as markup.
-      return `❓ Не вдалося розпізнати регіон «${esc(query)}».\n${i('Спробуй: /subscribe київ або /subscribe харківщина')}`;
+      return `❓ Не вдалося розпізнати регіон «${esc(query)}».\n${i('Спробуй: /subscribe київ, /subscribe харківщина або /subscribe україна')}`;
   }
 }
 
@@ -604,15 +667,6 @@ export function formatSubscriptionList(subs) {
     `${i('Відписатися:')} /unsubscribe &lt;регіон&gt; або /unsubscribe all`,
     `${i('Що надсилати:')} /settings`,
   ].join('\n');
-}
-
-/**
- * Queue priority for a nationwide event. A ballistic or «Кинджал» launch is
- * minutes from impact and goes ahead of everything but live targets; launch
- * counts and aviation take-offs can wait behind alerts.
- */
-export function eventPriority(category) {
-  return category === 'ballistic' || category === 'mig31k' ? PRIORITY.alert : PRIORITY.event;
 }
 
 /**
@@ -946,11 +1000,14 @@ if (token && !isTestEnv) {
       : `[event-classifier] off (${c.off ? 'AI_CLASSIFY=off' : 'no ANTHROPIC_API_KEY'}) — keywords decide alone`);
   }
   const eventChannels = parseListEnv(process.env.EVENT_CHANNELS, undefined);
-  if (eventChannels?.length) eventChannelSet = eventChannels.includes('all') ? null : new Set(eventChannels);
+  if (eventChannels?.length) {
+    eventChannelNames = eventChannels.includes('all') ? null : eventChannels;
+  }
   const eventWatcher = eventChannels && eventChannels.length === 0
     ? null
     : createEventWatcher({
         fetchMessages: fetchChannelMessages,
+        directory: channelDirectory,
         getSnapshot: () => watcherSnapshot.get(),
         detect: (text, meta) => eventClassifier.classify(text, meta),
         onMessages: (list) => {
@@ -961,25 +1018,16 @@ if (token && !isTestEnv) {
         ...(numEnv('EVENT_POLL_MS') !== undefined ? { intervalMs: numEnv('EVENT_POLL_MS') } : {}),
         ...(numEnv('EVENT_COOLDOWN_MS') !== undefined ? { cooldownMs: numEnv('EVENT_COOLDOWN_MS') } : {}),
         ...(numEnv('EVENT_UAV_COOLDOWN_MS') !== undefined ? { uavCooldownMs: numEnv('EVENT_UAV_COOLDOWN_MS') } : {}),
-        notify: (event) => {
-          const text = formatEventNotification(event);
-          chatNotifier.deliver({
-            category: event.category,
-            key: event.kind,
-            text,
-            chatIds: subscribedChats(),
-            // A new wave is news even inside the repeat window: the watcher
-            // told it apart by content, not by the clock.
-            fresh: event.wave === true,
-            // Launch counts can wait for the morning; in the calm mode so can
-            // carriers taking off. Ballistics and MiG-31K never.
-            render: (chatId) => ({
-              text,
-              sendOpts: { quietAtNight: quietAtNight(event.category, getChatMode(chatId)) },
-            }),
-            sendOpts: { priority: eventPriority(event.category) },
-          });
-        },
+        // What was read and told before a restart, so a launch posted while the
+        // bot was down is announced and nothing is said twice.
+        initialState: getEventState,
+        onState: recordEventState,
+        // Nationwide to everyone, a missile over one region to its chats.
+        notify: createEventFanout({
+          chatNotifier,
+          subscriptions: subscriptionsByChat,
+          getMode: getChatMode,
+        }),
       });
 
   // Channels NEPTUN does not aggregate, read through their t.me preview for
@@ -1022,6 +1070,8 @@ if (token && !isTestEnv) {
       const [, alertState] = await Promise.all([
         loadSubscriptions(),
         loadAlertState(),
+        // eventWatcher reads it at its first poll.
+        loadEventState(),
         loadChatSettings(),
         nightLog.load(),
       ]);
@@ -1070,8 +1120,67 @@ if (token && !isTestEnv) {
     },
   });
 
+  // Who we are: our name, to tell our commands from another bot's, and whether
+  // Telegram shows us ordinary messages in groups (privacy mode). Neither is
+  // worth waiting for at start-up.
+  let me = null;
+  const learnMe = async () => {
+    me ??= await bot.getMe();
+    return me;
+  };
+  learnMe()
+    .then(({ can_read_all_group_messages: readsAll }) => {
+      if (!readsAll) {
+        console.log('[telegram] privacy mode is on: in groups only commands reach the bot, unless it is an admin there');
+      }
+    })
+    .catch((err) => console.error('[telegram] getMe failed:', err?.message ?? err));
+
+  /** True where people's ordinary messages do not reach us. Not knowing is not "true". */
+  async function seesOnlyCommands(chat) {
+    if (!isGroupChat(chat)) return false;
+    try {
+      const self = await learnMe();
+      if (self.can_read_all_group_messages) return false;
+      const { status } = await bot.getChatMember(chat.id, self.id);
+      return status !== 'administrator'; // privacy mode does not apply to an admin
+    } catch {
+      return false;
+    }
+  }
+
+  /** Answers go under the question, in its topic. */
+  const answering = (msg) => replyingTo(bot, msg);
+  const onCommand = (pattern, handler) => bot.onText(pattern, (msg, match) => {
+    if (!addressedTo(msg.text, me?.username)) return undefined;
+    // Someone tapping /map over and over must not leave the group without its
+    // warnings: the last few messages of the minute are not for answers.
+    if (!notificationSender.takeRoom(msg.chat.id, GROUP_COMMANDS_PER_WINDOW)) {
+      console.warn(`[telegram] ${msg.chat.id}: too many answers this minute, a command was not answered`);
+      return undefined;
+    }
+    return handler(msg, match);
+  });
+
+  // ── Added to a group ───────────────────────────────────────────────────────
+  // Silence after being added reads as a broken bot, and nothing is sent until
+  // someone knows to subscribe.
+  bot.on('my_chat_member', async (update) => {
+    if (!isWelcomeMoment(update)) return;
+    const chatId = update.chat.id;
+    // Added back, or a group that became a supergroup: it knows us already.
+    if (listSubscriptions(chatId).length) return;
+    try {
+      const canReadAll = !(await seesOnlyCommands(update.chat));
+      await notificationSender.sendTo(chatId, formatWelcome({ canReadAll, note: OFFICIAL_ALERTS_NOTE }), { priority: PRIORITY.event });
+    } catch (error) {
+      console.error('Failed to send welcome:', error?.message ?? error);
+    }
+  });
+
   bot.on('message', async (msg) => {
     const chatId = msg.chat.id;
+    const out = answering(msg);
     // A group upgraded to a supergroup: Telegram's service message names the
     // new id. Move the chat's subscriptions now, before the next alert finds
     // the old id dead.
@@ -1088,47 +1197,63 @@ if (token && !isTestEnv) {
     // Replies that end in an apology give the slot back (clearCooldown): the
     // damping is for repeated answers, not for retries after a failure.
     const slotKey = `${chatId}:${cooldownKey}`;
-    if (!kind || isOnCooldown(slotKey)) return;
+    if (!kind) return;
+    // A group that has had its minute's worth from us: what is left of
+    // Telegram's allowance belongs to the warnings. Commands have a little more.
+    if (!notificationSender.hasRoom(chatId)) return;
+    if (isOnCooldown(slotKey)) return;
+    notificationSender.takeRoom(chatId);
+
+    if (kind === 'eta') {
+      try {
+        await sendEta(out, chatId, focusRegion, eventWatcher?.recent());
+      } catch (error) {
+        console.error('Failed to send arrival times:', error);
+        clearCooldown(slotKey);
+        await out.sendMessage(chatId, ETA_FAILED);
+      }
+      return;
+    }
 
     if (kind === 'region-night') {
       try {
-        await sendNightDigest(bot, chatId, focusRegion);
+        await sendNightDigest(out, chatId, focusRegion);
       } catch (error) {
         console.error('Failed to send night digest:', error);
         clearCooldown(slotKey);
-        await bot.sendMessage(chatId, 'Не вдалося зібрати підсумок ночі.');
+        await out.sendMessage(chatId, 'Не вдалося зібрати підсумок ночі.');
       }
       return;
     }
 
     if (kind === 'region-why') {
       try {
-        await sendRegionWhy(bot, chatId, focusRegion, msg.text ?? '');
+        await sendRegionWhy(out, chatId, focusRegion, msg.text ?? '');
       } catch (error) {
         console.error('Failed to send region analysis:', error);
         clearCooldown(slotKey);
-        await bot.sendMessage(chatId, 'Не вдалося отримати аналіз по регіону.');
+        await out.sendMessage(chatId, 'Не вдалося отримати аналіз по регіону.');
       }
       return;
     }
 
     // ── "чому тривога" — live NEPTUN state + fresh posts, read by Claude ──
     if (kind === 'channel-why') {
-      bot.sendChatAction(chatId, 'typing').catch(() => {});
+      out.sendChatAction(chatId, 'typing').catch(() => {});
       try {
         const analysis = await getLiveAnalysis();
-        await bot.sendMessage(chatId, analysis ?? 'Не вдалося отримати аналіз.', htmlOpts());
+        await out.sendMessage(chatId, analysis ?? 'Не вдалося отримати аналіз.', htmlOpts());
       } catch (error) {
         console.error('Failed to send analysis:', error);
         try {
           // The same facts without the model are still a real answer — keep
           // the cooldown. Never the undated channel digest: that was the
           // stale answer this path replaced.
-          await bot.sendMessage(chatId, await buildWhyFallbackText(), htmlOpts());
+          await out.sendMessage(chatId, await buildWhyFallbackText(), htmlOpts());
         } catch (fallbackError) {
           console.error('Fallback also failed:', fallbackError);
           clearCooldown(slotKey);
-          await bot.sendMessage(chatId, 'Не вдалося отримати інформацію з каналу @kpszsu.');
+          await out.sendMessage(chatId, 'Не вдалося отримати інформацію з каналу @kpszsu.');
         }
       }
       return;
@@ -1137,29 +1262,29 @@ if (token && !isTestEnv) {
     // ── Region map: "тривога в <місті/області>" ──
     if (kind === 'region-map') {
       try {
-        await sendRegionMap(bot, chatId, focusRegion);
+        await sendRegionMap(out, chatId, focusRegion);
       } catch (error) {
         console.error('Failed to send region map:', error);
         clearCooldown(slotKey);
-        await bot.sendMessage(chatId, 'Не вдалося побудувати мапу регіону.');
+        await out.sendMessage(chatId, 'Не вдалося побудувати мапу регіону.');
       }
       return;
     }
 
     // ── "тривога" — NEPTUN live map ──
     if (kind === 'national-map') {
-      bot.sendChatAction(chatId, 'upload_photo').catch(() => {});
+      out.sendChatAction(chatId, 'upload_photo').catch(() => {});
       try {
         const { buffer, caption } = await getLiveNeptunMap();
         if (buffer) {
-          await bot.sendPhoto(chatId, buffer, {
+          await out.sendPhoto(chatId, buffer, {
             caption: caption ?? undefined,
             ...HTML,
             reply_markup: mapKeyboard({}),
           });
         } else {
           clearCooldown(slotKey);
-          await bot.sendMessage(chatId, 'Не вдалося отримати мапу загроз.');
+          await out.sendMessage(chatId, 'Не вдалося отримати мапу загроз.');
         }
       } catch (error) {
         // Same reasoning as the region path: the data is known even when it
@@ -1167,14 +1292,14 @@ if (token && !isTestEnv) {
         console.error('Failed to send NEPTUN map (тривога):', error?.message ?? error);
         try {
           const snap = await getNeptunMapData();
-          await bot.sendMessage(
+          await out.sendMessage(
             chatId,
             `${buildNationalReport({ threats: snap.threats, alerts: snap.alerts, data: dataTimeOf(snap) })}\n\n${i('🗺 Мапу зараз не вдалося побудувати.')}`,
             htmlOpts()
           );
         } catch {
           clearCooldown(slotKey);
-          await bot.sendMessage(chatId, 'Не вдалося отримати мапу загроз.');
+          await out.sendMessage(chatId, 'Не вдалося отримати мапу загроз.');
         }
       }
       return;
@@ -1184,56 +1309,76 @@ if (token && !isTestEnv) {
   // ── /start, /help — what the bot does and what it is not ────────────────────
   // Telegram sends /start on first contact; without a handler the first thing a
   // new user got was silence.
-  bot.onText(/^\/(?:start|help)(?:@\S+)?(?:\s.*)?$/, async (msg) => {
+  onCommand(/^\/(?:start|help)(?:@\S+)?(?:\s.*)?$/, async (msg) => {
     try {
-      await bot.sendMessage(msg.chat.id, formatHelp(), htmlOpts());
+      await answering(msg).sendMessage(msg.chat.id, formatHelp(), htmlOpts());
     } catch (error) {
       console.error('Failed to send help:', error?.message ?? error);
     }
   });
 
   // ── /map command — on-demand REST fetch; "/map київ" renders a region ───────
-  bot.onText(/^\/map(?:@\S+)?(?:\s+(.+))?$/, async (msg, match) => {
+  onCommand(/^\/map(?:@\S+)?(?:\s+(.+))?$/, async (msg, match) => {
     const chatId = msg.chat.id;
+    const out = answering(msg);
     const regionArg = match?.[1]?.trim();
     if (regionArg) {
       const region = resolveRegion(regionArg);
       if (region && region.kind !== 'country') {
         try {
-          await sendRegionMap(bot, chatId, region);
+          await sendRegionMap(out, chatId, region);
         } catch (error) {
           console.error('Failed to send NEPTUN region map (/map):', error);
-          await bot.sendMessage(chatId, 'Не вдалося побудувати мапу регіону. Спробуй пізніше.');
+          await out.sendMessage(chatId, 'Не вдалося побудувати мапу регіону. Спробуй пізніше.');
         }
         return;
       }
     }
-    bot.sendChatAction(chatId, 'upload_photo').catch(() => {});
+    out.sendChatAction(chatId, 'upload_photo').catch(() => {});
     try {
       // Same source as every other reply, so /map can't disagree with «тривога».
       const [snap, geo] = await Promise.all([getNeptunMapData(), getGeoData()]);
       const { buffer, caption } = await renderNeptunMap({ threats: snap.threats, alerts: snap.alerts, geo, ...dataStamp(snap) });
-      await bot.sendPhoto(chatId, buffer, { caption: caption ?? undefined, ...HTML });
+      await out.sendPhoto(chatId, buffer, { caption: caption ?? undefined, ...HTML });
     } catch (error) {
       console.error('Failed to send NEPTUN map (/map):', error);
-      await bot.sendMessage(chatId, 'Не вдалося побудувати мапу загроз. Спробуй пізніше.');
+      await out.sendMessage(chatId, 'Не вдалося побудувати мапу загроз. Спробуй пізніше.');
+    }
+  });
+
+  // ── /eta [місто] — missiles in the air and when they arrive ────────────────
+  onCommand(/^\/eta(?:@\S+)?(?:\s+(.+))?$/, async (msg, match) => {
+    const chatId = msg.chat.id;
+    const out = answering(msg);
+    const regionArg = match?.[1]?.trim();
+    const region = regionArg ? resolveRegion(regionArg) : null;
+    try {
+      if (regionArg && !region) {
+        await out.sendMessage(chatId, `❓ Не вдалося розпізнати регіон «${esc(regionArg)}».`, htmlOpts());
+        return;
+      }
+      await sendEta(out, chatId, region?.kind === 'country' ? null : region, eventWatcher?.recent());
+    } catch (error) {
+      console.error('Failed to send arrival times (/eta):', error);
+      await out.sendMessage(chatId, ETA_FAILED).catch(() => {});
     }
   });
 
   // ── /night <регіон> — what flew over it since the evening ──────────────────
-  bot.onText(/^\/night(?:@\S+)?(?:\s+(.+))?$/, async (msg, match) => {
+  onCommand(/^\/night(?:@\S+)?(?:\s+(.+))?$/, async (msg, match) => {
     const chatId = msg.chat.id;
+    const out = answering(msg);
     const regionArg = match?.[1]?.trim();
     const region = regionArg ? resolveRegion(regionArg) : null;
     if (!region || region.kind === 'country') {
-      await bot.sendMessage(chatId, `🌙 Вкажи регіон: ${b('/night київ')}, ${b('/night харківщина')}`, htmlOpts());
+      await out.sendMessage(chatId, `🌙 Вкажи регіон: ${b('/night київ')}, ${b('/night харківщина')}`, htmlOpts());
       return;
     }
     try {
-      await sendNightDigest(bot, chatId, region);
+      await sendNightDigest(out, chatId, region);
     } catch (error) {
       console.error('Failed to send night digest (/night):', error);
-      await bot.sendMessage(chatId, 'Не вдалося зібрати підсумок ночі. Спробуй пізніше.');
+      await out.sendMessage(chatId, 'Не вдалося зібрати підсумок ночі. Спробуй пізніше.');
     }
   });
 
@@ -1255,11 +1400,12 @@ if (token && !isTestEnv) {
     }
   }
 
-  bot.onText(/^\/subscribe(?:@\S+)?(?:\s+(.+))?$/, async (msg, match) => {
+  onCommand(/^\/subscribe(?:@\S+)?(?:\s+(.+))?$/, async (msg, match) => {
     const chatId = msg.chat.id;
+    const out = answering(msg);
     const query = match?.[1]?.trim();
     if (!query) {
-      await bot.sendMessage(
+      await out.sendMessage(
         chatId,
         `🔔 Вкажи регіон: ${b('/subscribe київ')}, ${b('/subscribe харківщина')}\n${i('Поточні підписки: /subscriptions')}`,
         htmlOpts()
@@ -1270,7 +1416,7 @@ if (token && !isTestEnv) {
       // Who gets alerted in a group is the admins' call, like its settings.
       const { allowed } = await adminGate.canManage({ chat: msg.chat, from: msg.from, senderChat: msg.sender_chat });
       if (!allowed) {
-        await bot.sendMessage(chatId, `🔔 ${i('Підписки в групі можуть змінювати лише адміністратори.')}`, htmlOpts());
+        await out.sendMessage(chatId, `🔔 ${i('Підписки в групі можуть змінювати лише адміністратори.')}`, htmlOpts());
         return;
       }
       const result = subscribe(chatId, query);
@@ -1279,27 +1425,28 @@ if (token && !isTestEnv) {
       if (result.ok && msg.chat?.is_forum) {
         setChatThread(chatId, msg.is_topic_message ? msg.message_thread_id : null);
       }
-      const [statusLine, targetsLine] = result.ok ? await subscribeStatusLines(result.region) : ['', ''];
-      await bot.sendMessage(chatId, formatSubscribeReply(result, query, statusLine, targetsLine), htmlOpts());
+      const [statusLine, targetsLine] = result.ok && result.region.kind !== 'country' ? await subscribeStatusLines(result.region) : ['', ''];
+      await out.sendMessage(chatId, formatSubscribeReply(result, query, statusLine, targetsLine), htmlOpts());
     } catch (error) {
       console.error('Failed to subscribe:', error);
-      await bot.sendMessage(chatId, 'Не вдалося оформити підписку. Спробуй пізніше.');
+      await out.sendMessage(chatId, 'Не вдалося оформити підписку. Спробуй пізніше.');
     }
   });
 
-  bot.onText(/^\/unsubscribe(?:@\S+)?(?:\s+(.+))?$/, async (msg, match) => {
+  onCommand(/^\/unsubscribe(?:@\S+)?(?:\s+(.+))?$/, async (msg, match) => {
     const chatId = msg.chat.id;
+    const out = answering(msg);
     const arg = match?.[1]?.trim();
     try {
       const { allowed } = await adminGate.canManage({ chat: msg.chat, from: msg.from, senderChat: msg.sender_chat });
       if (!allowed) {
-        await bot.sendMessage(chatId, `🔔 ${i('Підписки в групі можуть змінювати лише адміністратори.')}`, htmlOpts());
+        await out.sendMessage(chatId, `🔔 ${i('Підписки в групі можуть змінювати лише адміністратори.')}`, htmlOpts());
         return;
       }
       if (!arg || arg.toLowerCase() === 'all' || arg.toLowerCase() === 'всі') {
         const { removed } = unsubscribe(chatId);
         liveMessages?.forget(chatId);
-        await bot.sendMessage(
+        await out.sendMessage(
           chatId,
           removed ? `✅ ${b(`Скасовано підписок: ${removed}`)}` : 'Підписок не було.',
           htmlOpts()
@@ -1307,25 +1454,26 @@ if (token && !isTestEnv) {
         return;
       }
       const region = resolveRegion(arg);
-      if (!region || region.kind === 'country') {
-        await bot.sendMessage(chatId, `❓ Не вдалося розпізнати регіон «${esc(arg)}».`, htmlOpts());
+      if (!region) {
+        await out.sendMessage(chatId, `❓ Не вдалося розпізнати регіон «${esc(arg)}».`, htmlOpts());
         return;
       }
       const { removed } = unsubscribe(chatId, region.cacheKey);
       liveMessages?.forget(chatId, region.cacheKey);
-      await bot.sendMessage(
+      await out.sendMessage(
         chatId,
         removed ? `✅ ${b('Підписку скасовано:')} ${b(region.name)}` : `Підписки на ${b(region.name)} не було.`,
         htmlOpts()
       );
     } catch (error) {
       console.error('Failed to unsubscribe:', error);
-      await bot.sendMessage(chatId, 'Не вдалося скасувати підписку. Спробуй пізніше.');
+      await out.sendMessage(chatId, 'Не вдалося скасувати підписку. Спробуй пізніше.');
     }
   });
 
-  bot.onText(/^\/status(?:@\S+)?$/, async (msg) => {
+  onCommand(/^\/status(?:@\S+)?$/, async (msg) => {
     const chatId = msg.chat.id;
+    const out = answering(msg);
     try {
       // Probe the API for real rather than reporting a cached opinion of it —
       // "can we answer right now" is the only question worth asking here.
@@ -1346,7 +1494,7 @@ if (token && !isTestEnv) {
         apiError = err?.message ?? String(err);
       }
 
-      await bot.sendMessage(chatId, formatStatusReport({
+      await out.sendMessage(chatId, formatStatusReport({
         streamConnected: hasSnapshot(),
         streamAgeMs: streamAgeMs(),
         streamAwaitingSnapshot: awaitingSnapshot(),
@@ -1364,40 +1512,43 @@ if (token && !isTestEnv) {
         eventFeed: eventWatcher ? eventWatcher.stats() : null,
         nightLog: nightLog.size(),
         extraChannels: channelPoller ? channelPoller.stats() : null,
+        commandsOnly: await seesOnlyCommands(msg.chat),
       }), htmlOpts());
     } catch (error) {
       console.error('Failed to send status:', error);
-      await bot.sendMessage(chatId, 'Не вдалося зібрати стан.');
+      await out.sendMessage(chatId, 'Не вдалося зібрати стан.');
     }
   });
 
   // ── /settings — which notification categories this chat wants ─────────────
-  bot.onText(/^\/settings(?:@\S+)?$/, async (msg) => {
+  onCommand(/^\/settings(?:@\S+)?$/, async (msg) => {
     const chatId = msg.chat.id;
+    const out = answering(msg);
     try {
       const { allowed } = await adminGate.canManage({ chat: msg.chat, from: msg.from, senderChat: msg.sender_chat });
       if (!allowed) {
-        await bot.sendMessage(chatId, `⚙️ ${i('Налаштування сповіщень у групі можуть змінювати лише адміністратори.')}`, htmlOpts());
+        await out.sendMessage(chatId, `⚙️ ${i('Налаштування сповіщень у групі можуть змінювати лише адміністратори.')}`, htmlOpts());
         return;
       }
       const settings = getChatSettings(chatId);
       const mode = getChatMode(chatId);
-      await bot.sendMessage(chatId, formatSettingsMessage(settings, { isGroup: isGroupChat(msg.chat), mode }), htmlOpts({
+      await out.sendMessage(chatId, formatSettingsMessage(settings, { isGroup: isGroupChat(msg.chat), mode }), htmlOpts({
         reply_markup: settingsKeyboard(settings, NOTIFY_CATEGORIES, { modes: CHAT_MODES, mode }),
       }));
     } catch (error) {
       console.error('Failed to send settings:', error);
-      await bot.sendMessage(chatId, 'Не вдалося показати налаштування.');
+      await out.sendMessage(chatId, 'Не вдалося показати налаштування.');
     }
   });
 
-  bot.onText(/^\/subscriptions(?:@\S+)?$/, async (msg) => {
+  onCommand(/^\/subscriptions(?:@\S+)?$/, async (msg) => {
     const chatId = msg.chat.id;
+    const out = answering(msg);
     try {
-      await bot.sendMessage(chatId, formatSubscriptionList(listSubscriptions(chatId)), htmlOpts());
+      await out.sendMessage(chatId, formatSubscriptionList(listSubscriptions(chatId)), htmlOpts());
     } catch (error) {
       console.error('Failed to list subscriptions:', error);
-      await bot.sendMessage(chatId, 'Не вдалося отримати список підписок.');
+      await out.sendMessage(chatId, 'Не вдалося отримати список підписок.');
     }
   });
 
@@ -1469,13 +1620,18 @@ if (token && !isTestEnv) {
         await ack('Щойно надіслано — зачекай кілька секунд');
         return;
       }
+      if (!notificationSender.takeRoom(chatId, GROUP_COMMANDS_PER_WINDOW)) {
+        clearCooldown(nightSlot);
+        await ack('Забагато відповідей за хвилину — спробуй трохи згодом');
+        return;
+      }
       await ack('Збираю підсумок ночі…');
       try {
-        await sendNightDigest(bot, chatId, region);
+        await sendNightDigest(answering(query.message), chatId, region);
       } catch (error) {
         console.error('Night digest callback failed:', error?.message ?? error);
         clearCooldown(nightSlot);
-        await bot.sendMessage(chatId, 'Не вдалося зібрати підсумок ночі.').catch(() => {});
+        await answering(query.message).sendMessage(chatId, 'Не вдалося зібрати підсумок ночі.').catch(() => {});
       }
       return;
     }
@@ -1546,7 +1702,7 @@ if (token && !isTestEnv) {
           );
         } catch (err) {
           console.error('[callback] editMessageMedia failed, resending:', err?.message ?? err);
-          await bot.sendPhoto(chatId, buffer, { caption: caption ?? undefined, ...HTML, reply_markup: markup });
+          await answering(query.message).sendPhoto(chatId, buffer, { caption: caption ?? undefined, ...HTML, reply_markup: markup });
         }
       }
     } catch (error) {
@@ -1607,7 +1763,7 @@ if (token && !isTestEnv) {
     clearTimeout(outboxTimer);
     await writeOutbox();
     // Let any queued subscription/state write land before the process goes away.
-    await Promise.all([flushSubscriptions(), flushAlertState(), flushChatSettings(), nightLog.flush(), recorder?.flush()]);
+    await Promise.all([flushSubscriptions(), flushAlertState(), flushEventState(), flushChatSettings(), nightLog.flush(), recorder?.flush()]);
     await closeBrowser();
     console.log('[shutdown] Done');
     process.exit(0);

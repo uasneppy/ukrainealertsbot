@@ -147,3 +147,20 @@ describe('formatSubscribeTargets', () => {
     expect(reply).toContain('⚠️ цілі');
   });
 });
+
+describe('subscribing to the whole country', () => {
+  const COUNTRY = { ok: true, region: resolveRegion('україна') };
+
+  it('says what will come, and that no city\'s siren is among it', () => {
+    const text = stripHtml(formatSubscribeReply(COUNTRY, 'україна'));
+    expect(text).toContain('Вся Україна');
+    expect(text).toContain('загальнодержавні загрози');
+    expect(text).toMatch(/тривог.* не надсилатиму/iu);
+    expect(text).toContain('/subscribe київ');
+    expect(text).toContain(OFFICIAL_ALERTS_NOTE);
+  });
+
+  it('tells a chat that mistyped a city that the country is an option too', () => {
+    expect(stripHtml(formatSubscribeReply({ ok: false, reason: 'unresolved' }, 'мордор'))).toContain('/subscribe україна');
+  });
+});

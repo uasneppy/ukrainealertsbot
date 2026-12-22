@@ -11,10 +11,11 @@ import {
   createEventClassifier,
   createEventClassifierFromEnv,
   classifierOptionsFromEnv,
+  CLASSIFIED_KINDS,
   DEFAULT_CLASSIFY_MODEL,
   DEFAULT_CLASSIFY_TIMEOUT_MS,
 } from '../neptun/eventClassifier.js';
-import { detectEvents, EVENT_KINDS } from '../neptun/eventDetector.js';
+import { detectEvents } from '../neptun/eventDetector.js';
 
 /** The post behind the 18 December complaint, as the channel wrote it. */
 const OUTLOOK_POST = `За наявною інформацією, ворог підвіз на пускові локації ударні БпЛА різних видів, а саме:
@@ -69,7 +70,9 @@ describe('the request', () => {
     expect(params.output_config.effort).toBe('low');
     expect(params.output_config.format.type).toBe('json_schema');
     const event = params.output_config.format.schema.properties.events.items;
-    expect(event.properties.kind.enum).toEqual(Object.keys(EVENT_KINDS));
+    expect(event.properties.kind.enum).toEqual([...CLASSIFIED_KINDS]);
+    // A stand-down and a missile over one city are the keywords' call.
+    for (const kind of ['ballistic_over', 'mig31k_over', 'missile_local']) expect(CLASSIFIED_KINDS).not.toContain(kind);
     expect(event.properties.status.enum).toEqual(['happening', 'warning', 'background']);
     expect(event.additionalProperties).toBe(false);
     expect(params.max_tokens).toBeGreaterThanOrEqual(512);
@@ -123,11 +126,46 @@ describe('the verdict', () => {
     expect(kinds(await classifier.classify(text))).toEqual(['ballistic_threat']);
   });
 
-  it('only ballistics has a warning to send: other warnings are dropped', async () => {
+  it('a launch that is only possible goes out as that weapon\'s threat', async () => {
     const text = 'Можливі пуски крилатих ракет з Ту-95 цієї доби';
-    expect(detectEvents(text)).not.toEqual([]);
     const { classifier } = make(() => reply([{ kind: 'cruise_launch', status: 'warning', count: 0, quote: text }]));
+    expect(kinds(await classifier.classify(text))).toEqual(['cruise_threat']);
+    const zircon = 'Циркон на Київ можливий';
+    const { classifier: other } = make(() => reply([{ kind: 'zircon_launch', status: 'warning', count: 0, quote: zircon }]));
+    expect(kinds(await other.classify(zircon))).toEqual(['zircon_threat']);
+  });
+
+  it('a warning about a kind that has no advisory is dropped', async () => {
+    const text = 'Пуски Калібрів, кажуть, будуть';
+    expect(detectEvents(text)).not.toEqual([]);
+    const { classifier } = make(() => reply([{ kind: 'kalibr_launch', status: 'warning', count: 0, quote: text }]));
     expect(await classifier.classify(text)).toEqual([]);
+  });
+
+  it('missiles already in flight stay in flight, whatever launch the model calls them', async () => {
+    const text = '❗️ 3 групи КР Калібр повз Первомайськ у напрямку Голованівська.';
+    expect(detectEvents(text)[0]).toMatchObject({ kind: 'cruise_inbound', track: true });
+    for (const kind of ['kalibr_launch', 'cruise_launch', 'cruise_inbound']) {
+      const { classifier } = make(() => reply([{ kind, status: 'happening', count: 3, quote: 'групи КР Калібр повз Первомайськ' }]));
+      expect(await classifier.classify(text)).toEqual([
+        { kind: 'cruise_inbound', count: null, sentence: 'групи КР Калібр повз Первомайськ', track: true },
+      ]);
+    }
+  });
+
+  it('keeps the arrival time the keywords found', async () => {
+    const text = 'Ворог виконав перші пуски крилатих ракет Х-101.\nВід 05:40 очікуємо перші КР у нашому повітряному просторі.';
+    const { classifier } = make(() => reply([{ kind: 'cruise_launch', status: 'happening', count: 0, quote: 'Ворог виконав перші пуски крилатих ракет Х-101' }]));
+    expect((await classifier.classify(text))[0].note).toBe('Від 05:40 очікуємо перші КР у нашому повітряному просторі');
+  });
+
+  it('is not asked about a stand-down, and cannot cancel one', async () => {
+    const { client, classifier } = make(() => reply([]));
+    expect(kinds(await classifier.classify('⚪️ Відбій загрози балістики.'))).toEqual(['ballistic_over']);
+    expect(client.calls).toHaveLength(0);
+    // In a post it is asked about for another reason, the stand-down still stands.
+    expect(kinds(await classifier.classify('Відбій загрози балістики. Зліт МіГ-31К'))).toEqual(['ballistic_over']);
+    expect(client.calls).toHaveLength(1);
   });
 
   it('drops what the model calls background', async () => {

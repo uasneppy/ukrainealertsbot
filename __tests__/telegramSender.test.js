@@ -12,6 +12,7 @@ import {
   isThreadGoneError,
   migratedToChatId,
   DEFAULT_MIN_INTERVAL_MS,
+  GROUP_COMMANDS_PER_WINDOW,
   PRIORITY,
 } from '../telegramSender.js';
 
@@ -602,5 +603,88 @@ describe('createSender — per-chat lanes', () => {
     expect(fresh.restore(saved)).toBe(1);
     await fresh.drain();
     expect(seen).toEqual(['тривога']);
+  });
+});
+
+/**
+ * Telegram takes about twenty messages a minute into one group. Routine news
+ * used to spend all of them, and a ballistic warning then waited out the
+ * flood-wait with them.
+ */
+describe('a group\'s twenty messages a minute', () => {
+  const GROUP = -100;
+  const run = async (sender, clock, count, opts, chatId = GROUP) => {
+    const at = [];
+    await Promise.all(Array.from({ length: count }, () => sender.sendTo(chatId, 'x', opts).then(() => at.push(clock.time))));
+    return at;
+  };
+  const make = (extra = {}) => {
+    const clock = makeClock();
+    const sent = [];
+    const sender = createSender({ send: async (chatId, text) => { sent.push({ chatId, text, at: clock.time }); }, ...clock, log: silence, ...extra });
+    return { clock, sent, sender };
+  };
+
+  it('routine messages leave room; the rest of them wait for the minute to pass', async () => {
+    const { clock, sent, sender } = make();
+    await run(sender, clock, 20, { priority: PRIORITY.event });
+    const firstMinute = sent.filter((s) => s.at < 60_000);
+    expect(firstMinute).toHaveLength(14);
+    expect(sent).toHaveLength(20); // late, not lost
+  });
+
+  it('a warning takes the room that was kept, at once', async () => {
+    const { clock, sent, sender } = make();
+    const routine = run(sender, clock, 20, { priority: PRIORITY.event });
+    // Queued behind fourteen routine ones and six more that are being held.
+    const late = new Promise((resolve) => {
+      const wait = () => (sent.length >= 14 ? resolve(sender.sendTo(GROUP, 'BALLISTIC', { priority: PRIORITY.target })) : Promise.resolve().then(wait));
+      wait();
+    });
+    await late;
+    const ballistic = sent.find((s) => s.text === 'BALLISTIC');
+    expect(ballistic.at).toBeLessThan(20_000);
+    await routine;
+  });
+
+  it('a siren is never held, however much was said', async () => {
+    const { clock, sent, sender } = make();
+    await run(sender, clock, 18, { priority: PRIORITY.alert });
+    expect(sent.at(-1).at).toBeLessThan(20_000);
+  });
+
+  it('answers to people count too', async () => {
+    const { clock, sent, sender } = make();
+    for (let n = 0; n < 14; n += 1) sender.takeRoom(GROUP);
+    await run(sender, clock, 1, { priority: PRIORITY.event });
+    expect(sent[0].at).toBeGreaterThanOrEqual(60_000);
+  });
+
+  it('says when a group has no room left for an answer, and when it has again', () => {
+    const { clock, sender } = make();
+    expect(sender.hasRoom(GROUP)).toBe(true);
+    for (let n = 0; n < 14; n += 1) sender.takeRoom(GROUP);
+    expect(sender.hasRoom(GROUP)).toBe(false);
+    expect(sender.hasRoom(-200)).toBe(true);
+    clock.advance(60_001);
+    expect(sender.hasRoom(GROUP)).toBe(true);
+  });
+
+  it('commands get a little more room than chatter, never all of it — even all at once', () => {
+    const { sender } = make();
+    // Counted when accepted: twenty /map in one poll are all accepted before
+    // the first of them is answered.
+    const accepted = Array.from({ length: 20 }, () => sender.takeRoom(GROUP, GROUP_COMMANDS_PER_WINDOW));
+    expect(accepted.filter(Boolean)).toHaveLength(17);
+    expect(sender.takeRoom(GROUP)).toBe(false);
+    expect(sender.takeRoom(55)).toBe(true);
+  });
+
+  it('a private chat has no such limit', async () => {
+    const { clock, sent, sender } = make();
+    await run(sender, clock, 20, { priority: PRIORITY.event }, 55);
+    expect(sent.at(-1).at).toBeLessThan(25_000);
+    for (let n = 0; n < 30; n += 1) sender.takeRoom(55);
+    expect(sender.hasRoom(55)).toBe(true);
   });
 });

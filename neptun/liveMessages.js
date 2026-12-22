@@ -25,7 +25,7 @@
 
 import { esc, i } from './telegramFormat.js';
 import { fmtKyivTime } from './regionContext.js';
-import { formatEta } from './kinematics.js';
+import { formatEtaTo } from './kinematics.js';
 
 /** Telegram allows roughly one edit of a message per few seconds; a minute's
  * worth of change is what a person reads anyway. */
@@ -48,15 +48,19 @@ const nameOf = (t) => `${t.emoji ? `${t.emoji} ` : ''}${esc(t.count > 1 ? `${t.n
 function whereNow(t) {
   if (t.state === 'passed') return 'ціль пройшла';
   if (t.state === 'gone') return 'зникла з даних';
-  if (t.stage === 'in') return t.destination && t.locality ? `курсом на ${esc(t.locality)}` : 'у регіоні';
+  if (t.stage === 'in') {
+    if (t.destination && t.locality) return `курсом на ${esc(t.locality)}`;
+    const eta = formatEtaTo(t);
+    return `у регіоні${eta ? `, ${eta}` : ''}`;
+  }
   if (t.stage === 'dest') return t.locality ? `курсом на ${esc(t.locality)}` : 'курсом на регіон';
   if (t.stage === 'area') return 'по області, точне місце невідоме';
   // The watcher marks a target the feed gives no course for; the board must
   // not claim an approach the first message was careful not to.
   const lead = t.courseUnknown ? 'курс невідомий' : t.stage === 'far' ? 'на курсі, ще далеко' : 'наближається';
   const distance = Number.isFinite(t.distanceKm) ? `, ~${Math.round(t.distanceKm)} км` : '';
-  const eta = formatEta(t.etaMin);
-  return `${lead}${distance}${eta ? `, підліт ${eta}${t.estimated ? ' (оцінка)' : ''}` : ''}`;
+  const eta = formatEtaTo(t);
+  return `${lead}${distance}${eta ? `, ${eta}` : ''}`;
 }
 
 /** The lines that carry meaning — compared to decide whether an edit is due. */

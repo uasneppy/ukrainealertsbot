@@ -80,17 +80,33 @@ Data comes from the [NEPTUN](https://neptun.in.ua) live feed: a WebSocket for re
 - **Partial alerts say so.** When only some districts of an oblast are under alert, the message names them.
 - **Reconciles after restart.** The bot remembers what it last told each region. If an alert started or ended while it was down, it announces that on the next start, as long as the bot was down for less than 6 hours (measured from its last heartbeat). It never re-sends alerts that were already announced.
 - **Says where things stand.** The reply to `/subscribe` includes whether the region is under alert right now.
+- **Times are to the city, at the weapon's own speed.** When the feed names the missile (Х-101, Калібр, Циркон, Х-22/32, Кинджал, Іскандер…) its typical speed is used, and the time counts down to the city itself, also once the missile is already inside the zone. For an oblast it is the time to the border and says so («до межі області ≈ N хв»).
+
+### What is in the air right now
+
+- **«що летить»**, **«ракети?»**, **«де калібри»** or `/eta`: every missile in the data, a salvo as one line, with the cities on its course and the time to each, for example `Ракета Х-101 ×3, курс на захід` / `Київ ≈ 14 хв · Житомир ≈ 24 хв · Рівне ≈ 37 хв`. A subscribed chat gets its own regions first.
+- **«підліт київ»**, **«скільки летіти до львова»**, **«що летить на харків»** or `/eta київ`: the same for one place, with distances and the nearest drone.
+- **No invented times.** A missile whose course, place or fresh report is missing is listed as exactly that. When the list is empty the answer says it is **not** an all-clear. Times assume the missile keeps its course.
+- **What the channels just wrote** is quoted underneath with its time, because the map often lags behind them. A post drops out once the missile must have landed or the threat was called off.
 
 ### Nationwide events
 
-- **What it detects:** strategic aviation take-off (Tu-95/Tu-160), cruise missile launches, MiG-31K take-off and Kinzhal launches, Kalibr carriers at sea and launches, ballistic threats and launches, and attack-drone launches with counts.
-- **Where it reads them:** the monitoring-channel feed NEPTUN aggregates. Only trusted channels can trigger an event (`EVENT_CHANNELS`). A MiG-31K take-off is also detected from the threat map itself.
+- **What it detects:** signs of a strike being prepared, strategic aviation take-off (Tu-95/Tu-160/Tu-22M3), cruise missile launches and missiles entering Ukraine, Kh-22/Kh-32, Zircon/Oniks, MiG-31K take-off and Kinzhal launches, Kalibr carriers at sea and launches, ballistic threats and launches, attack-drone launches with counts, and the stand-down of a ballistic or Kinzhal threat.
+- **Your own city first.** When the post names a region the chat follows, the message opens with «🎯 Стосується вас: Київ» and goes ahead of everything else queued for that chat.
+- **Follows the attack through.** Each stage is its own message, so "ready to launch" never swallows the launch. Once missiles are flying, the turns a channel reports go only to the chats of the region they name, quoting the line about that region, at most every 10 minutes per weapon and region.
+- **Stand-downs are confirmed.** «Відбій загрози балістики» goes out when the Air Force says it, or when no channel that raised the threat in the last 30 minutes still stands by it. It always adds that the siren has its own all-clear.
+- **Where it reads them:** the monitoring-channel feed NEPTUN aggregates. Only trusted channels can trigger an event (`EVENT_CHANNELS`): the Air Force, two intelligence channels and @war_monitor, whose nightly forecasts and after-action tallies are filtered out. The feed names some channels by title («Повітряні Сили ЗСУ»); titles and handles are matched to each other. A trusted channel not heard for a day shows up in `/status`. A MiG-31K take-off is also detected from the threat map itself.
+- **A restart neither repeats nor skips.** What was already read and announced is kept in `data/eventState.json`: a launch posted while the bot was down is still announced if the post is under 15 minutes old, with its age («8 хв тому»), and nothing is said twice.
 - **What kind of event it is:** keywords pick the posts that may be an event, then Claude (Haiku 5.5 by default) reads each of those and says whether it reports something happening now, a warning, or background — an arsenal estimate, a forecast for the night, drones brought to launch sites. Background is not sent, a warning is never sent as a launch. Claude can drop what the keywords found or correct its kind (launch or warning) within the same weapon; it cannot announce a weapon the keywords found nothing on, and its quote and count must be in the post. A forecast or stock sentence does not hide a live report next to it: «Балістика на Черкаси! Ризик повторних атак підвищено.» is still a launch, with or without Claude. Only a bare mention of ballistics that follows such a sentence, with no verb, target or direction and not the one-word «Балістика!», is left to Claude alone and is not sent when Claude does not answer. If it does not answer within 4 seconds, fails or is rate-limited, the keyword verdict is sent as it is, so a launch never waits for the API. Needs `ANTHROPIC_API_KEY`; `AI_CLASSIFY=off` turns it off. `/status` shows whether it is answering.
 - **How often:** each kind of event is sent at most once per 30 minutes (10 minutes for drone launches), with a quote of the source sentence and its time. A second launch inside that window is still sent when it names a new direction, a larger count, or follows a quiet gap. The text detection is deliberately conservative. Negations and hourly situation summaries are ignored; a retraction cancels only its own clause, so «Відбій по Харкову, але новий пуск балістики на Дніпро» still announces the launch.
 
 ### Per-chat settings and group safety
 
 - **`/settings`** has toggle buttons for 10 notification settings (9 categories plus «Тихо вночі») and the mode (calm / standard / maximum). A chat can, for example, mute yellow alerts and only hear about red ones.
+- **Says hello.** Added to a group, the bot says what to do first (`/subscribe`) and what anyone can ask. Under Telegram's privacy mode it offers commands only, and `/status` in that group says why ordinary messages go unanswered.
+- **Answers in place.** A reply goes under the question and into the topic it was asked in. Commands addressed to another bot (`/help@other_bot`) are ignored.
+- **Room for warnings.** Telegram takes about 20 messages a minute into one group. Routine news and answers to messages stop at 14, commands at 17; missile warnings and alerts are never held back.
+- **Whole-country subscription.** `/subscribe україна` sends nationwide events only, for a group whose members live all over the country.
 - **Admins only in groups.** In a group, only admins can change settings (anonymous admins included).
 - **Admins only in groups**, for `/subscribe`, `/unsubscribe` and the subscribe buttons too.
 - **No duplicates.** If the same warning arrives by two routes (a NEPTUN marker and an Air Force post), the chat gets it only once.
@@ -378,7 +394,7 @@ All configuration is via environment variables, read from the process environmen
 
 | Variable | Required | Default | Compose | Description |
 | --- | :---: | --- | :---: | --- |
-| `EVENT_CHANNELS` | no | `@kpszsu,@rozvidkaneba,@ukrainian_intelligence` | ✓ | Channels in NEPTUN's feed that can trigger a nationwide event. `all` trusts every channel. `none` disables the event watcher, which also stops feeding NEPTUN's channel posts into the night log. |
+| `EVENT_CHANNELS` | no | `@kpszsu,@rozvidkaneba,@ukrainian_intelligence,@war_monitor` | ✓ | Channels in NEPTUN's feed that can trigger a nationwide event, by handle or by title. `all` trusts every channel. `none` disables the event watcher, which also stops feeding NEPTUN's channel posts into the night log. |
 | `EVENT_POLL_MS` | no | `20000` | ✓ | How often the channel feed is polled. |
 | `EVENT_COOLDOWN_MS` | no | `1800000` (30 min) | ✓ | Each event kind is announced at most once in this window. |
 | `EVENT_UAV_COOLDOWN_MS` | no | `600000` (10 min) | ✓ | Same, for drone launches (the count is the news). |
@@ -395,6 +411,7 @@ All configuration is via environment variables, read from the process environmen
 | `SUBSCRIPTIONS_FILE` | no | `data/subscriptions.json` | — | Per-chat region subscriptions. |
 | `CHAT_SETTINGS_FILE` | no | `data/chatSettings.json` | — | Per-chat notification categories. |
 | `ALERT_STATE_FILE` | no | `data/alertState.json` | — | Last announced alert state per region, used to reconcile after a restart (if the bot was down for less than 6 h, judged by the heartbeat). |
+| `EVENT_STATE_FILE` | no | `data/eventState.json` | — | Which channel posts were read and which nationwide events were announced, so a restart neither repeats nor skips one. |
 | `NIGHT_LOG_FILE` | no | `data/nightLog.json` | — | The night log (about 26 h of tracks and posts). |
 | `HEARTBEAT_FILE` | no | `heartbeat` next to `SUBSCRIPTIONS_FILE` | — | Liveness file, rewritten every 30 s; its last value tells the next start how long the bot was down. The Compose/CasaOS healthcheck reads `/app/data/heartbeat`. |
 | `OUTBOX_FILE` | no | `outbox.json` next to `SUBSCRIPTIONS_FILE` | — | Unsent notifications, kept across a restart. |
@@ -436,6 +453,8 @@ The Ukrainian words below are exactly what the bot listens for.
 | `тривога в києві`, `тривога київ`, `в харкові тривога` | "alert in Kyiv / Kharkiv" | Same region map, explicit form |
 | `карта києва`, `мапа львова`, `покажи одесу` | "map of Kyiv", "show Odesa" | Region map |
 | `україна` | "Ukraine" | National map |
+| `що летить`, `ракети?`, `балістика?`, `де калібри`, `коли прилетить` | "what is flying?", "when does it arrive?" | 🛰 Missiles in the air and the time to the cities on their course |
+| `підліт київ`, `скільки летіти до львова`, `що летить на харків` | "time to Kyiv" | 🛰 What is coming to that place and when |
 | `чому тривога`, `чому знову тривога?` | "why is there an alert (again)?" | AI summary of the latest @kpszsu posts |
 | `чому тривога в києві`, `чому київ` | "why is there an alert in Kyiv?" | AI answer for that region (live NEPTUN data + Air Force posts) |
 | `що за ніч у києві`, `ніч харків`, `київ вночі` | "what happened overnight in Kyiv?" | 🌙 Night digest: tracks over or near the region, launches and events, AI summary |
@@ -451,8 +470,10 @@ Commands also work with the bot's username appended (`/map@YourBot`).
 | `/start`, `/help` | Short guide and the "not an official warning system" disclaimer |
 | `/map` | Fresh national map (no buttons) |
 | `/map <регіон>` | Region map, e.g. `/map харківщина` |
+| `/eta` | Missiles in the air with arrival times |
+| `/eta <регіон>` | The same for one place, e.g. `/eta київ` |
 | `/night <регіон>` | Night digest for a region, e.g. `/night київ` |
-| `/subscribe <регіон>` | Subscribe this chat to alert / all-clear / level changes and nearby targets in a region, plus nationwide events. Up to **10** regions per chat. |
+| `/subscribe <регіон>` | Subscribe this chat to alert / all-clear / level changes and nearby targets in a region, plus nationwide events. Up to **10** regions per chat. `/subscribe україна` = nationwide events only. |
 | `/unsubscribe <регіон>` | Remove one subscription |
 | `/unsubscribe all` (or `всі`) | Remove **all** subscriptions. A bare `/unsubscribe` does the same. |
 | `/subscriptions` | List this chat's subscriptions |
@@ -466,6 +487,7 @@ The bot doesn't register its own command menu, so paste this into @BotFather:
 
 ```text
 map - Мапа загроз (або /map <регіон>)
+eta - Що летить і за скільки буде (або /eta <місто>)
 night - Підсумок ночі для регіону
 subscribe - Підписатися на тривоги регіону
 unsubscribe - Скасувати підписку
@@ -495,9 +517,9 @@ All categories are on by default except `drones`. Regional notifications go to c
 | `alert` | 🔴 Тривога / відбій | Alert start and all-clear, level changes |
 | `yellow` | 🟡 Жовтий рівень | Yellow-level (drone) alerts. Turn off to hear only red. Anything that reaches red is still sent under `alert`. |
 | `targets` | 🚀 Цілі поблизу | Live targets of `LIVE_ALERT_TYPES` (missiles, ballistic missiles, KABs) approaching or entering the region |
-| `ballistic` | 💥 Балістика | Ballistic-threat advisories for the region and nationwide ballistic threat/launch events |
-| `mig31k` | 🛩 МіГ-31К / «Кинджал» | MiG-31K take-off, Kinzhal launches |
-| `strategic` | ✈️ Стратегічна авіація | Tu-95/Tu-160 take-off, cruise missile launches |
+| `ballistic` | 💥 Балістика | Ballistic-threat advisories for the region; nationwide ballistic and Zircon/Oniks threats, launches and stand-downs |
+| `mig31k` | 🛩 МіГ-31К / «Кинджал» | MiG-31K take-off, Kinzhal launches, their stand-down |
+| `strategic` | ✈️ Стратегічна авіація | Signs of preparation, bomber take-off, cruise missile and Kh-22/Kh-32 launches, missiles entering Ukraine |
 | `kalibr` | 🚢 «Калібри» | Kalibr carriers at sea, launches |
 | `uav` | 🛵 Пуски БпЛА | Attack-drone launches and counts |
 | `drones` | 🛸 Дрони поруч | **Off by default.** Attack drones close to a subscribed city or on approach to a subscribed oblast, several in one message |
@@ -542,7 +564,7 @@ ukrainealertsbot/
 ├── fetchWithTimeout.js     # Deadline wrapper used by every outbound HTTP call
 ├── neptun/
 │   ├── neptunStream.js     # WebSocket client with reconnect and freshness watchdog
-│   ├── neptunApi.js        # REST: /threats, /alerts, /messages
+│   ├── neptunApi.js        # REST: /threats, /alerts, /messages, /sources
 │   ├── liveState.js        # "What is happening now": REST-first and stream-first sources
 │   ├── feedClock.js        # NEPTUN's clock vs ours, so ages don't depend on the server's clock
 │   ├── fetchGeo.js         # Downloads and caches boundary GeoJSON (30-day refresh)
@@ -559,6 +581,8 @@ ukrainealertsbot/
 │   ├── threatIcons.js      # Loads icons/ overrides (defaultIcons.js = built-in SVG badges)
 │   ├── alertWatcher.js     # Alert/level/all-clear transitions, live targets, advisories, drones, data gaps
 │   ├── kinematics.js       # Typical speeds, time to a region, where an old report is by now
+│   ├── weapons.js          # Which missile the feed names, and how fast it flies
+│   ├── etaBoard.js         # «що летить» / «підліт київ»
 │   ├── trackLinking.js     # The same target under a new id (TRACK_LINKING)
 │   ├── notifyPolicy.js     # Which category a message belongs to, how long it stays news, what goes first
 │   ├── targetPresence.js   # Whether a queued warning's targets are really gone, across both data sources
@@ -569,6 +593,10 @@ ukrainealertsbot/
 │   ├── alertState.js       # Last announced state per region (survives restarts)
 │   ├── eventWatcher.js     # Nationwide events from the channel feed + MiG-31K marker
 │   ├── eventDetector.js    # Pure: channel text → event kinds
+│   ├── eventClassifier.js  # Claude as second reader of what the detector found
+│   ├── eventFanout.js      # Which chat hears an event, and whose city is named first
+│   ├── eventState.js       # What was read and announced (survives restarts)
+│   ├── channelIdentity.js  # Channel title ↔ @handle
 │   ├── nightLog.js         # Persistent memory of the night's tracks and posts
 │   ├── nightDigest.js      # Night facts, caption line, AI prompt body, no-AI fallback
 │   ├── channelPoller.js    # Polls EXTRA_CHANNELS for the night log
@@ -579,6 +607,7 @@ ukrainealertsbot/
 │   ├── targetDedupe.js     # One message per target and stage per chat
 │   ├── quietHours.js       # Kyiv night hours for silent launch counts
 │   ├── adminGate.js        # Who may change settings (admins only in groups)
+│   ├── groupReplies.js     # Answers under the question and in its topic; the welcome message
 │   ├── keyboards.js        # Inline buttons and their 64-byte callback payloads
 │   ├── statusReport.js     # /status
 │   └── telegramFormat.js   # Telegram HTML helpers, AI-output sanitiser

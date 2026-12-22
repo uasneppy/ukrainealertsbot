@@ -14,6 +14,9 @@ import { DEFAULT_REST_STALE_MS as REST_STALE_MS } from './liveState.js';
 /** A CDN copy alone is up to ~30 s old; below this the gap is not a clock fault. */
 const CLOCK_SKEW_NOTE_MS = 30_000;
 
+/** A trusted channel unheard for this long is worth a look: renamed, or gone from the feed. */
+const QUIET_CHANNEL_MS = 24 * 3_600_000;
+
 const ago = (timestamp, now) => {
   if (!timestamp) return 'ніколи';
   const seconds = Math.max(0, Math.round((now - timestamp) / 1000));
@@ -37,6 +40,8 @@ const ago = (timestamp, now) => {
  * @param {object|null} [facts.eventFeed] from eventWatcher.stats(); null when disabled
  * @param {{ tracks: number, messages: number }} [facts.nightLog]
  * @param {object|null} [facts.extraChannels] channelPoller.stats(): handle → { lastOkAt, lastError }
+ * @param {boolean} [facts.commandsOnly] asked in a group where Telegram's privacy
+ *   mode hides ordinary messages from the bot
  * @param {number}  [facts.now]
  */
 export function formatStatusReport(facts = {}) {
@@ -120,6 +125,11 @@ export function formatStatusReport(facts = {}) {
     }
   }
 
+  // «Що летить» simply goes unanswered then, and nothing else says why.
+  if (facts.commandsOnly) {
+    lines.push('🟠 У цій групі бачу лише команди: щоб відповідав на «що летить» чи «київ», зробіть бота адміністратором або вимкніть privacy mode у @BotFather');
+  }
+
   const q = facts.renderQueue ?? {};
   lines.push(`🖼 Рендер: ${q.active ?? 0}/${q.limit ?? '?'} активних, у черзі ${q.queued ?? 0}`);
   // geoCacheAgeMs() reports Infinity when any boundary file is missing —
@@ -142,6 +152,16 @@ export function formatStatusReport(facts = {}) {
     } else {
       const last = feed.lastEventAt ? `, остання подія ${ago(feed.lastEventAt, now)}` : '';
       lines.push(`🟢 Стрічка подій: опитано ${ago(feed.lastOkAt, now)}, подій: ${feed.announced ?? 0}${last}`);
+    }
+    // A channel the feed renamed or dropped is indistinguishable from a quiet
+    // one: for a while the Air Force channel was ignored exactly this way.
+    for (const { channel, lastPostAt } of feed.channels ?? []) {
+      const since = lastPostAt || feed.startedAt || now;
+      if (now - since >= QUIET_CHANNEL_MS) {
+        lines.push(`🟠 ${esc(channel)}: ${lastPostAt ? `останній допис ${ago(lastPostAt, now)}` : `жодного допису за ${ago(feed.startedAt, now).replace(' тому', '')} роботи`}`);
+      } else {
+        lines.push(`   ${esc(channel)}: ${lastPostAt ? ago(lastPostAt, now) : 'ще не чути'}`);
+      }
     }
   }
   if (facts.nightLog) {
