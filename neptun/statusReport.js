@@ -40,6 +40,8 @@ const ago = (timestamp, now) => {
  * @param {object|null} [facts.eventFeed] from eventWatcher.stats(); null when disabled
  * @param {{ tracks: number, messages: number }} [facts.nightLog]
  * @param {object|null} [facts.extraChannels] channelPoller.stats(): handle → { lastOkAt, lastError }
+ * @param {boolean} [facts.commandsOnly] asked in a group where Telegram's privacy
+ *   mode hides ordinary messages from the bot
  * @param {number}  [facts.now]
  */
 export function formatStatusReport(facts = {}) {
@@ -121,6 +123,11 @@ export function formatStatusReport(facts = {}) {
     } else {
       lines.push(`⚪ ${name}: ще не викликалась (${esc(cls.model)})`);
     }
+  }
+
+  // «Що летить» simply goes unanswered then, and nothing else says why.
+  if (facts.commandsOnly) {
+    lines.push('🟠 У цій групі бачу лише команди: щоб відповідав на «що летить» чи «київ», зробіть бота адміністратором або вимкніть privacy mode у @BotFather');
   }
 
   const q = facts.renderQueue ?? {};

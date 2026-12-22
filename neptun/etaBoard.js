@@ -237,7 +237,10 @@ export function formatEtaBoard(board, { alertLine = '', data = null, recent = []
     if (board.elsewhere) blocks.push(`Ще ${board.elsewhere} ${missilesWord(board.elsewhere)} у повітрі деінде: /eta`);
     const drone = board.nearestDrone;
     if (drone) {
-      const away = `${formatDistance(drone.distanceKm, drone.uncertaintyKm)}${drone.direction ? ` на ${drone.direction}` : ''}`;
+      // «~0 км на північ» is a direction from nowhere.
+      const away = region.kind === 'city' && drone.distanceKm < 5
+        ? 'менш як 5 км від центру'
+        : `${formatDistance(drone.distanceKm, drone.uncertaintyKm)}${drone.direction ? ` на ${drone.direction}` : ''}`;
       blocks.push(`${THREAT_EMOJI.fpv} Найближчий БпЛА: ${away}`);
     } else if (board.dronesIn) {
       blocks.push(`${THREAT_EMOJI.fpv} БпЛА в регіоні: ${board.dronesIn}`);

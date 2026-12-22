@@ -154,6 +154,10 @@ describe('«підліт київ» — one place', () => {
     expect(text).toMatch(/до межі області ≈ \d+ хв/u);
   });
 
+  it('a drone right over the city is not «~0 км на північ»', () => {
+    expect(forKyiv([at('u', 0.3, 0, { type: 'uav', title: 'БпЛА' })])).toContain('Найближчий БпЛА: менш як 5 км від центру');
+  });
+
   it('names the nearest drone', () => {
     const text = forKyiv([at('u', 60, 0, { type: 'uav', title: 'БпЛА' }), at('v', 90, 0, { type: 'uav', title: 'БпЛА' })]);
     expect(text).toMatch(/Найближчий БпЛА: ~60 км на північ/u);
