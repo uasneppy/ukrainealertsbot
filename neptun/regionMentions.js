@@ -8,8 +8,12 @@
  */
 
 import { resolveRegion, __testables } from './regionResolver.js';
+import { haversineKm } from './regionContext.js';
 
 const { CITY_DEFS } = __testables;
+
+/** Towns this close share a sky: a missile on Бровари is Kyiv's missile. */
+const NEIGHBOUR_KM = 40;
 
 // Word starts, including after punctuation — "Київ:" and "(Сумщина)" count.
 const WORD_START_RE = /(?<![\p{L}'])(?=\p{L})/u;
@@ -67,7 +71,8 @@ export function targetRegions(text) {
 
 /**
  * The mention keys that matter for a region: itself, its parent oblast for a
- * city (a post about Київщина matters in Kyiv), and its cities for an oblast.
+ * city (a post about Київщина matters in Kyiv) with the towns beside it, and
+ * its cities for an oblast.
  * Kyiv is its own alert unit but everyone says "Київщина" for its surroundings,
  * so the two are paired explicitly.
  *
@@ -78,6 +83,9 @@ export function relevantRegionKeys(region) {
   if (region.kind === 'city') {
     if (region.oblastGeoKey) keys.add(`o:${region.oblastGeoKey}`);
     if (region.name === 'Київ') keys.add('o:київська');
+    for (const c of CITY_DEFS) {
+      if (haversineKm(region.lat, region.lon, c.lat, c.lon) <= NEIGHBOUR_KM) keys.add(`c:${c.name.toLowerCase()}`);
+    }
   } else if (region.kind === 'oblast') {
     for (const c of CITY_DEFS) if (c.oblastGeoKey === region.geoKey) keys.add(`c:${c.name.toLowerCase()}`);
     if (region.geoKey === 'київська') keys.add('c:київ');

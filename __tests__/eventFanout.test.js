@@ -112,7 +112,7 @@ describe('how it is sent', () => {
   });
 
   it('launch warnings jump the queue; preparation does not', () => {
-    const h = make({ kyiv: ['київ'] });
+    const h = make({ lviv: ['львів'] });
     h.fanout(LAUNCH);
     h.fanout({ ...LAUNCH, kind: 'strike_prepare', category: 'strategic' });
     h.fanout({ ...LAUNCH, kind: 'cruise_launch', category: 'strategic' });
@@ -128,6 +128,46 @@ describe('how it is sent', () => {
     h.fanout({ ...LAUNCH, kind: 'strike_prepare', category: 'strategic' });
     h.fanout(LAUNCH);
     expect(h.sent.map((s) => Boolean(s.opts.quietAtNight))).toEqual([true, false]);
+  });
+});
+
+describe('a nationwide launch that names the chat\'s own city', () => {
+  const first = (h, chatId) => h.sent.find((s) => s.chatId === chatId).text.split('\n')[0];
+
+  it('says so in the first line — the one a phone shows — and only there', () => {
+    const h = make({ ...CHATS, brovary: ['бровари'], two: ['київ', 'львів'] });
+    h.fanout(LAUNCH);
+    expect(first(h, 'kyiv')).toBe('🎯 Стосується вас: Київ');
+    expect(first(h, 'kyivObl')).toBe('🎯 Стосується вас: Київська область');
+    expect(first(h, 'brovary')).toBe('🎯 Стосується вас: Бровари');
+    expect(first(h, 'two')).toBe('🎯 Стосується вас: Київ');
+    expect(first(h, 'lviv')).toBe('💥 Пуск балістики');
+    expect(h.sent.find((s) => s.chatId === 'kyiv').text).toContain('💥 Пуск балістики');
+  });
+
+  it('goes ahead of everything else in that chat\'s queue', () => {
+    const h = make({ kyiv: ['київ'], lviv: ['львів'] });
+    h.fanout(LAUNCH);
+    h.fanout({ ...LAUNCH, kind: 'cruise_inbound', category: 'strategic' });
+    h.fanout({ ...LAUNCH, kind: 'strike_prepare', category: 'strategic' });
+    const of = (chatId) => h.sent.filter((s) => s.chatId === chatId).map((s) => s.opts.priority);
+    expect(of('kyiv')).toEqual([PRIORITY.target, PRIORITY.target, PRIORITY.event]);
+    expect(of('lviv')).toEqual([PRIORITY.alert, PRIORITY.event, PRIORITY.event]);
+  });
+
+  it('a stand-down is not aimed at anyone', () => {
+    const h = make({ kyiv: ['київ'] });
+    h.fanout({ ...LAUNCH, kind: 'ballistic_over', quote: 'Київ — відбій загрози балістики' });
+    expect(first(h, 'kyiv')).toBe('🟢 Відбій загрози балістики');
+  });
+
+  it('a chat that follows the whole country gets every nationwide event and no city\'s missiles', () => {
+    const h = make({ all: ['україна'], mixed: ['україна', 'київ'] });
+    h.fanout(LAUNCH);
+    h.fanout({ ...TRACK, kind: 'missile_local', category: 'targets' });
+    expect(h.to()).toEqual(['all', 'mixed', 'mixed']);
+    expect(first(h, 'all')).toBe('💥 Пуск балістики');
+    expect(first(h, 'mixed')).toBe('🎯 Стосується вас: Київ');
   });
 });
 

@@ -418,7 +418,9 @@ async function sendEta(botInstance, chatId, region, posts = []) {
       return {};
     }),
   ]);
-  const own = region ? [] : (subscriptionsByChat().find((c) => c.chatId === String(chatId))?.regions ?? []);
+  const own = region
+    ? []
+    : (subscriptionsByChat().find((c) => c.chatId === String(chatId))?.regions ?? []).filter((r) => r.kind !== 'country');
   const board = buildEtaBoard({
     threats: snap.threats,
     geo,
@@ -614,6 +616,18 @@ export function formatSubscribeTargets(status) {
 }
 
 export function formatSubscribeReply(result, query, statusLine = '', targetsLine = '') {
+  if (result.ok && result.region.kind === 'country') {
+    return [
+      `✅ ${b('Підписано на сповіщення:')} ${b(result.region.name)}`,
+      '',
+      'Надсилатиму лише загальнодержавні загрози: зліт стратегічної авіації, МіГ-31К, пуски крилатих ракет і «Калібрів», балістику, пуски БпЛА.',
+      `Тривог і цілей конкретного міста не надсилатиму — для них додай своє: ${b('/subscribe київ')}`,
+      '',
+      `⚙️ Що саме надсилати: /settings`,
+      '',
+      i(OFFICIAL_ALERTS_NOTE),
+    ].join('\n');
+  }
   if (result.ok) {
     return [
       `✅ ${b('Підписано на сповіщення:')} ${b(result.region.name)}`,
@@ -634,7 +648,7 @@ export function formatSubscribeReply(result, query, statusLine = '', targetsLine
       return `⚠️ Досягнуто ліміт підписок (${MAX_PER_CHAT}). Спочатку відпишись від зайвого: /unsubscribe`;
     default:
       // The query is the user's own text — escaped, never trusted as markup.
-      return `❓ Не вдалося розпізнати регіон «${esc(query)}».\n${i('Спробуй: /subscribe київ або /subscribe харківщина')}`;
+      return `❓ Не вдалося розпізнати регіон «${esc(query)}».\n${i('Спробуй: /subscribe київ, /subscribe харківщина або /subscribe україна')}`;
   }
 }
 
@@ -1340,7 +1354,7 @@ if (token && !isTestEnv) {
       if (result.ok && msg.chat?.is_forum) {
         setChatThread(chatId, msg.is_topic_message ? msg.message_thread_id : null);
       }
-      const [statusLine, targetsLine] = result.ok ? await subscribeStatusLines(result.region) : ['', ''];
+      const [statusLine, targetsLine] = result.ok && result.region.kind !== 'country' ? await subscribeStatusLines(result.region) : ['', ''];
       await bot.sendMessage(chatId, formatSubscribeReply(result, query, statusLine, targetsLine), htmlOpts());
     } catch (error) {
       console.error('Failed to subscribe:', error);
@@ -1368,7 +1382,7 @@ if (token && !isTestEnv) {
         return;
       }
       const region = resolveRegion(arg);
-      if (!region || region.kind === 'country') {
+      if (!region) {
         await bot.sendMessage(chatId, `❓ Не вдалося розпізнати регіон «${esc(arg)}».`, htmlOpts());
         return;
       }

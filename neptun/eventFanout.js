@@ -10,13 +10,18 @@
  * really have been sent.
  */
 
-import { formatEventNotification } from './eventDetector.js';
+import { formatEventNotification, CLOSES } from './eventDetector.js';
 import { relevantRegionKeys } from './regionMentions.js';
 import { eventPriority, eventTtlMs, quietAtNight } from './notifyPolicy.js';
 import { PRIORITY } from '../telegramSender.js';
 
 /** How often one chat hears about the same kind of missile over its region. */
 export const DEFAULT_REGIONAL_REPEAT_MS = 10 * 60 * 1000;
+
+/** Something is flying, not merely expected: on the chat's own city, it goes first. */
+const IN_THE_AIR = new Set([
+  'ballistic_launch', 'zircon_launch', 'kinzhal_launch', 'kh22_launch', 'cruise_launch', 'kalibr_launch', 'cruise_inbound',
+]);
 
 /**
  * @param {object} deps
@@ -45,6 +50,8 @@ export function createEventFanout({
 
   function nationwide(event, chats) {
     const text = formatEventNotification(event);
+    // «Відбій — Київ» is not a warning to anyone in particular.
+    const named = new Map(CLOSES[event.kind] ? [] : chats.map(({ chatId, regions }) => [String(chatId), ownRegions(event, regions)]));
     const { sent } = chatNotifier.deliver({
       category: event.category,
       key: event.kind,
@@ -53,10 +60,16 @@ export function createEventFanout({
       // A new wave is news even inside the repeat window: the watcher told it
       // apart by content, not by the clock.
       fresh: event.wave === true,
-      render: (chatId) => ({
-        text,
-        sendOpts: { quietAtNight: quietAtNight(event.category, getMode(chatId), event.kind) },
-      }),
+      render: (chatId) => {
+        const own = named.get(chatId) ?? [];
+        return {
+          text: own.length ? formatEventNotification({ ...event, own: own.map((r) => r.name) }) : text,
+          sendOpts: {
+            quietAtNight: quietAtNight(event.category, getMode(chatId), event.kind),
+            ...(own.length && IN_THE_AIR.has(event.kind) ? { priority: PRIORITY.target } : {}),
+          },
+        };
+      },
       sendOpts: { priority: eventPriority(event.category, event.kind) },
     });
     // «Київ — спуск балістики!» told to everyone has told Kyiv; the next line

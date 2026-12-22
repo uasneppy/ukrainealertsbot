@@ -554,14 +554,18 @@ const AGE_NOTE_MS = 3 * 60_000;
  *
  * @param {object} event        from eventWatcher
  * @param {string} [event.note] the channel's sentence with the time it expects
+ * @param {string[]} [event.own] the reading chat's own regions that the post
+ *   names. They go first: a phone shows two lines, and «це на нас» is the one
+ *   thing everybody in the group needs from them
  * @param {number} [event.ageMs] how old the post was when it was read — a
  *   launch announced after a restart may be ten minutes old, and must say so
  */
-export function formatEventNotification({ kind, count = null, quote = '', channel = '', date = null, track = false, note = '', ageMs = null }) {
+export function formatEventNotification({ kind, count = null, quote = '', channel = '', date = null, track = false, note = '', ageMs = null, own = [] }) {
   const meta = EVENT_KINDS[kind] ?? { emoji: '📡', title: kind };
   const title = track && meta.inFlight ? meta.inFlight : meta.title;
   const headCount = count != null ? (kind === 'uav_launch' ? ` — ≈${count}` : ` (×${count})`) : '';
   const lines = [`${meta.emoji} ${b(title)}${esc(headCount)}`];
+  if (own.length) lines.unshift(`🎯 ${b(`Стосується вас: ${own.join(', ')}`)}`);
   if (quote) {
     lines.push('');
     lines.push(i(`«${quote}»`));

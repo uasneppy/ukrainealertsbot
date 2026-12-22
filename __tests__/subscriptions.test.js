@@ -14,6 +14,7 @@ import {
   unsubscribe,
   listSubscriptions,
   subscribedRegions,
+  subscriptionsByChat,
   getSubscriptionsFile,
   __resetSubscriptions,
   migrateChat,
@@ -55,10 +56,21 @@ describe('subscribe', () => {
     ]);
   });
 
-  it('rejects unresolvable regions and the whole country', () => {
+  it('rejects unresolvable regions', () => {
     expect(subscribe(1, 'мордор')).toMatchObject({ ok: false, reason: 'unresolved' });
-    expect(subscribe(1, 'україна')).toMatchObject({ ok: false, reason: 'unresolved' });
     expect(listSubscriptions(1)).toHaveLength(0);
+  });
+
+  it('takes «україна» as nationwide events only: no region to watch', () => {
+    const result = subscribe(1, 'україна');
+    expect(result).toMatchObject({ ok: true, region: { kind: 'country', name: 'Вся Україна', cacheKey: 'country' } });
+    subscribe(2, 'київ');
+    // A «country» circle on the map would be every target in the air.
+    expect(subscribedRegions().map((r) => r.region.name)).toEqual(['Київ']);
+    expect(subscriptionsByChat().map((c) => c.chatId)).toEqual(['1', '2']);
+    expect(listSubscriptions(1)[0].name).toBe('Вся Україна');
+    expect(subscribe(1, 'вся україна')).toMatchObject({ ok: false, reason: 'duplicate' });
+    expect(unsubscribe(1, 'country').removed).toBe(1);
   });
 
   it('reports duplicates instead of storing them twice', () => {
