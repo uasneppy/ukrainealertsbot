@@ -142,13 +142,15 @@ describe('A1 — time to arrival, not kilometres', () => {
     const { watcher, set } = make();
     await watcher.tick();
 
-    // ~190 km south, heading for the city: ~125 km to the "in" circle, ~9 min.
+    // ~190 km south, heading for the city: ~125 km to the "in" circle (~9 min,
+    // which is why it is warned about now) and ~14 min to the city itself,
+    // which is what people are told.
     set([missile('m1', 48.74, 30.523, { heading: 0 })]);
     const events = kinds(await watcher.tick(), 'threat');
     expect(events).toHaveLength(1);
     expect(events[0].events[0]).toMatchObject({ stage: 'near', tier: 'standard' });
-    expect(events[0].events[0].etaMin).toBeGreaterThan(7);
-    expect(events[0].events[0].etaMin).toBeLessThan(12);
+    expect(events[0].events[0].etaMin).toBeGreaterThan(13);
+    expect(events[0].events[0].etaMin).toBeLessThan(16);
     expect(stripHtml(formatThreatNotification(events[0]))).toMatch(/≈ \d+ хв/u);
   });
 

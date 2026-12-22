@@ -13,6 +13,7 @@
 
 import { haversineKm, bearingDeg, pointInFeature, featureBbox, distanceToBboxKm } from './regionContext.js';
 import { threatClass } from './threatMeta.js';
+import { identifyWeapon, FAST_KMH } from './weapons.js';
 
 /**
  * Typical cruise speeds, km/h. Rough by design (the analysis asked for them to
@@ -31,8 +32,21 @@ export const TYPICAL_SPEED_KMH = Object.freeze({
   unknown: 300,
 });
 
+/** A measured speed this far from what the missile can do is a bad measurement. */
+const MEASURED_RANGE = [0.6, 1.5];
+
+/**
+ * The speed to count with: the named missile's own where the feed names one,
+ * the type's otherwise. A slow name never slows down what the feed calls
+ * ballistic — of two readings that disagree the faster one warns in time.
+ */
 export function typicalSpeedKmh(threat) {
-  return TYPICAL_SPEED_KMH[threatClass(threat)] ?? TYPICAL_SPEED_KMH.unknown;
+  const cls = threatClass(threat);
+  const byType = TYPICAL_SPEED_KMH[cls] ?? TYPICAL_SPEED_KMH.unknown;
+  const named = identifyWeapon(threat)?.speedKmh;
+  const typical = named && !(cls === 'ballistic' && named < FAST_KMH) ? named : byType;
+  const measured = threat?.motion?.speedSource === 'measured' ? Number(threat.motion.speedKmh) : NaN;
+  return measured >= typical * MEASURED_RANGE[0] && measured <= typical * MEASURED_RANGE[1] ? measured : typical;
 }
 
 /**
@@ -97,6 +111,24 @@ export function etaToCircle(position, centre, radiusKm, speedKmh) {
   const cross = Math.abs(d * Math.sin(off));
   if (along <= 0 || cross > radiusKm) return null;
   return eta(Math.max(0, along - Math.sqrt(radiusKm * radiusKm - cross * cross)), speedKmh);
+}
+
+/**
+ * Time until a target on a straight course is at a place — level with it, if
+ * the course passes a little to the side. This is the number people are told:
+ * «підліт ≈ 15 хв» is about the city, not about the edge of a circle drawn
+ * around it for deciding when to warn. Null when the course is unknown, points
+ * away, or passes further than `maxPassKm` from the place.
+ *
+ * @returns {{ distanceKm: number, minutes: number|null } | null}
+ */
+export function etaToPoint(position, place, maxPassKm, speedKmh) {
+  if (!hasCourse(position) || !Number.isFinite(place?.lat) || !Number.isFinite(place?.lon)) return null;
+  const d = haversineKm(position.lat, position.lon, place.lat, place.lon);
+  const off = toRad(position.heading - bearingDeg(position.lat, position.lon, place.lat, place.lon));
+  const along = d * Math.cos(off);
+  if (along <= 0 || Math.abs(d * Math.sin(off)) > maxPassKm) return null;
+  return eta(along, speedKmh);
 }
 
 const STEP_KM = 4;
@@ -182,4 +214,16 @@ export function formatEta(minutes) {
   if (!Number.isFinite(minutes)) return '';
   if (minutes < 1) return 'менш як хвилина';
   return `≈ ${Math.round(minutes)} хв`;
+}
+
+/**
+ * The same with what it is the time *to*: «підліт ≈ 6 хв» is the city itself,
+ * an oblast has no single point to arrive at, so there it is «до межі області».
+ * «(оцінка)» when it was worked out from where the target probably is by now
+ * and not from its last reported position.
+ */
+export function formatEtaTo({ etaMin, etaTo = null, estimated = false } = {}) {
+  const eta = formatEta(etaMin);
+  if (!eta) return '';
+  return `${etaTo === 'border' ? 'до межі області' : 'підліт'} ${eta}${estimated ? ' (оцінка)' : ''}`;
 }

@@ -20,6 +20,7 @@ import {
   threatNature,
   threatDisplayName,
 } from './threatMeta.js';
+import { identifyWeapon } from './weapons.js';
 import { esc, b, i } from './telegramFormat.js';
 import { lastSeenAt, formatAge } from './threatFreshness.js';
 
@@ -178,9 +179,14 @@ export function formatDistance(distanceKm, uncertaintyKm) {
 
 const describeThreat = (t, { distanceKm, direction, directionShort, inRegion, bearingFromRegion = null }) => {
   const type = String(t?.type ?? 'unknown').toLowerCase();
+  const nature = threatNature(t);
+  const weapon = identifyWeapon(t);
   return {
     id: t?.id,
     type,
+    // «Х-101», with its speed, when the feed or its sources name the missile.
+    weapon,
+    motion: t?.motion ?? null,
     // Objects this one track stands for («Група БпЛА (5+)» → 5).
     count: groupSize(t),
     uncertaintyKm: Number.isFinite(t?.uncertaintyKm) ? t.uncertaintyKm : null,
@@ -188,8 +194,10 @@ const describeThreat = (t, { distanceKm, direction, directionShort, inRegion, be
     // 'advisory' is a warning that something may be used; 'tracked' is an
     // object with a position. The name already reflects it ("Загроза
     // балістики" vs "Балістика") so no caller can print a warning as a missile.
-    nature: threatNature(t),
-    name: threatDisplayName(t),
+    nature,
+    // «Ракета Х-101». A warning keeps its plain name: a risk of «Іскандери»
+    // is not an «Іскандер».
+    name: weapon && nature === 'tracked' ? `${threatDisplayName(t)} ${weapon.name}` : threatDisplayName(t),
     emoji: THREAT_EMOJI[type] ?? THREAT_EMOJI.unknown,
     // NEPTUN sets `destination` when lat/lon is where the target is *heading*
     // ("курсом на Обухів"), not where it is. "над Обухів" would then put it

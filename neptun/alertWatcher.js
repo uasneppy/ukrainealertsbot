@@ -53,8 +53,9 @@ import { subscribedRegions } from './subscriptions.js';
 import { ALERT_LEVEL_EMOJI, ALERT_LEVEL_WORDS, THREAT_EMOJI, maxAlertLevel } from './threatMeta.js';
 import { esc, b, i } from './telegramFormat.js';
 import {
-  typicalSpeedKmh, etaThresholdMin, etaToCircle, etaToFeature, estimatePosition, formatEta,
+  typicalSpeedKmh, etaThresholdMin, etaToCircle, etaToPoint, etaToFeature, estimatePosition, formatEtaTo,
 } from './kinematics.js';
+import { isFastMissile } from './weapons.js';
 import { linkTracks } from './trackLinking.js';
 
 /** Alert start: announced as soon as it is observed. */
@@ -163,6 +164,8 @@ const FAR_FACTOR = 2;
 /** An advisory this far outside the region is still offered: to everyone / to "maximum" only. */
 const ADVISORY_NEAR_KM = 30;
 const ADVISORY_FAR_KM = 100;
+/** Inside a city's zone a time is given only to a missile that will pass this close. */
+const CITY_PASS_KM = 30;
 /** Heading within this many degrees of the region counts as "approaching". */
 const APPROACH_CONE_DEG = 60;
 
@@ -205,7 +208,7 @@ const DRONE_RANK = { near: 1, in: 2 };
  */
 const tierOf = (stage, threat) => {
   if (stage === 'far') return 'max';
-  if (stage === 'in' || stage === 'dest' || stage === 'area' || threat.type === 'ballistic') return 'calm';
+  if (stage === 'in' || stage === 'dest' || stage === 'area' || isFastMissile(threat)) return 'calm';
   return 'standard';
 };
 
@@ -296,7 +299,7 @@ export function createAlertWatcher({
   const reachKm = (threat) => {
     const type = String(threat?.type ?? '').toLowerCase();
     if (!prioritySet.has(type)) return 0;
-    if (type === 'ballistic') return ballisticKm;
+    if (isFastMissile(threat)) return ballisticKm;
     const lead = (typicalSpeedKmh(threat) * etaThresholdMin(type, FAR_FACTOR)) / 60;
     return Math.min(500, Math.max(liveAlertKm * 1.5, lead + 70));
   };
@@ -306,20 +309,33 @@ export function createAlertWatcher({
    * and from where it probably is by now when the report is not fresh. The
    * sooner of the two wins — an estimate may bring a warning forward, never
    * push it back.
+   *
+   * `minutes` is the time to the region's edge, which decides when to warn;
+   * `say` is what people are told — for a city, the time to the city itself.
    */
   function arrival(threat, region, feature, feedNow, ringKm = null) {
     if (threat.destination || threat.areaOnly || !Number.isFinite(threat.heading)) return null;
     const speed = typicalSpeedKmh(threat);
-    const reach = region.kind === 'city'
-      ? (p) => etaToCircle(p, region, ringKm ?? region.radiusKm ?? 60, speed)
-      : (p) => etaToFeature(p, feature, speed);
+    const city = region.kind === 'city';
+    const ring = ringKm ?? region.radiusKm ?? 60;
+    const reach = city ? (p) => etaToCircle(p, region, ring, speed) : (p) => etaToFeature(p, feature, speed);
+    const result = (position, edge, estimated) => {
+      // Inside the zone the pass has to be close: a missile crossing its edge
+      // is over the region without being minutes from the city.
+      const toCity = city ? etaToPoint(position, region, threat.inRegion ? CITY_PASS_KM : ring, speed) : null;
+      const say = city
+        ? toCity && Number.isFinite(toCity.minutes) ? { etaMin: toCity.minutes, estimated } : {}
+        : edge.minutes > 0 ? { etaMin: edge.minutes, etaTo: 'border', estimated } : {};
+      return { minutes: edge.minutes, say };
+    };
     const reported = reach(threat);
     const guess = estimatePosition(threat, feedNow);
-    const estimated = guess.estimated ? reach({ lat: guess.lat, lon: guess.lon, heading: threat.heading }) : null;
-    if (estimated && Number.isFinite(estimated.minutes) && (!reported || estimated.minutes < reported.minutes)) {
-      return { minutes: estimated.minutes, estimated: true };
+    const moved = guess.estimated ? { lat: guess.lat, lon: guess.lon, heading: threat.heading } : null;
+    const estimated = moved ? reach(moved) : null;
+    if (estimated && Number.isFinite(estimated.minutes) && (!reported || estimated.minutes < reported.minutes || threat.inRegion)) {
+      return result(moved, estimated, true);
     }
-    return reported && Number.isFinite(reported.minutes) ? { minutes: reported.minutes, estimated: false } : null;
+    return reported && Number.isFinite(reported.minutes) ? result(threat, reported, false) : null;
   }
 
   /** The strongest stage each high-priority target is at for this region. */
@@ -332,16 +348,19 @@ export function createAlertWatcher({
       const prev = byId.get(threat.id);
       if (!prev || STAGE_RANK[stage] > STAGE_RANK[prev.stage]) byId.set(threat.id, { threat, stage, ...extra });
     };
-    for (const threat of status.threatsIn) consider(threat, threat.destination ? 'dest' : 'in');
+    for (const threat of status.threatsIn) {
+      const eta = threat.stale ? null : arrival(threat, region, feature, feedNow);
+      consider(threat, threat.destination ? 'dest' : 'in', eta?.say);
+    }
     for (const threat of [...status.threatsNear, ...(status.threatsFar ?? [])]) {
       if (!threat?.id || !prioritySet.has(threat.type) || threat.nature === 'advisory') continue;
       const approaching = isApproaching(threat);
       const eta = threat.stale ? null : arrival(threat, region, feature, feedNow);
-      const extra = eta ? { etaMin: eta.minutes, estimated: eta.estimated } : {};
+      const extra = eta?.say ?? {};
       const lead = etaThresholdMin(threat.type);
       if (threat.distanceKm <= liveAlertKm && approaching) consider(threat, 'near', extra);
       else if (eta && eta.minutes <= lead) consider(threat, 'near', extra);
-      else if (threat.type === 'ballistic' && threat.distanceKm <= ballisticReachKm(threat) && approaching) consider(threat, 'near', extra);
+      else if (isFastMissile(threat) && threat.distanceKm <= ballisticReachKm(threat) && approaching) consider(threat, 'near', extra);
       else if ((eta && eta.minutes <= lead * FAR_FACTOR) || (threat.distanceKm <= liveAlertKm * 1.5 && approaching)) {
         consider(threat, 'far', extra);
       }
@@ -356,7 +375,7 @@ export function createAlertWatcher({
    * current set silently (first tick / restart) so nothing already in the sky
    * is re-announced.
    *
-   * @returns {Array<{ stage: string, threat: object, tier: string, etaMin?: number, estimated?: boolean }>}
+   * @returns {Array<{ stage: string, threat: object, tier: string, etaMin?: number, etaTo?: 'border', estimated?: boolean }>}
    */
   function trackThreats(tracked, byId, seeding, t, feedIds) {
     if (trackLinking && !seeding) {
@@ -373,7 +392,7 @@ export function createAlertWatcher({
     }
 
     const events = [];
-    for (const [id, { threat, stage, etaMin, estimated }] of byId) {
+    for (const [id, { threat, stage, ...eta }] of byId) {
       let entry = tracked.get(id);
       if (!entry) {
         entry = { stage: null, announcedAt: null };
@@ -399,10 +418,7 @@ export function createAlertWatcher({
       if (!rises) continue;
       entry.stage = stage;
       entry.announcedAt ??= t;
-      events.push({
-        stage, threat, tier: tierOf(stage, threat),
-        ...(Number.isFinite(etaMin) ? { etaMin, estimated: estimated === true } : {}),
-      });
+      events.push({ stage, threat, tier: tierOf(stage, threat), ...eta });
     }
     // A track gone long enough has passed or been shot down; only then is its
     // id forgotten (see DEFAULT_THREAT_FORGET_MS).
@@ -434,12 +450,12 @@ export function createAlertWatcher({
     for (const threat of city ? [...status.threatsIn, ...status.threatsNear] : status.threatsNear) {
       if (!isDrone(threat) || byId.has(threat.id)) continue;
       const eta = threat.stale ? null : arrival(threat, region, feature, feedNow, city ? droneKm : null);
-      if (eta && eta.minutes <= etaThresholdMin(threat.type)) consider(threat, 'near', { etaMin: eta.minutes, estimated: eta.estimated });
+      if (eta && eta.minutes <= etaThresholdMin(threat.type)) consider(threat, 'near', eta.say);
       else if (!city && threat.distanceKm <= droneKm && isApproaching(threat)) consider(threat, 'near');
     }
 
     const fresh = [];
-    for (const [id, { threat, stage, etaMin, estimated }] of byId) {
+    for (const [id, { threat, stage, ...eta }] of byId) {
       let entry = state.drones.get(id);
       if (!entry) {
         entry = { stage: null };
@@ -453,7 +469,7 @@ export function createAlertWatcher({
       }
       if (threat.stale || !rises) continue;
       entry.stage = stage;
-      fresh.push({ stage, threat, tier: 'standard', ...(Number.isFinite(etaMin) ? { etaMin, estimated: estimated === true } : {}) });
+      fresh.push({ stage, threat, tier: 'standard', ...eta });
     }
     for (const [id, entry] of [...state.drones]) {
       if (!byId.has(id) && t - entry.lastSeenAt > threatForgetMs) state.drones.delete(id);
@@ -568,7 +584,7 @@ export function createAlertWatcher({
         count: entry.count ?? 1,
         stage: cur?.stage ?? entry.stage,
         state: condition,
-        ...(cur && Number.isFinite(cur.etaMin) ? { etaMin: cur.etaMin, estimated: cur.estimated === true } : {}),
+        ...(cur && Number.isFinite(cur.etaMin) ? { etaMin: cur.etaMin, etaTo: cur.etaTo ?? null, estimated: cur.estimated === true } : {}),
         distanceKm: threat && !threat.inRegion ? threat.distanceKm : null,
         direction: threat?.direction ?? '',
         locality: threat?.locality ?? '',
@@ -978,14 +994,13 @@ export function formatAlertNotification({ region, active, level, previousLevel, 
   return lines.join('\n');
 }
 
-// "підліт ≈ 9 хв", and "(оцінка)" when it was worked out from where the
-// target probably is by now and not from its last reported position.
-const etaNote = ({ etaMin, estimated }) => {
-  const eta = formatEta(etaMin);
-  return eta ? ` · підліт ${eta}${estimated ? ' (оцінка)' : ''}` : '';
+const etaNote = (event) => {
+  const eta = formatEtaTo(event);
+  return eta ? ` · ${eta}` : '';
 };
 
-const threatWhere = ({ stage, threat, etaMin, estimated }) => {
+const threatWhere = (event) => {
+  const { stage, threat } = event;
   // An area-only target has an oblast and nothing else — no "над", no "~N км".
   // The oblast name is nominative, so it can't follow "на"; it stands alone.
   if (stage === 'area') return `${threat.sourceRegion || threat.locality || 'область'} · точне місце невідоме`;
@@ -995,13 +1010,13 @@ const threatWhere = ({ stage, threat, etaMin, estimated }) => {
   if (stage === 'dest') return heading || 'курсом на регіон';
   if (stage === 'in') {
     if (heading) return heading;
-    if (!threat.locality) return 'у регіоні';
-    return threat.approx ? `у районі ${threat.locality}` : `над ${threat.locality}`;
+    const place = !threat.locality ? 'у регіоні' : threat.approx ? `у районі ${threat.locality}` : `над ${threat.locality}`;
+    return `${place}${etaNote(event)}`;
   }
   const dir = threat.direction ? ` на ${threat.direction}` : '';
   const course = !heading && threat.headingWord ? `, курс ${threat.headingWord}` : '';
   const place = heading ? ` · ${heading}` : threat.locality ? ` · ${threat.locality}` : '';
-  return `${formatDistance(threat.distanceKm, threat.uncertaintyKm)}${dir}${course}${place}${etaNote({ etaMin, estimated })}`;
+  return `${formatDistance(threat.distanceKm, threat.uncertaintyKm)}${dir}${course}${place}${etaNote(event)}`;
 };
 // threatWhere builds from feed strings (locality); escaped at the one place it is used.
 
@@ -1019,7 +1034,7 @@ const STAGE_LEAD = { far: 'на курсі, ще далеко:', near: 'набл
 // announced from far enough for the claim to matter, and the wording of the
 // others stays as subscribers know it.
 const courseUnknown = (threat) =>
-  threat.type === 'ballistic' &&
+  isFastMissile(threat) &&
   !threat.destination && !threat.inRegion && !threat.headingWord && !Number.isFinite(threat.heading);
 const stageLead = ({ stage, threat }) =>
   ((stage === 'near' || stage === 'far') && courseUnknown(threat) ? 'курс невідомий:' : STAGE_LEAD[stage]);

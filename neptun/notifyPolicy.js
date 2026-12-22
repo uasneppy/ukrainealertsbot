@@ -8,6 +8,7 @@
  */
 
 import { b, i, esc } from './telegramFormat.js';
+import { isFastMissile } from './weapons.js';
 import { PRIORITY } from '../telegramSender.js';
 
 const MODE_RANK = { calm: 1, standard: 2, max: 3 };
@@ -73,11 +74,14 @@ export function eventPriority(category, kind = null) {
   return category === 'ballistic' || category === 'mig31k' ? PRIORITY.alert : PRIORITY.event;
 }
 
+/** The type to time and queue by: a «Циркон» is a `missile` that arrives like ballistics. */
+const paceOf = (threat) => (isFastMissile(threat) ? 'ballistic' : threat?.type);
+
 /** One message, several targets: it stays news as long as any of them is. */
 export function ttlForEvents(events, overrideMs = undefined) {
   if (Number.isFinite(overrideMs)) return overrideMs > 0 ? overrideMs : null;
   let ttl = 0;
-  for (const event of events ?? []) ttl = Math.max(ttl, threatTtlMs(event?.threat?.type));
+  for (const event of events ?? []) ttl = Math.max(ttl, threatTtlMs(paceOf(event?.threat)));
   return ttl || DEFAULT_TTL_MS;
 }
 
@@ -90,7 +94,7 @@ const STAGE_URGENCY = { in: 0, dest: 10, near: 20, area: 60, far: 70 };
  * region, heading for it, minutes away, far.
  */
 export function threatUrgency(event) {
-  const type = TYPE_URGENCY[event?.threat?.type] ?? 500;
+  const type = TYPE_URGENCY[paceOf(event?.threat)] ?? 500;
   const stage = STAGE_URGENCY[event?.stage] ?? 60;
   const eta = Number.isFinite(event?.etaMin) ? Math.min(Math.max(Math.round(event.etaMin), 0), 25) : 0;
   return type + stage + (event?.stage === 'near' || event?.stage === 'far' ? eta : 0);
