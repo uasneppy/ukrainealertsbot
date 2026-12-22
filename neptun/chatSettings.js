@@ -35,19 +35,19 @@ export const NOTIFY_CATEGORIES = Object.freeze([
   // be woken only for red can turn it off. Red, a level rising to red, and
   // the відбій of an alert that reached red always go out under 'alert'.
   { key: 'yellow',    emoji: '🟡', label: 'Жовтий рівень',         hint: 'тривоги через дронову загрозу; вимкніть, щоб отримувати лише червоний рівень' },
-  { key: 'targets',   emoji: '🚀', label: 'Цілі поблизу',          hint: 'ракети та КАБи, що наближаються до регіону' },
+  { key: 'targets',   emoji: '🚀', label: 'Цілі поблизу',          hint: 'ракети та КАБи, що наближаються до регіону, зокрема «Бандеролі»' },
   // Off unless asked for: on a bad night there are dozens of Shaheds, and a
   // push for each would get the whole bot muted — alerts included.
   { key: 'drones',    emoji: '🛸', label: 'Дрони поруч',           hint: 'ударні БпЛА біля міста або на підльоті до області; одним повідомленням на кілька цілей', defaultOff: true },
-  { key: 'ballistic', emoji: '💥', label: 'Балістика',             hint: 'загроза або пуск балістики' },
+  { key: 'ballistic', emoji: '💥', label: 'Балістика',             hint: 'загроза, пуск і відбій загрози; також «Циркони» та «Онікси»' },
   { key: 'mig31k',    emoji: '🛩', label: 'МіГ-31К / «Кинджал»',   hint: 'зліт носіїв і пуски' },
-  { key: 'strategic', emoji: '✈️', label: 'Стратегічна авіація',   hint: 'зліт Ту-95/Ту-160 і пуски крилатих ракет' },
+  { key: 'strategic', emoji: '✈️', label: 'Стратегічна авіація',   hint: 'підготовка, зліт Ту-95/Ту-160/Ту-22М3, пуски Х-101 і Х-22/Х-32, крилаті ракети в повітрі' },
   { key: 'kalibr',    emoji: '🚢', label: '«Калібри»',             hint: 'носії в морі та пуски' },
   { key: 'uav',       emoji: '🛵', label: 'Пуски БпЛА',            hint: 'старт ударних дронів і їх кількість' },
   // Not a kind of message but how one arrives: a launch count at 2 a.m. is
   // news for the morning, not a reason to wake. On by default; tonight's
   // alerts and targets still ring — only the launch counts go quiet.
-  { key: 'nightSilent', emoji: '🌙', label: 'Тихо вночі',          hint: 'уночі пуски БпЛА приходять без звуку; тривоги й цілі — як завжди' },
+  { key: 'nightSilent', emoji: '🌙', label: 'Тихо вночі',          hint: 'уночі пуски БпЛА, ознаки підготовки та відбій загрози приходять без звуку; тривоги й цілі — як завжди' },
 ]);
 
 const CATEGORY_KEYS = new Set(NOTIFY_CATEGORIES.map((c) => c.key));

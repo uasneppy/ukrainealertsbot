@@ -180,6 +180,21 @@ export function subscribedChats() {
 }
 
 /**
+ * Every chat with the regions it follows — what an event needs to know whose
+ * city it names.
+ *
+ * @returns {Array<{ chatId: string, regions: object[] }>}
+ */
+export function subscriptionsByChat() {
+  return [..._chats]
+    .filter(([, subs]) => subs.size > 0)
+    .map(([chatId, subs]) => ({
+      chatId,
+      regions: [...subs.values()].map((sub) => resolveRegion(sub.query)).filter(Boolean),
+    }));
+}
+
+/**
  * Every distinct region anyone subscribes to, with its subscriber chat ids.
  * The watcher evaluates each region once regardless of subscriber count.
  *

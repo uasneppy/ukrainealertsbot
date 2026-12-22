@@ -176,20 +176,20 @@ export const EVENT_KINDS = Object.freeze({
   cruise_threat:     { category: 'strategic', emoji: '⚠️', title: 'Загроза пусків крилатих ракет' },
   cruise_launch:     { category: 'strategic', emoji: '🚀', title: 'Пуски крилатих ракет' },
   cruise_inbound:    { category: 'strategic', emoji: '🚀', title: 'Крилаті ракети в повітряному просторі України' },
-  kh22_launch:       { category: 'strategic', emoji: '🚀', title: 'Ракети Х-22/Х-32' },
+  kh22_launch:       { category: 'strategic', emoji: '🚀', title: 'Пуск ракет Х-22/Х-32', inFlight: 'Ракети Х-22/Х-32 у повітрі' },
   kalibr_carriers:   { category: 'kalibr',    emoji: '🚢', title: 'Носії «Калібрів» у морі' },
   kalibr_launch:     { category: 'kalibr',    emoji: '🚀', title: 'Пуски «Калібрів»' },
   mig31k_takeoff:    { category: 'mig31k',    emoji: '🛩', title: 'Зліт МіГ-31К — загроза «Кинджалів»' },
   kinzhal_launch:    { category: 'mig31k',    emoji: '💥', title: 'Пуск «Кинджалів»' },
   mig31k_over:       { category: 'mig31k',    emoji: '🟢', title: 'Відбій загрози «Кинджалів»' },
   ballistic_threat:  { category: 'ballistic', emoji: '⚠️', title: 'Загроза балістики' },
-  ballistic_launch:  { category: 'ballistic', emoji: '💥', title: 'Пуск балістики' },
+  ballistic_launch:  { category: 'ballistic', emoji: '💥', title: 'Пуск балістики', inFlight: 'Балістика' },
   zircon_threat:     { category: 'ballistic', emoji: '⚠️', title: 'Загроза «Цирконів» / «Оніксів»' },
-  zircon_launch:     { category: 'ballistic', emoji: '💥', title: 'Ракети «Циркон» / «Онікс»' },
+  zircon_launch:     { category: 'ballistic', emoji: '💥', title: 'Пуск «Циркон» / «Онікс»', inFlight: '«Циркон» / «Онікс» у повітрі' },
   ballistic_over:    { category: 'ballistic', emoji: '🟢', title: 'Відбій загрози балістики' },
   // A missile on one named city. Never nationwide: it goes to the chats of
   // that city and its oblast (see eventWatcher.js).
-  missile_local:     { category: 'targets',   emoji: '🚀', title: 'Ракета у вашому напрямку' },
+  missile_local:     { category: 'targets',   emoji: '🚀', title: 'Ракета' },
   uav_launch:        { category: 'uav',       emoji: '🛵', title: 'Пуски ударних БпЛА' },
 });
 
@@ -544,21 +544,40 @@ export function quoteMessage(text, maxLen = 280) {
   return `${cut.trimEnd()}…`;
 }
 
+/** Older than this, a post is no longer "just now" and says so. */
+const AGE_NOTE_MS = 3 * 60_000;
+
 /**
- * Ukrainian text for one nationwide event. The channel's own words are quoted
- * because they carry the specifics (which airfield, how many) that a template
- * cannot, and the source is named so nobody has to take the bot's word for it.
+ * Ukrainian text for one event. The channel's own words are quoted because
+ * they carry the specifics (which airfield, how many) that a template cannot,
+ * and the source is named so nobody has to take the bot's word for it.
+ *
+ * @param {object} event        from eventWatcher
+ * @param {string} [event.note] the channel's sentence with the time it expects
+ * @param {number} [event.ageMs] how old the post was when it was read — a
+ *   launch announced after a restart may be ten minutes old, and must say so
  */
-export function formatEventNotification({ kind, count = null, quote = '', channel = '', date = null }) {
+export function formatEventNotification({ kind, count = null, quote = '', channel = '', date = null, track = false, note = '', ageMs = null }) {
   const meta = EVENT_KINDS[kind] ?? { emoji: '📡', title: kind };
+  const title = track && meta.inFlight ? meta.inFlight : meta.title;
   const headCount = count != null ? (kind === 'uav_launch' ? ` — ≈${count}` : ` (×${count})`) : '';
-  const lines = [`${meta.emoji} ${b(meta.title)}${esc(headCount)}`];
+  const lines = [`${meta.emoji} ${b(title)}${esc(headCount)}`];
   if (quote) {
     lines.push('');
     lines.push(i(`«${quote}»`));
   }
+  if (note) {
+    lines.push('');
+    lines.push(`🕒 ${esc(note)}`);
+  }
+  if (CLOSES[kind]) {
+    // The siren has its own відбій. People leave shelters on this word.
+    lines.push('');
+    lines.push(i('Якщо у вас ще триває тривога, залишайтеся в укритті до її відбою.'));
+  }
   const time = date ? fmtTime(date) : '';
-  const source = [channel, time].filter(Boolean).join(' · ');
+  const age = time && ageMs >= AGE_NOTE_MS ? ` (${Math.round(ageMs / 60_000)} хв тому)` : '';
+  const source = [channel, `${time}${age}`].filter(Boolean).join(' · ');
   if (source) {
     lines.push('');
     lines.push(`📡 ${esc(source)}`);

@@ -44,6 +44,7 @@ import {
   listSubscriptions,
   subscribedRegions,
   subscribedChats,
+  subscriptionsByChat,
   migrateChat,
   getSubscriptionsFile,
   MAX_PER_CHAT,
@@ -57,7 +58,7 @@ import {
   isSuperseded,
   formatCatchUp,
   createCatchUpGate,
-  quietAtNight,
+  eventPriority,
   alertRoute,
   advisoryRoute,
   threatRoute,
@@ -65,9 +66,10 @@ import {
 
 // Category routing lives with the rest of the notification policy (the replay
 // tool needs it without starting a bot); re-exported for the tests here.
-export { alertRoute, advisoryRoute, threatRoute };
+export { alertRoute, advisoryRoute, threatRoute, eventPriority };
 import { createEventWatcher, DEFAULT_EVENT_CHANNELS } from './neptun/eventWatcher.js';
-import { formatEventNotification } from './neptun/eventDetector.js';
+import { createEventFanout } from './neptun/eventFanout.js';
+import { loadEventState, recordEventState, flushEventState, getEventState } from './neptun/eventState.js';
 import { createEventClassifierFromEnv } from './neptun/eventClassifier.js';
 import { createNightLog } from './neptun/nightLog.js';
 import { mentionedRegions } from './neptun/regionMentions.js';
@@ -611,15 +613,6 @@ export function formatSubscriptionList(subs) {
 }
 
 /**
- * Queue priority for a nationwide event. A ballistic or «Кинджал» launch is
- * minutes from impact and goes ahead of everything but live targets; launch
- * counts and aviation take-offs can wait behind alerts.
- */
-export function eventPriority(category) {
-  return category === 'ballistic' || category === 'mig31k' ? PRIORITY.alert : PRIORITY.event;
-}
-
-/**
  * Parses a comma list env var for channels/types. Unset or empty → default
  * (docker compose passes "" for an unset variable, which must not disable
  * anything); "none"/"off" → disabled (empty list); otherwise the list.
@@ -968,25 +961,16 @@ if (token && !isTestEnv) {
         ...(numEnv('EVENT_POLL_MS') !== undefined ? { intervalMs: numEnv('EVENT_POLL_MS') } : {}),
         ...(numEnv('EVENT_COOLDOWN_MS') !== undefined ? { cooldownMs: numEnv('EVENT_COOLDOWN_MS') } : {}),
         ...(numEnv('EVENT_UAV_COOLDOWN_MS') !== undefined ? { uavCooldownMs: numEnv('EVENT_UAV_COOLDOWN_MS') } : {}),
-        notify: (event) => {
-          const text = formatEventNotification(event);
-          chatNotifier.deliver({
-            category: event.category,
-            key: event.kind,
-            text,
-            chatIds: subscribedChats(),
-            // A new wave is news even inside the repeat window: the watcher
-            // told it apart by content, not by the clock.
-            fresh: event.wave === true,
-            // Launch counts can wait for the morning; in the calm mode so can
-            // carriers taking off. Ballistics and MiG-31K never.
-            render: (chatId) => ({
-              text,
-              sendOpts: { quietAtNight: quietAtNight(event.category, getChatMode(chatId)) },
-            }),
-            sendOpts: { priority: eventPriority(event.category) },
-          });
-        },
+        // What was read and told before a restart, so a launch posted while the
+        // bot was down is announced and nothing is said twice.
+        initialState: getEventState,
+        onState: recordEventState,
+        // Nationwide to everyone, a missile over one region to its chats.
+        notify: createEventFanout({
+          chatNotifier,
+          subscriptions: subscriptionsByChat,
+          getMode: getChatMode,
+        }),
       });
 
   // Channels NEPTUN does not aggregate, read through their t.me preview for
@@ -1029,6 +1013,8 @@ if (token && !isTestEnv) {
       const [, alertState] = await Promise.all([
         loadSubscriptions(),
         loadAlertState(),
+        // eventWatcher reads it at its first poll.
+        loadEventState(),
         loadChatSettings(),
         nightLog.load(),
       ]);
@@ -1614,7 +1600,7 @@ if (token && !isTestEnv) {
     clearTimeout(outboxTimer);
     await writeOutbox();
     // Let any queued subscription/state write land before the process goes away.
-    await Promise.all([flushSubscriptions(), flushAlertState(), flushChatSettings(), nightLog.flush(), recorder?.flush()]);
+    await Promise.all([flushSubscriptions(), flushAlertState(), flushEventState(), flushChatSettings(), nightLog.flush(), recorder?.flush()]);
     await closeBrowser();
     console.log('[shutdown] Done');
     process.exit(0);
