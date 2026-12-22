@@ -29,6 +29,7 @@ import {
   CALLBACK_MODE,
 } from './neptun/keyboards.js';
 import { buildRegionStatus, formatRegionReport, fmtKyivTime } from './neptun/regionContext.js';
+import { buildEtaBoard, formatEtaBoard, postsForRegion } from './neptun/etaBoard.js';
 import { getOrLaunchBrowser, closeBrowser } from './neptun/browser.js';
 import { renderNeptunMap, buildNationalReport, renderQueueStats } from './neptun/mapRenderer.js';
 import { describeDataTime } from './neptun/mapScene.js';
@@ -43,7 +44,6 @@ import {
   unsubscribe,
   listSubscriptions,
   subscribedRegions,
-  subscribedChats,
   subscriptionsByChat,
   migrateChat,
   getSubscriptionsFile,
@@ -396,6 +396,43 @@ async function sendRegionMap(botInstance, chatId, region) {
   }
 }
 
+// ── «Що летить» / «підліт київ» ───────────────────────────────────────────────
+
+const ETA_FAILED = 'Не вдалося отримати дані про цілі. Це не означає, що їх немає — орієнтуйтеся на офіційну тривогу.';
+
+/** The chat's own regions are answered first; more than a few is a wall of text. */
+const ETA_OWN_REGIONS = 3;
+
+/**
+ * Text, not a picture: it is asked mid-raid, and a render takes seconds that a
+ * ballistic missile does not leave.
+ * @param {Array} [posts]  what the channels last reported (eventWatcher.recent())
+ */
+async function sendEta(botInstance, chatId, region, posts = []) {
+  botInstance.sendChatAction(chatId, 'typing').catch(() => {});
+  const [snap, geo] = await Promise.all([
+    getNeptunMapData(),
+    // Boundaries only place oblasts; a city, or the whole country, does without.
+    getGeoData().catch((err) => {
+      console.error('[eta] boundaries unavailable:', err?.message ?? err);
+      return {};
+    }),
+  ]);
+  const own = region ? [] : (subscriptionsByChat().find((c) => c.chatId === String(chatId))?.regions ?? []);
+  const board = buildEtaBoard({
+    threats: snap.threats,
+    geo,
+    now: Date.now() - (snap.skewMs ?? 0),
+    region,
+    own: own.slice(0, ETA_OWN_REGIONS),
+  });
+  const alertLine = region
+    ? formatSubscribeStatus(buildRegionStatus({ region, threats: snap.threats, alerts: snap.alerts, geo }))
+    : '';
+  const text = formatEtaBoard(board, { alertLine, data: dataTimeOf(snap), recent: postsForRegion(posts, region) });
+  await botInstance.sendMessage(chatId, text, htmlOpts());
+}
+
 // ── Night digest ──────────────────────────────────────────────────────────────
 // Claude reads the night's posts for the region — the phrasing a regex can't
 // ("наче мінус", "далі на центр"). The answer is reused only while nothing
@@ -524,11 +561,14 @@ export function formatHelp() {
     b('Напиши в чат:'),
     `  • ${b('тривога')} — мапа загроз України`,
     `  • ${b('київ')} або ${b('тривога харків')} — мапа регіону`,
+    `  • ${b('що летить')} — ракети в повітрі й час до міст`,
+    `  • ${b('підліт київ')} — що летить на місто і за скільки буде`,
     `  • ${b('чому тривога')} — що пишуть канали моніторингу`,
     `  • ${b('що за ніч київ')} — підсумок ночі`,
     '',
     b('Команди:'),
     `  • /map ${esc('<регіон>')} — мапа`,
+    `  • /eta ${esc('<місто>')} — підліт ракет`,
     `  • /subscribe ${esc('<регіон>')} — тривога й відбій (жовтий і червоний рівні), цілі поблизу`,
     '  • /settings — що саме надсилати',
     `  • /night ${esc('<регіон>')} — підсумок ночі`,
@@ -1083,6 +1123,17 @@ if (token && !isTestEnv) {
     const slotKey = `${chatId}:${cooldownKey}`;
     if (!kind || isOnCooldown(slotKey)) return;
 
+    if (kind === 'eta') {
+      try {
+        await sendEta(bot, chatId, focusRegion, eventWatcher?.recent());
+      } catch (error) {
+        console.error('Failed to send arrival times:', error);
+        clearCooldown(slotKey);
+        await bot.sendMessage(chatId, ETA_FAILED);
+      }
+      return;
+    }
+
     if (kind === 'region-night') {
       try {
         await sendNightDigest(bot, chatId, focusRegion);
@@ -1210,6 +1261,23 @@ if (token && !isTestEnv) {
     } catch (error) {
       console.error('Failed to send NEPTUN map (/map):', error);
       await bot.sendMessage(chatId, 'Не вдалося побудувати мапу загроз. Спробуй пізніше.');
+    }
+  });
+
+  // ── /eta [місто] — missiles in the air and when they arrive ────────────────
+  bot.onText(/^\/eta(?:@\S+)?(?:\s+(.+))?$/, async (msg, match) => {
+    const chatId = msg.chat.id;
+    const regionArg = match?.[1]?.trim();
+    const region = regionArg ? resolveRegion(regionArg) : null;
+    try {
+      if (regionArg && !region) {
+        await bot.sendMessage(chatId, `❓ Не вдалося розпізнати регіон «${esc(regionArg)}».`, htmlOpts());
+        return;
+      }
+      await sendEta(bot, chatId, region?.kind === 'country' ? null : region, eventWatcher?.recent());
+    } catch (error) {
+      console.error('Failed to send arrival times (/eta):', error);
+      await bot.sendMessage(chatId, ETA_FAILED).catch(() => {});
     }
   });
 

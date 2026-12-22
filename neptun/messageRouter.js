@@ -15,6 +15,7 @@
  *   "чому тривога"                       → channel summary
  *   "тривога"                            → national map
  *   "що за ніч київ" / "ніч харків"      → region night digest
+ *   "що летить" / "ракети?" / "підліт київ" → what is in the air, and when it arrives
  *
  * The bare-region forms use resolveRegionStrict, which fires only when the
  * whole message is a region — so "їду в київ" or "харків тримайся" (a city
@@ -36,12 +37,55 @@ const NIGHT_FILLER_RE = /(?<![а-яґєіїa-z])(?:що|було|там|як|п�
 // happen to start with one are still rejected by the strict region match.
 const REQUEST_PREFIX_RE = /^\s*(?:покажи|показати|карта|карту|мапа|мапу|дай)\s+/u;
 
+// ── "що летить", "підліт київ" ──
+// Asked in the middle of a raid, so the forms are the short ones people type.
+// Strict in the same way as a bare region: once the question and the filler
+// words are taken off, what is left must be nothing or exactly a region —
+// "коли прилетить твій літак" is not about missiles.
+const MISSILE_NOUN = String.raw`(?:ракет[аиу]?|ракетах|балістик[аиу]|балістиці|калібри?|калібрах|кинджал[аи]?|шахед[аи]?|пуски|пусках)`;
+const ETA_FILLER = String.raw`(?:зараз|там|ще|вже|уже|щось|чи|є|взагалі|бот)`;
+const ETA_ASK_RES = [
+  // «що летить», «куди летять ракети», «що зараз летить на …»
+  new RegExp(String.raw`^(?:що|шо|хто|куди|звідки|скільки)\s+(?:${ETA_FILLER}\s+)*(?:${MISSILE_NOUN}\s+)?(?:летить|летять)(?:\s+${MISSILE_NOUN})?(?=\s|$)`, 'u'),
+  // «підліт», «час підльоту»
+  /^(?:час\s+)?(?:підліт|підльот|підльоту|подлет|подлёт)(?=\s|$)/u,
+  // «коли прилетить», «через скільки буде в …», «скільки летіти до …»
+  /^(?:коли|через\s+скільки)\s+(?:прилетить|долетить|підлетить)(?=\s|$)/u,
+  /^(?:скільки|як\s+довго)\s+(?:ще\s+)?летіти(?=\s|$)/u,
+  /^(?:коли|через\s+скільки)\s+буде(?=\s+(?:в|у|на)\s)/u,
+  // «де ракети», «що по ракетах», «є пуски»
+  new RegExp(String.raw`^(?:де|що\s+(?:по|з)|шо\s+по|чи\s+є|є)\s+(?:${ETA_FILLER}\s+)*${MISSILE_NOUN}(?=\s|$)`, 'u'),
+];
+// A bare noun is a question only without an exclamation mark: «Балістика!» in
+// a group is a warning to the others, not something to answer.
+const ETA_NOUN_RE = /^(?:ракети|ракета|балістика|калібри)(?=\s|$)/u;
+const US_RE = /^(?:на|до|в|у|по|над)?\s*(?:нас|нам|сюди|україн[іуи])$/u;
+
+/** @returns {{ region: object|null } | null} null when the message asks something else */
+function parseEtaQuestion(text) {
+  const norm = text.replace(/[?!.,…]+/gu, ' ').replace(/\s+/gu, ' ').trim();
+  let match = null;
+  for (const re of ETA_ASK_RES) if ((match = norm.match(re))) break;
+  const whenOnly = match && /буде$/u.test(match[0]);
+  if (!match && !text.includes('!')) match = norm.match(ETA_NOUN_RE);
+  if (!match) return null;
+  const rest = norm
+    .slice(match[0].length)
+    .split(' ')
+    .filter((word) => word && !new RegExp(`^${ETA_FILLER}$`, 'u').test(word))
+    .join(' ')
+    .replace(/^(?:до|на|в|у|по|над)\s+/u, '');
+  if (!rest || US_RE.test(rest)) return whenOnly && !rest ? null : { region: null };
+  const region = nonCountry(resolveRegionStrict(rest));
+  return region ? { region } : null;
+}
+
 const nonCountry = (region) => (region && region.kind !== 'country' ? region : null);
 
 /**
  * @param {string} rawText
  * @returns {{
- *   kind: 'region-why'|'channel-why'|'region-map'|'national-map'|'region-night'|null,
+ *   kind: 'region-why'|'channel-why'|'region-map'|'national-map'|'region-night'|'eta'|null,
  *   region: object|null,
  *   cooldownKey: string|null,
  * }}
@@ -55,6 +99,10 @@ export function routeMessage(rawText) {
   if (text.startsWith('/')) return none;
 
   const why = WHY_RE.test(text);
+
+  // Before the rest: "ракети на київ" is about the missiles, not a map.
+  const eta = why ? null : parseEtaQuestion(text.trim());
+  if (eta) return { kind: 'eta', region: eta.region, cooldownKey: `eta:${eta.region?.cacheKey ?? 'all'}` };
 
   // 0) A night question about a region: "що за ніч у києві", "ніч харків",
   //    "київ вночі". Strict, like the bare-region form — the leftover after

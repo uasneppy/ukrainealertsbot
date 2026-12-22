@@ -74,9 +74,9 @@ const CITY_DEFS = [
   { name: 'Запоріжжя', lat: 47.8388, lon: 35.1396, radiusKm: 55, oblastGeoKey: 'запорізька', raionKey: 'запорізький', prefixes: ['запоріж', 'запорож'] },
   { name: 'Львів', lat: 49.8397, lon: 24.0297, radiusKm: 50, oblastGeoKey: 'львівська', raionKey: 'львівський', prefixes: ['львів', 'львов'] },
   { name: 'Миколаїв', lat: 46.975, lon: 31.9946, radiusKm: 50, oblastGeoKey: 'миколаївська', raionKey: 'миколаївський', prefixes: ['миколаїв', 'миколаєв', 'николаев'] },
-  { name: 'Маріуполь', lat: 47.0971, lon: 37.5434, radiusKm: 50, oblastGeoKey: 'донецька', raionKey: 'маріупольський', prefixes: ['маріупол', 'мариупол'] },
-  { name: 'Донецьк', lat: 48.0159, lon: 37.8028, radiusKm: 50, oblastGeoKey: 'донецька', raionKey: 'донецький', prefixes: ['донецьк', 'донецк'] },
-  { name: 'Луганськ', lat: 48.574, lon: 39.3078, radiusKm: 50, oblastGeoKey: 'луганська', raionKey: 'луганський', prefixes: ['луганськ', 'луганск'] },
+  { name: 'Маріуполь', minor: true, lat: 47.0971, lon: 37.5434, radiusKm: 50, oblastGeoKey: 'донецька', raionKey: 'маріупольський', prefixes: ['маріупол', 'мариупол'] },
+  { name: 'Донецьк', minor: true, lat: 48.0159, lon: 37.8028, radiusKm: 50, oblastGeoKey: 'донецька', raionKey: 'донецький', prefixes: ['донецьк', 'донецк'] },
+  { name: 'Луганськ', minor: true, lat: 48.574, lon: 39.3078, radiusKm: 50, oblastGeoKey: 'луганська', raionKey: 'луганський', prefixes: ['луганськ', 'луганск'] },
   { name: 'Херсон', lat: 46.6354, lon: 32.6169, radiusKm: 50, oblastGeoKey: 'херсонська', raionKey: 'херсонський', prefixes: ['херсон'] },
   { name: 'Полтава', lat: 49.5883, lon: 34.5514, radiusKm: 50, oblastGeoKey: 'полтавська', raionKey: 'полтавський', prefixes: ['полтав'] },
   { name: 'Суми', lat: 50.9077, lon: 34.7981, radiusKm: 50, oblastGeoKey: 'сумська', raionKey: 'сумський', prefixes: ['суми', 'сумах'] },
@@ -95,9 +95,16 @@ const CITY_DEFS = [
   { name: 'Кривий Ріг', lat: 47.9105, lon: 33.3918, radiusKm: 45, oblastGeoKey: 'дніпропетровська', raionKey: 'криворізький', prefixes: ['кривий ріг', 'кривому роз', 'кривого рог', 'криворіж', 'кривой рог'] },
   { name: 'Кременчук', lat: 49.067, lon: 33.4204, radiusKm: 45, oblastGeoKey: 'полтавська', raionKey: 'кременчуцький', prefixes: ['кременчук', 'кременчуц', 'кременчуг'] },
   { name: 'Біла Церква', lat: 49.7956, lon: 30.131, radiusKm: 45, oblastGeoKey: 'київська', raionKey: 'білоцерківський', prefixes: ['біла церк', 'білій церк', 'білоцерків', 'белая церк'] },
-  { name: 'Севастополь', lat: 44.6166, lon: 33.5254, radiusKm: 45, oblastGeoKey: 'севастополь', raionKey: null, alertKey: 'севастополь', prefixes: ['севастопол'] },
-  { name: 'Сімферополь', lat: 44.9521, lon: 34.1024, radiusKm: 45, oblastGeoKey: 'автономна республіка крим', raionKey: 'сімферопольський', prefixes: ['сімферопол', 'симферопол'] },
+  { name: 'Севастополь', minor: true, lat: 44.6166, lon: 33.5254, radiusKm: 45, oblastGeoKey: 'севастополь', raionKey: null, alertKey: 'севастополь', prefixes: ['севастопол'] },
+  { name: 'Сімферополь', minor: true, lat: 44.9521, lon: 34.1024, radiusKm: 45, oblastGeoKey: 'автономна республіка крим', raionKey: 'сімферопольський', prefixes: ['сімферопол', 'симферопол'] },
 ].map((c) => ({ kind: 'city', ...c }));
+
+/**
+ * Cities an arrival board gives times for: big enough for everyone to place on
+ * the map. `minor` marks the rest — a town beside a big city would only repeat
+ * its time — and cities no missile fired at Ukraine is flying to.
+ */
+export const ETA_CITIES = CITY_DEFS.filter((c) => !c.minor);
 
 const COUNTRY_DEF = { kind: 'country', prefixes: ['україн', 'украин', 'вся країна', 'всій країні'] };
 

@@ -106,6 +106,26 @@ export const DEFAULT_OFFICIAL_CHANNELS = ['@kpszsu'];
  */
 export const DEFAULT_ASSERTION_MS = 30 * 60 * 1000;
 
+const MIN_MS = 60_000;
+/**
+ * How long a report says something about what is in the air now, for whoever
+ * asks (`recent()`). A ballistic missile lands within ten minutes of its
+ * launch; a cruise missile can be up for an hour or two. Kinds not listed are
+ * not missiles in the air.
+ */
+const AIRBORNE_MS = {
+  strategic_takeoff: 90 * MIN_MS,
+  mig31k_takeoff: 60 * MIN_MS,
+  cruise_launch: 60 * MIN_MS,
+  kalibr_launch: 60 * MIN_MS,
+  cruise_inbound: 30 * MIN_MS,
+  missile_local: 10 * MIN_MS,
+  kh22_launch: 15 * MIN_MS,
+  kinzhal_launch: 15 * MIN_MS,
+  ballistic_launch: 10 * MIN_MS,
+  zircon_launch: 10 * MIN_MS,
+};
+
 /** A message older than this on a poll (after an outage) is history, not news. */
 export const DEFAULT_MAX_MESSAGE_AGE_MS = 15 * 60 * 1000;
 
@@ -154,6 +174,8 @@ export function createEventWatcher({
   // repeat window, which knows nothing about stand-downs.
   const rearmed = new Set();
   const official = new Set(officialChannels.map(directory.canonical));
+  // kind → the latest event of that kind in AIRBORNE_MS, for recent().
+  const airborne = new Map();
   let knownMigIds = new Set();
   let seeded = false;
   let migSeeded = false;
@@ -263,10 +285,17 @@ export function createEventWatcher({
       return false;
     }
     open.delete(over);
+    for (const kind of CLOSES[over]) airborne.delete(kind);
     for (const kind of CLOSES[over]) if (waves.delete(kind)) rearmed.add(kind);
     // Nobody was warned (muted feed, or a threat from before the bot knew):
     // an all-clear out of nowhere only puzzles.
     return entry.told;
+  }
+
+  function noteAirborne(event, t) {
+    if (!AIRBORNE_MS[event.kind]) return;
+    const postedAt = Date.parse(event.date ?? '');
+    airborne.set(event.kind, { ...event, at: Number.isFinite(postedAt) ? postedAt : t });
   }
 
   /** True when this very post, with its own clock time in it, was read before. */
@@ -409,6 +438,7 @@ export function createEventWatcher({
             const verdict = judgePost(event, m, t);
             if (!verdict) continue;
             const regions = [...regionsOf(kind, m.text)];
+            noteAirborne({ kind, quote: quoteMessage(sentence ? sentence : m.text), channel: m.channel, date: m.date ?? null, regions }, t);
             // On its way somewhere nobody here has a name for: there is no one
             // to tell, and telling everyone is the flood this scope prevents.
             if (verdict.scope === 'regions' && !regions.length) continue;
@@ -459,6 +489,13 @@ export function createEventWatcher({
             // something to end; it never withdraws by itself.
             assertThreat(CLOSED_BY.mig31k_takeoff, 'neptun', t);
             open.get(CLOSED_BY.mig31k_takeoff).told = true;
+            noteAirborne({
+              kind: 'mig31k_takeoff',
+              quote: String(th.explanationShort ?? th.title ?? '').trim() || EVENT_KINDS.mig31k_takeoff.title,
+              channel: 'NEPTUN',
+              date: th.confirmedAt ?? th.updatedAt ?? null,
+              regions: [],
+            }, t);
             announced.push({
               kind: 'mig31k_takeoff',
               category: EVENT_KINDS.mig31k_takeoff.category,
@@ -510,6 +547,14 @@ export function createEventWatcher({
 
   return {
     tick,
+    /**
+     * What the channels last reported in the air, newest first, one per kind,
+     * without what has landed or been called off since.
+     * @returns {Array<{ kind, quote, channel, date, regions, at }>}
+     */
+    recent: () => [...airborne.values()]
+      .filter((event) => now() - event.at < AIRBORNE_MS[event.kind])
+      .sort((a, b) => b.at - a.at),
     stats: () => ({
       ...stats,
       startedAt,
