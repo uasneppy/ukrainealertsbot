@@ -488,9 +488,7 @@ function judgeClause(s, { strict = false, far = false, concrete = false } = {}) 
     else if (moving) add('cruise_inbound', { track: true });
   }
 
-  // A launch beside «чисто», in a part of its own, is still a launch.
-  const cleared = CLEAR_RE.test(s) && !clausesOf(s).some((c) => !CLEAR_RE.test(c.text)
-    && (LAUNCH_RE.test(c.text) || MISSILE_OUT_RE.test(c.text) || COURSE_WORD_RE.test(c.text) || DESCENT_RE.test(c.text)));
+  const cleared = CLEAR_RE.test(s) && !clausesOf(s).some((c) => !CLEAR_RE.test(c.text) && stillReports(c.text));
 
   if (subj.ballistic && !subj.mig31k && !cleared) {
     // Any concrete report — a launch, a course, a "fast target" — is a launch;
@@ -535,6 +533,20 @@ function judgeClause(s, { strict = false, far = false, concrete = false } = {}) 
   // No count: «Іскандер-М — до 40 од» is a stock, not forty launches.
   if (bare) events.push({ kind: 'ballistic_launch', count: null, sentence: s, unsure: true });
   return events;
+}
+
+/**
+ * True when a part of a sentence reports by itself, whatever «чисто» says in
+ * another: a launch or a course, or ballistics with a place, a direction or the
+ * word «загроза». A missed launch costs more than a false one. «Було 3
+ * балістики на Київ» is what has been cleared, and a bare mention says nothing.
+ */
+function stillReports(part) {
+  if (WAS_RE.test(part)) return false;
+  if ([LAUNCH_RE, MISSILE_OUT_RE, COURSE_WORD_RE, DESCENT_RE].some((r) => r.test(part))) return true;
+  return SUBJECT.ballistic.test(part)
+    && ([THREAT_NOUN_RE, TO_CITY_RE, TO_OBLAST_RE, DIRECTION_RE, MOVE_RE].some((r) => r.test(part))
+      || mentionedRegions(part).size > 0);
 }
 
 /** A part of its own that says «пуски», after nothing but the word «загроза». */

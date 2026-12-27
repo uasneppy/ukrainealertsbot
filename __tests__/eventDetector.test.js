@@ -418,6 +418,25 @@ describe('reads the posts of 25–26 December right', () => {
     expect(kinds('Чисто балістична атака на Київ.')).toContain('ballistic_launch');
   });
 
+  it.each([
+    ['Балістика на Київ, по решті чисто.', 'ballistic_launch'],
+    ['Балістика на Харків, Київ чисто', 'ballistic_launch'],
+    ['2 балістики на Дніпро, по Запоріжжю чисто', 'ballistic_launch'],
+    ['Поки чисто, але загроза балістики зберігається.', 'ballistic_threat'],
+    ['Балістика на Харків! По Києву чисто.', 'ballistic_launch'],
+    ['Чисто балістична атака на Київ.', 'ballistic_launch'],
+    ['Чисто. Загроза балістики з Криму триває.', 'ballistic_threat'],
+  ])('«чисто» speaks only for its own clause: «%s» is %s', (text, kind) => {
+    expect(detectEvents(text).map((e) => e.kind)).toEqual([kind]);
+  });
+
+  it.each([
+    'По балістичних цілях чисто.', 'По балістиці чисто, відбою ще немає.', 'Балістика вже чисто',
+    'Було 3 балістики, зараз чисто.', 'Було 3 балістики на Київ, зараз чисто.',
+  ])('«%s» stays nothing, for the second reader too', (text) => {
+    expect(kinds(text)).toEqual([]);
+  });
+
   it('«Наближення Циркону» is a Zircon on its way, to both cities', () => {
     const [event, ...rest] = detectEvents('❗ Наближення Циркону Київ/Бровари.');
     expect(rest).toEqual([]);
