@@ -4,13 +4,14 @@
  * like "what flew over Kyiv tonight, and how many" can only be answered from
  * what the bot itself remembered as it went past.
  *
- * Two things are kept:
+ * Three things are kept:
  *   • tracks — every target id with its type, the largest `count` the
  *     feed gave it, and a thinned trail of positions, so a region can later
  *     ask "did this ever pass over me";
  *   • messages — every monitoring-channel post, with the regions it mentions
  *     (computed once, on the way in — scanning thousands of posts per query
- *     would be the expensive part).
+ *     would be the expensive part);
+ *   • launches — Kontur's drone launches, which leave its list after a while.
  *
  * Persisted to the data volume, debounced: a restart at 03:00 must not forget
  * the night, but rewriting a few megabytes on every change would be silly.
@@ -87,6 +88,7 @@ export function createNightLog({
 } = {}) {
   const tracks = new Map();   // id → track
   const messages = new Map(); // key → message
+  const launches = new Map(); // id → launch
   let dirty = false;
   let persistTimer = null;
   let writeChain = Promise.resolve();
@@ -110,6 +112,7 @@ export function createNightLog({
       version: FORMAT_VERSION,
       tracks: [...tracks.values()],
       messages: [...messages.values()],
+      launches: [...launches.values()],
     });
     const target = filePath();
     writeChain = writeChain
@@ -127,6 +130,7 @@ export function createNightLog({
     const cutoff = now() - retainMs;
     for (const [id, t] of tracks) if (t.lastAt < cutoff) tracks.delete(id);
     for (const [key, m] of messages) if (m.at < cutoff) messages.delete(key);
+    for (const [id, l] of launches) if (l.at < cutoff) launches.delete(id);
     if (messages.size > maxMessages) {
       // Oldest first — Map keeps insertion order and messages arrive in order.
       const excess = messages.size - maxMessages;
@@ -184,6 +188,30 @@ export function createNightLog({
       return changed;
     },
 
+    /** Records the drone launches among Kontur's facts; safe to call on every change. */
+    recordFacts(facts = [], at = now()) {
+      let changed = false;
+      const cutoff = now() - retainMs;
+      for (const f of facts) {
+        if (f?.kind !== 'uav_launch' || !f.id) continue;
+        const count = Number.isFinite(f.count) && f.count > 0 ? f.count : 1;
+        const launch = launches.get(f.id);
+        if (launch) {
+          // The first time stands: a launch whose time moved with later
+          // answers would slide into another wave and be counted apart.
+          if (count > launch.count) { launch.count = count; changed = true; }
+          continue;
+        }
+        const parsed = Date.parse(f.at ?? '');
+        const when = Number.isFinite(parsed) ? parsed : at;
+        if (when < cutoff) continue;
+        launches.set(f.id, { id: f.id, at: when, place: f.place ?? '', count });
+        changed = true;
+      }
+      if (changed) markDirty();
+      return changed;
+    },
+
     /** Records channel posts; duplicates (same channel, date, text) are ignored. */
     recordMessages(list = [], at = now()) {
       let added = 0;
@@ -217,6 +245,11 @@ export function createNightLog({
       return [...messages.values()].filter((m) => m.at >= since).sort((a, b) => b.at - a.at);
     },
 
+    /** Launches since `since`, newest first. */
+    launchesSince(since) {
+      return [...launches.values()].filter((l) => l.at >= since).sort((a, b) => b.at - a.at);
+    },
+
     size() {
       return { tracks: tracks.size, messages: messages.size };
     },
@@ -226,6 +259,7 @@ export function createNightLog({
         const data = JSON.parse(await fs.readFile(filePath(), 'utf8'));
         for (const t of data?.tracks ?? []) if (t?.id) tracks.set(t.id, t);
         for (const m of data?.messages ?? []) if (m?.text) messages.set(messageKey(m.channel, m.at, m.text), m);
+        for (const l of data?.launches ?? []) if (l?.id) launches.set(l.id, l);
         prune();
         log.log?.(`[night-log] Loaded ${tracks.size} track(s), ${messages.size} message(s)`);
       } catch (err) {

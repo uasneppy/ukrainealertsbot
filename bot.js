@@ -182,6 +182,7 @@ let eventChannelNames = DEFAULT_CHANNELS;
 async function getMapData() {
   const data = await liveSnapshot.get();
   nightLog.recordThreats(data.threats);
+  nightLog.recordFacts(data.facts);
   return data;
 }
 
@@ -1139,7 +1140,11 @@ if (token && !isTestEnv) {
           eventWatcher.tickFacts().catch((err) => console.error('[events] facts failed:', err?.message ?? err));
         }
         liveSnapshot.getOrNull()
-          .then((snap) => { if (snap) nightLog.recordThreats(snap.threats); })
+          .then((snap) => {
+            if (!snap) return;
+            nightLog.recordThreats(snap.threats);
+            nightLog.recordFacts(snap.facts);
+          })
           .catch((err) => console.error('[night-log] failed:', err?.message ?? err));
       });
       eventWatcher.start();

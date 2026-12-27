@@ -138,3 +138,61 @@ describe('createNightLog — persistence', () => {
     expect(log.size()).toEqual({ tracks: 0, messages: 0 });
   });
 });
+
+describe('createNightLog — Kontur launches', () => {
+  const launch = (id, extra = {}) => ({ id, kind: 'uav_launch', at: new Date(T0 - 60_000).toISOString(), place: 'Орел', count: 3, ...extra });
+
+  it('keeps one launch per id, with the largest count and the first time', () => {
+    const { log, advance } = make();
+    expect(log.recordFacts([launch('l1', { count: 1 })])).toBe(true);
+    advance(60_000);
+    expect(log.recordFacts([launch('l1', { count: 5, at: new Date(T0).toISOString() })])).toBe(true);
+    advance(60_000);
+    expect(log.recordFacts([launch('l1', { count: 3, at: new Date(T0 + 60_000).toISOString() })])).toBe(false);
+    expect(log.launchesSince(0)).toEqual([{ id: 'l1', at: T0 - 60_000, place: 'Орел', count: 5 }]);
+  });
+
+  it('counts a launch with no number as one, and lists the newest first', () => {
+    const { log } = make();
+    log.recordFacts([launch('older', { count: null }), launch('newer', { at: new Date(T0).toISOString() })]);
+    expect(log.launchesSince(0).map((l) => [l.id, l.count])).toEqual([['newer', 3], ['older', 1]]);
+    expect(log.launchesSince(T0).map((l) => l.id)).toEqual(['newer']);
+  });
+
+  it('keeps no ballistic alerts, and drops a launch older than the retention window', () => {
+    const { log, advance } = make({ retainMs: 60 * 60_000 });
+    log.recordFacts([
+      { id: 'b1', kind: 'ballistic_threat', at: new Date(T0).toISOString(), place: 'Крим', count: null },
+      launch('stale', { at: new Date(T0 - 2 * 60 * 60_000).toISOString() }),
+    ]);
+    expect(log.launchesSince(0)).toEqual([]);
+    log.recordFacts([launch('l1')]);
+    advance(2 * 60 * 60_000);
+    log.prune();
+    expect(log.launchesSince(0)).toEqual([]);
+  });
+
+  it('gives the launch back after a restart, and does not add it again', async () => {
+    const { log } = make();
+    log.recordFacts([launch('l1')]);
+    await log.flush();
+
+    const { log: reloaded } = make();
+    await reloaded.load();
+    expect(reloaded.launchesSince(0)).toEqual([{ id: 'l1', at: T0 - 60_000, place: 'Орел', count: 3 }]);
+    expect(reloaded.recordFacts([launch('l1')])).toBe(false);
+    expect(reloaded.launchesSince(0)).toHaveLength(1);
+  });
+
+  it('loads a file written before launches were kept', async () => {
+    await fs.writeFile(path.join(dir, 'nightLog.json'), JSON.stringify({
+      version: 1,
+      tracks: [{ id: 'a', type: 'uav', count: 1, firstAt: T0, lastAt: T0, samples: [[50, 30, T0]], localities: [] }],
+      messages: [{ channel: '@kpszsu', text: 'Пуски КР', at: T0, regions: [] }],
+    }), 'utf8');
+    const { log } = make();
+    await log.load();
+    expect(log.size()).toEqual({ tracks: 1, messages: 1 });
+    expect(log.launchesSince(0)).toEqual([]);
+  });
+});

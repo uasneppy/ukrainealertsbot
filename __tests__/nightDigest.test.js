@@ -19,7 +19,8 @@ const at = (h, m = 0) => Date.parse(`2026-09-04T${String(h).padStart(2, '0')}:${
 const track = (id, type, samples, extra = {}) => ({
   id, type, title: '', count: 1, firstAt: samples[0][2], lastAt: samples[samples.length - 1][2], samples, localities: [], advisory: false, ...extra,
 });
-const fakeLog = ({ tracks = [], messages = [] } = {}) => ({
+const fakeLog = ({ tracks = [], messages = [], launches = [] } = {}) => ({
+  launchesSince: (s) => launches.filter((l) => l.at >= s).sort((a, b) => b.at - a.at),
   tracksSince: (s) => tracks.filter((t) => t.lastAt >= s),
   messagesSince: (s) => messages.filter((m) => m.at >= s).sort((a, b) => b.at - a.at),
 });
@@ -114,6 +115,57 @@ describe('buildNightFacts', () => {
     });
     expect(nightFactsFingerprint(more)).not.toBe(a);
     expect(nightFactsFingerprint(buildNightFacts({ region: KYIV, log, geo: {}, eventChannels: new Set(['@kpszsu', '@rozvidkaneba']), now: NOW }))).toBe(a);
+  });
+});
+
+describe('Kontur launches', () => {
+  // UTC here is three hours behind the Kyiv times the text shows.
+  const launch = (id, time, place, count) => ({ id, at: time, place, count });
+  const launches = [launch('o', at(17, 10), 'Орел', 3), launch('b', at(17, 15), 'Брянськ', 5)];
+  const post = (text) => ({ channel: '@kpszsu', text, at: at(17, 12), regions: [] });
+  const factsFor = (contents) => buildNightFacts({ region: KYIV, log: fakeLog(contents), geo: {}, now: NOW });
+
+  it('adds up the sites of one wave', () => {
+    expect(factsFor({ launches }).uavLaunched).toBe(8);
+  });
+
+  it('takes the larger of the two sources in a wave, never their sum', () => {
+    expect(factsFor({ launches, messages: [post('Пуски 6 шахедів з Орла')] }).uavLaunched).toBe(8);
+    expect(factsFor({ launches, messages: [post('Пуск ~20 шахедів з Курська')] }).uavLaunched).toBe(20);
+  });
+
+  it('adds separate waves', () => {
+    expect(factsFor({ launches: [launches[0], launch('later', at(20), 'Орел', 4)] }).uavLaunched).toBe(7);
+  });
+
+  it('lists the launches for the digest, oldest first, before the posts, with the total', () => {
+    const text = describeNightFacts(factsFor({
+      launches: [launches[0], { ...launches[1], count: 1 }, launch('k', at(17, 20), 'Курськ', 4)],
+      messages: [{ channel: '@rozvidkaneba', text: 'Київщина: БпЛА курсом на Бровари', at: at(18), regions: ['o:київська'] }],
+    }));
+    expect(text).toContain([
+      'Пуски БпЛА за даними КОНТУР (ті самі пуски могли описати й канали):',
+      '• 20:10 Орел ×3',
+      '• 20:15 Брянськ',
+      '• 20:20 Курськ ×4',
+      'Разом пусків БпЛА: ≈8',
+      '',
+      'Повідомлення каналів, що згадують регіон',
+    ].join('\n'));
+  });
+
+  it('lists only the last 25 launches', () => {
+    const many = Array.from({ length: 30 }, (_, n) => launch(`m${n}`, at(17, n), `Пункт ${n}.`, 1));
+    const text = describeNightFacts(factsFor({ launches: many }));
+    expect(text).not.toContain('Пункт 4.');
+    expect(text).toContain('Пункт 5.');
+    expect(text).toContain('Пункт 29.');
+  });
+
+  it('changes the fingerprint when a launch comes in or grows', () => {
+    const print = (list) => nightFactsFingerprint(factsFor({ launches: list, messages: [post('Пуск ~20 шахедів з Курська')] }));
+    expect(print(launches)).not.toBe(print([launches[0]]));
+    expect(print([launches[0], { ...launches[1], count: 6 }])).not.toBe(print(launches));
   });
 });
 
