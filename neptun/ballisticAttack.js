@@ -3,6 +3,9 @@
  * messages; this is the single record one message per chat is written from. It
  * sends nothing and knows no chats.
  *
+ * A stand-down ends only what is older than it: posts are read late after an
+ * outage or a restart, and by then a new missile may be flying.
+ *
  * Fed by Kontur's targets and by classified posts. Pure: no timers, and the
  * whole state goes through JSON so a restart carries on the same attack.
  */
@@ -75,6 +78,7 @@ function restoredAttack(saved) {
     step: saved.step === 'threat' ? 'threat' : 'launch',
     // Written before this was kept, an attack still at «threat» had one.
     threatHeard: saved.threatHeard ?? saved.step === 'threat',
+    newsAt: Number.isFinite(saved.newsAt) ? saved.newsAt : null,
     origins: listOf(saved.origins).filter((o) => typeof o === 'string'),
     targets: listOf(saved.targets)
       .filter((t) => isObject(t) && typeof t.id === 'string' && Number.isFinite(t.firstAt))
@@ -83,7 +87,12 @@ function restoredAttack(saved) {
       .filter((p) => isObject(p) && Number.isFinite(p.at))
       .map((p) => ({ at: p.at, count: p.count ?? null, regions: listOf(p.regions) })),
     ended: isObject(ended) && Number.isFinite(ended.at)
-      ? { at: ended.at, reason: ended.reason === 'over' ? 'over' : 'quiet', channel: ended.channel ?? null }
+      ? {
+          at: ended.at,
+          reason: ended.reason === 'over' ? 'over' : 'quiet',
+          channel: ended.channel ?? null,
+          ...(Number.isFinite(ended.saidAt) ? { saidAt: ended.saidAt } : {}),
+        }
       : null,
   };
 }
@@ -114,6 +123,9 @@ export function createBallisticAttack({
   let attack = restoredAttack(saved.attack);
   /** When the running attack last had something new or a listed target. */
   let quietSince = Number.isFinite(saved.quietSince) ? saved.quietSince : attack?.startedAt ?? 0;
+  // Written before the news was timed: everything it holds is no newer than
+  // this, so a stand-down is taken for old rather than for an all-clear.
+  if (attack && saved.attack.newsAt === undefined) attack.newsAt = quietSince;
   let serial = Number.isInteger(saved.serial) ? saved.serial : 0;
   /**
    * id → { at: last listed, aim, told: it was in an attack, count: the most of
@@ -131,12 +143,22 @@ export function createBallisticAttack({
 
   function start(startedAt, step) {
     serial += 1;
-    attack = { id: `${startedAt.toString(36)}-${serial}`, startedAt, step, threatHeard: false, origins: [], targets: [], posts: [], ended: null };
+    attack = { id: `${startedAt.toString(36)}-${serial}`, startedAt, step, threatHeard: false, newsAt: null, origins: [], targets: [], posts: [], ended: null };
     quietSince = startedAt;
   }
 
-  function end(t, reason, channel = null) {
-    attack.ended = { at: t, reason, channel };
+  function end(t, reason) {
+    attack.ended = { at: t, reason, channel: null };
+  }
+
+  /**
+   * Notes the time of the newest thing a stand-down has to be newer than: a
+   * missile that appeared or grew, or what a channel wrote. A missile merely
+   * listed again is not news, and Kontur's alert is not noted, as Kontur never
+   * calls anything off.
+   */
+  function noteNews(at) {
+    if (attack) attack.newsAt = Math.max(attack.newsAt ?? at, at);
   }
 
   /** Ends an attack that has been quiet long enough. */
@@ -167,6 +189,7 @@ export function createBallisticAttack({
     if (moved) target.firstAt = t;
     if (moved || count > target.count) {
       target.newAt = t;
+      noteNews(t);
     }
     const fields = describe(threat);
     Object.assign(target, fields, { aim, weapon: fields.weapon ?? target.weapon, count: Math.max(count, target.count) });
@@ -202,6 +225,7 @@ export function createBallisticAttack({
     const firstAt = isNew || !Number.isFinite(reported) ? t : reported;
     attack.step = 'launch';
     attack.targets.push({ id, ...describe(threat), aim, base, count: count - base, firstAt, newAt: firstAt });
+    noteNews(firstAt);
     quietSince = t;
     seen.set(id, { at: t, aim, told: true, count });
   }
@@ -236,29 +260,37 @@ export function createBallisticAttack({
       const at = Number.isFinite(stamp) ? Math.min(stamp, t) : t;
 
       if (standDown) {
-        // One written before the attack began calls off an earlier one.
-        if (!attack || at < attack.startedAt) return;
-        const late = attack.ended?.reason === 'quiet' && t - attack.ended.at <= LATE_STAND_DOWN_MS;
-        if (running() || late) {
-          end(t, 'over', channel);
-          stoodDownAt = at;
-        }
+        const late = attack?.ended?.reason === 'quiet' && t - attack.ended.at <= LATE_STAND_DOWN_MS;
+        if (!running() && !late) return;
+        // Whether or not it ends the attack, posts older than it stay called off.
+        stoodDownAt = Math.max(stoodDownAt ?? at, at);
+        // One written before the attack began calls off an earlier one, and one
+        // older than the news leaves what came after it in the air.
+        if (at < Math.max(attack.startedAt, attack.newsAt ?? attack.startedAt)) return;
+        attack.ended = { at: t, reason: 'over', channel, saidAt: at };
         return;
       }
 
       // Channels are read in turn: what was written before the all-clear can
       // arrive after it, and is about what was called off.
       if (stoodDownAt !== null && at <= stoodDownAt) return;
+      // Kontur's place is where it saw the threat, not a channel's word.
+      const byChannel = channel !== 'КОНТУР';
 
       if (!running()) {
         const goesOn = !launch && attack?.ended.reason === 'quiet' && t - attack.ended.at < threatRepeatMs;
-        if (goesOn) return;
+        if (goesOn) {
+          // Nothing starts, but a stand-down older than this is not the last word.
+          if (byChannel) noteNews(at);
+          return;
+        }
         start(at, launch ? 'launch' : 'threat');
       }
       // Its own time, not ours: an alert handed in twice is not news twice.
       quietSince = Math.max(quietSince, at);
       attack.startedAt = Math.min(attack.startedAt, at);
       if (post.origin && !attack.origins.includes(post.origin)) attack.origins.push(post.origin);
+      if (byChannel) noteNews(at);
       if (!launch) {
         // Kept beside the step, which does not go back: whoever has heard only
         // of the launch, without sound, is still owed the threat.

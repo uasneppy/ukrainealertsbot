@@ -329,3 +329,142 @@ describe('a post of several lines', () => {
     expect(regions).not.toContain('c:конотоп');
   });
 });
+
+/**
+ * A channel read late, after an outage or a restart, can deliver a stand-down
+ * after a warning that was written later than it.
+ */
+describe('a stand-down ends only what is older than it', () => {
+  const BALLISTIC_OVER = '📢 Відбій загрози застосування балістичного озброєння.';
+  const MIG_OVER = '📢 Відбій загрози МіГ-31К';
+  const takeoffs = (id, min) => ({
+    threats: [{ id, type: 'mig31k', advisory: true, updatedAt: new Date(T0 + min * MIN).toISOString() }],
+    missing: [],
+  });
+
+  /** `posts` written at their minute, all read together at minute 8. */
+  async function late(options = {}) {
+    const onBallistic = options.attack ? vi.fn() : null;
+    const box = { snapshot: { threats: [], missing: [] } };
+    const h = await running({
+      getSnapshot: async () => box.snapshot,
+      ...(onBallistic ? { onBallistic } : {}),
+    });
+    return { ...h, box, onBallistic };
+  }
+  const overs = (h) => h.kinds().filter((kind) => kind.endsWith('_over'));
+
+  it.each([
+    ['a new threat', '🟣 Загроза балістики з Брянська.', []],
+    ['a launch', 'Пуск балістики на Київ!', [T0 + 6 * MIN]],
+  ])('is not said over %s written after it, and leaves that in the air', async (_, newer, inTheAir) => {
+    const h = await late();
+    await h.post(1, THREAT, '@kpszsu');
+    await h.post(6, newer);
+    h.addPost(5, BALLISTIC_OVER, '@kpszsu');
+    await h.at(8);
+    expect(overs(h)).toEqual([]);
+    expect(h.watcher.recent().map((event) => event.at)).toEqual(inTheAir);
+    // Still open: a stand-down written after the newer one does end it.
+    await h.post(9, BALLISTIC_OVER, '@kpszsu');
+    expect(overs(h)).toEqual(['ballistic_over']);
+    expect(h.watcher.recent()).toEqual([]);
+  });
+
+  it('gives the same end as when it is read first', async () => {
+    const h = await late();
+    await h.post(1, THREAT, '@kpszsu');
+    await h.post(5, BALLISTIC_OVER, '@kpszsu');
+    await h.post(6, 'Пуск балістики на Київ!');
+    expect(h.watcher.recent().map((event) => event.at)).toEqual([T0 + 6 * MIN]);
+    await h.post(9, BALLISTIC_OVER, '@kpszsu');
+    expect(overs(h)).toEqual(['ballistic_over', 'ballistic_over']);
+  });
+
+  it('leaves its channel no voice for the threat', async () => {
+    const h = await late();
+    await h.post(1, THREAT, '@war_monitor');
+    await h.post(6, THREAT, '@monitorwarr');
+    h.addPost(5, BALLISTIC_OVER, '@war_monitor');
+    await h.at(8);
+    // @monitorwarr alone stands by it now, so its word is enough.
+    await h.post(9, BALLISTIC_OVER, '@monitorwarr');
+    expect(overs(h)).toEqual(['ballistic_over']);
+  });
+
+  it('is still handed to the attack, with the time it was written', async () => {
+    const h = await late({ attack: true });
+    await h.post(1, THREAT, '@kpszsu');
+    await h.post(6, 'Пуск балістики на Київ!');
+    h.addPost(5, BALLISTIC_OVER, '@kpszsu');
+    await h.at(8);
+    expect(h.onBallistic.mock.calls.at(-1)[0]).toMatchObject({ kind: 'ballistic_over', at: T0 + 5 * MIN });
+    expect(h.watcher.recent().map((event) => event.kind)).toEqual(['ballistic_launch']);
+  });
+
+  it('of a MiG-31K is not said over a take-off post written after it', async () => {
+    const h = await late();
+    await h.post(1, 'Зліт МіГ-31К!', '@kpszsu');
+    await h.post(6, 'МіГ-31К в повітрі!', '@monitorwarr');
+    h.addPost(5, MIG_OVER, '@kpszsu');
+    await h.at(8);
+    expect(overs(h)).toEqual([]);
+    expect(h.watcher.recent().map((event) => event.kind)).toEqual(['mig31k_takeoff']);
+  });
+
+  it.each([
+    ['the take-off read first', true],
+    ['the stand-down read first', false],
+  ])('of a MiG-31K leaves Kontur\'s newer take-off standing, %s', async (_, takeoffFirst) => {
+    const h = await late();
+    await h.post(1, 'Зліт МіГ-31К!', '@kpszsu');
+    const list = async () => { h.box.snapshot = takeoffs('m1', 6); await h.at(6); };
+    const stand = async () => { h.addPost(5, MIG_OVER, '@kpszsu'); await h.at(takeoffFirst ? 8 : 5.5); };
+    for (const step of takeoffFirst ? [list, stand] : [stand, list]) await step();
+    expect(h.watcher.recent().map((event) => event.kind)).toEqual(['mig31k_takeoff']);
+    await h.post(9, MIG_OVER, '@kpszsu');
+    expect(h.watcher.recent()).toEqual([]);
+  });
+
+  it('of a MiG-31K is not said over a take-off only Kontur listed, also after a restart', async () => {
+    const h = await late();
+    await h.at(1);
+    h.box.snapshot = takeoffs('m1', 6);
+    await h.at(6);
+    const next = run({ initialState: JSON.parse(JSON.stringify(h.states.at(-1))) });
+    next.addPost(5, MIG_OVER, '@kpszsu');
+    await next.at(8);
+    expect(overs(next)).toEqual([]);
+    expect(overs(h)).toEqual([]);
+    await next.post(9, MIG_OVER, '@kpszsu');
+    expect(overs(next)).toEqual(['mig31k_over']);
+  });
+
+  it('keeps the time a warning was written over a restart, not the time it was read', async () => {
+    const h = await late();
+    h.addPost(1, THREAT, '@kpszsu');
+    await h.at(4);
+    const next = run({ initialState: JSON.parse(JSON.stringify(h.states.at(-1))) });
+    next.addPost(2, BALLISTIC_OVER, '@kpszsu');
+    await next.at(5);
+    expect(overs(next)).toEqual(['ballistic_over']);
+  });
+
+  it('remembers it over a restart, and loads a state saved without it', async () => {
+    const h = await late();
+    await h.post(1, THREAT, '@kpszsu');
+    await h.post(6, 'Пуск балістики на Київ!');
+    const saved = JSON.parse(JSON.stringify(h.states.at(-1)));
+
+    const restart = async (state) => {
+      const next = run({ initialState: state });
+      next.addPost(5, BALLISTIC_OVER, '@kpszsu');
+      await next.at(8);
+      return next;
+    };
+    expect(overs(await restart(saved))).toEqual([]);
+
+    for (const entry of Object.values(saved.open)) delete entry.newsAt;
+    await expect(restart(saved)).resolves.toBeDefined();
+  });
+});

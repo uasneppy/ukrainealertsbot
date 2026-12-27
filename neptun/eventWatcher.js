@@ -36,7 +36,9 @@
  *     later one only to the chats whose own region it names (`scope`).
  *  6. A stand-down ends what it names. It is said when the official channel
  *     says it, or when no channel that raised the threat in the last half hour
- *     still stands by it — and it makes the next threat news again.
+ *     still stands by it — and it makes the next threat news again. It ends
+ *     only what is older than it: posts read after an outage can bring a
+ *     stand-down in after a warning that was written later.
  */
 
 import {
@@ -212,8 +214,9 @@ export function createEventWatcher({
   // Posts that carry a clock time of their own («від 09:10 очікуємо…») → when
   // read. Seen again hours later, such a post is a repost: its time is over.
   const dated = new Map();
-  // stand-down kind → { told, voices: channel → last warned at, withdrawn:
-  // channels that called it off while others had not }.
+  // stand-down kind → { told, newsAt: when the newest warning of it was
+  // written, voices: channel → last warned at, withdrawn: channels that called
+  // it off while others had not }.
   const open = new Map();
   // Kinds a stand-down ended: the next one is news even inside the per-chat
   // repeat window, which knows nothing about stand-downs.
@@ -336,9 +339,10 @@ export function createEventWatcher({
    * @returns {boolean} true when this channel had called it off and now warns
    *   again, while others never did — news, though the window is still open
    */
-  function assertThreat(over, channel, t) {
+  function assertThreat(over, channel, written, t) {
     let entry = open.get(over);
-    if (!entry) open.set(over, (entry = { told: false, voices: new Map(), withdrawn: new Set() }));
+    if (!entry) open.set(over, (entry = { told: false, newsAt: 0, voices: new Map(), withdrawn: new Set() }));
+    entry.newsAt = Math.max(entry.newsAt, written);
     entry.voices.set(channel, t);
     if (!entry.withdrawn.has(channel)) return false;
     entry.withdrawn.clear(); // the others that called it off are not news on top
@@ -353,13 +357,17 @@ export function createEventWatcher({
   }
 
   /**
-   * @returns the entry it ended; false when another channel still stands by the
-   *   threat; null when there was nothing open to end
+   * @returns the entry it ended; 'stale' when the threat has been raised since it
+   *   was written; false when another channel still stands by the threat; null
+   *   when there was nothing open to end
    */
-  function standDown(over, channel, t) {
+  function standDown(over, channel, written, t) {
     const entry = open.get(over);
     if (!entry) return null;
     entry.voices.delete(channel);
+    // `airborne` stays as it is: a later post that only restates a take-off
+    // does not refresh it, so an older entry may be all that shows the newer one.
+    if (written < entry.newsAt) return 'stale';
     for (const [c, at] of entry.voices) if (t - at >= assertionMs) entry.voices.delete(c);
     if (entry.voices.size && !official.has(channel)) {
       entry.withdrawn.add(channel);
@@ -394,27 +402,33 @@ export function createEventWatcher({
    */
   function hearBallistic({ kind, sentence }, m, t) {
     if (CLOSES[kind]) {
-      const ended = standDown(kind, m.channel, t);
+      const ended = standDown(kind, m.channel, writtenAt(m, t), t);
       // The official channel needs nobody's agreement; anyone may end what only
       // Kontur saw, which no channel stands by.
       if (!ended && !official.has(m.channel) && !(ended === null && attackRunning())) return;
-      close(kind);
+      // A stale one closes nothing here; the attack judges it by its own data.
+      if (ended !== 'stale') close(kind);
     } else if (CLOSED_BY[kind] === 'ballistic_over') {
-      assertThreat(CLOSED_BY[kind], m.channel, t);
+      assertThreat(CLOSED_BY[kind], m.channel, writtenAt(m, t), t);
     }
     const regions = [...regionsOf(kind, m.text)];
     if (!CLOSES[kind]) {
       noteAirborne({ kind, quote: quoteMessage(sentence ? sentence : m.text), channel: m.channel, date: m.date ?? null, regions }, t);
     }
-    const postedAt = Date.parse(m.date ?? '');
     handOn({
       kind,
       count: announcedCount(m.text),
       regions,
       origin: originOf(m.text),
       channel: m.channel,
-      at: Number.isFinite(postedAt) ? postedAt : t,
+      at: writtenAt(m, t),
     });
+  }
+
+  /** When a post was written; when it was read, for one that carries no date. */
+  function writtenAt(m, t) {
+    const at = Date.parse(m.date ?? '');
+    return Number.isFinite(at) ? at : t;
   }
 
   function noteAirborne(event, t) {
@@ -437,9 +451,11 @@ export function createEventWatcher({
     const { kind, count = null, sentence, track = false } = event;
     // Nobody was warned (muted feed, or a threat from before the bot knew):
     // an all-clear out of nowhere only puzzles.
-    if (CLOSES[kind]) return standDown(kind, m.channel, t)?.told ? { wave: true, scope: 'all' } : null;
+    if (CLOSES[kind]) {
+      return standDown(kind, m.channel, writtenAt(m, t), t)?.told ? { wave: true, scope: 'all' } : null;
+    }
     const over = CLOSED_BY[kind];
-    const reopened = over ? assertThreat(over, m.channel, t) : false;
+    const reopened = over ? assertThreat(over, m.channel, writtenAt(m, t), t) : false;
     // «… спуск балістики! 13та» and «… 14та» are two missiles in one sentence's
     // words: while they fall, the post is told by all of it, digits included.
     const sig = track ? normalizeText(m.text) : signature(sentence ?? m.text);
@@ -462,7 +478,7 @@ export function createEventWatcher({
     seen: seeded ? Object.fromEntries(seenMessages) : null,
     waves: Object.fromEntries([...waves].map(([kind, w]) => [kind, { ...w, regions: [...w.regions], sigs: Object.fromEntries(w.sigs) }])),
     open: Object.fromEntries([...open].map(([over, e]) => [over, {
-      told: e.told, voices: Object.fromEntries(e.voices), withdrawn: [...e.withdrawn],
+      told: e.told, newsAt: e.newsAt, voices: Object.fromEntries(e.voices), withdrawn: [...e.withdrawn],
     }])),
     rearmed: [...rearmed],
     dated: Object.fromEntries(dated),
@@ -497,7 +513,12 @@ export function createEventWatcher({
       });
     }
     for (const [over, e] of Object.entries(saved.open ?? {})) {
-      if (CLOSES[over] && e) open.set(over, { told: e.told === true, voices: new Map(timesIn(e.voices)), withdrawn: new Set(list(e.withdrawn)) });
+      if (!CLOSES[over] || !e) continue;
+      const voices = new Map(timesIn(e.voices));
+      // Written before the news was timed: a warning is read no earlier than it
+      // was written, so the latest reading errs towards keeping it open.
+      const newsAt = Number.isFinite(e.newsAt) ? e.newsAt : Math.max(0, ...voices.values());
+      open.set(over, { told: e.told === true, newsAt, voices, withdrawn: new Set(list(e.withdrawn)) });
     }
     for (const [key, at] of timesIn(saved.dated)) dated.set(key, at);
     for (const kind of list(saved.rearmed)) if (EVENT_KINDS[kind]) rearmed.add(kind);
@@ -617,7 +638,7 @@ export function createEventWatcher({
   function markTold(over) {
     const entry = open.get(over);
     if (entry) entry.told = true;
-    else open.set(over, { told: true, voices: new Map(), withdrawn: new Set() });
+    else open.set(over, { told: true, newsAt: 0, voices: new Map(), withdrawn: new Set() });
   }
 
   function migTakeoffs(snapshot, missing, t) {
@@ -629,11 +650,19 @@ export function createEventWatcher({
       migSeeded = true;
     } else {
       for (const th of migs) {
-        if (knownMigIds.has(th.id) || !announceable('mig31k_takeoff', t)) continue;
+        if (knownMigIds.has(th.id)) continue;
+        const date = th.confirmedAt ?? th.updatedAt ?? null;
+        const tookOff = writtenAt({ date }, t);
+        // A second aircraft inside the window is not told again, and is newer
+        // than a stand-down written before it all the same.
+        const already = open.get(CLOSED_BY.mig31k_takeoff);
+        if (already) already.newsAt = Math.max(already.newsAt, tookOff);
+        if (!announceable('mig31k_takeoff', t)) continue;
         const { wave } = judge('mig31k_takeoff', { count: null, sig: `map:${th.id}` }, t);
         markTold(CLOSED_BY.mig31k_takeoff);
+        const entry = open.get(CLOSED_BY.mig31k_takeoff);
+        entry.newsAt = Math.max(entry.newsAt, tookOff);
         const said = String(th.explanationShort ?? th.title ?? '').trim();
-        const date = th.confirmedAt ?? th.updatedAt ?? null;
         noteAirborne({
           kind: 'mig31k_takeoff',
           quote: said || EVENT_KINDS.mig31k_takeoff.title,

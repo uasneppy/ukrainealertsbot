@@ -446,6 +446,18 @@ describe('whose target it is', () => {
 });
 
 describe('the stand-down and the end', () => {
+  it('gives the time the channel wrote it, not the time it was read', async () => {
+    const h = setup();
+    h.world.threats = [h.missile('a', 'Київ', 0)];
+    await h.at(0);
+    h.attack.post({ kind: 'ballistic_over', channel: '@kpszsu', at: T0 + 39 * MIN }, T0 + 45 * MIN);
+    await h.at(45);
+    await h.at(45.5);
+    for (const { text } of [h.edits.at(-1), h.quiet()[0]]) {
+      expect(text).toContain('⚪️ Відбій загрози балістики — @kpszsu, 02:50.');
+    }
+  });
+
   it('writes the stand-down into the message and says it once more without sound', async () => {
     const h = setup();
     h.world.threats = [h.missile('a', 'Київ', 0)];

@@ -186,9 +186,10 @@ function describe(attack, summary, regions, geo) {
   };
 }
 
-function standDownLine({ at, channel }) {
+function standDownLine({ at, saidAt, channel }) {
   const by = channel ? ` — ${esc(channel)}` : '';
-  return `⚪️ Відбій загрози балістики${by}, ${fmtKyivTime(new Date(at).toISOString())}.`;
+  // The channel's time: read late, it must not look newer than what it is.
+  return `⚪️ Відбій загрози балістики${by}, ${fmtKyivTime(new Date(saidAt ?? at).toISOString())}.`;
 }
 
 /**

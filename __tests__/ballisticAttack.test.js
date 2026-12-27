@@ -246,7 +246,7 @@ describe('createBallisticAttack — when it ends', () => {
     read(attack, 0, [missile('a', 0)]);
     send(attack, 'ballistic_over', 2, { channel: 'war_monitor' });
     expect(attack.running()).toBe(false);
-    expect(attack.current().ended).toEqual({ at: at(2), reason: 'over', channel: 'war_monitor' });
+    expect(attack.current().ended).toEqual({ at: at(2), reason: 'over', channel: 'war_monitor', saidAt: at(2) });
   });
 
   it('a stand-down written before the attack began is not about it', () => {
@@ -261,7 +261,7 @@ describe('createBallisticAttack — when it ends', () => {
     send(attack, 'ballistic_launch', 0);
     attack.tick(at(10));
     send(attack, 'ballistic_over', 69);
-    expect(attack.current().ended).toEqual({ at: at(69), reason: 'over', channel: 'kpszsu' });
+    expect(attack.current().ended).toEqual({ at: at(69), reason: 'over', channel: 'kpszsu', saidAt: at(69) });
 
     const late = started();
     send(late, 'ballistic_launch', 0);
@@ -571,5 +571,129 @@ describe('createBallisticAttack — whether a threat was heard', () => {
     expect(createBallisticAttack({ initialState: saved }).current()).toMatchObject({ step: 'launch', threatHeard: false });
     saved.attack.step = 'threat';
     expect(heard(createBallisticAttack({ initialState: saved }))).toBe(true);
+  });
+});
+
+describe('createBallisticAttack — a stand-down read late', () => {
+  const restored = (attack) => createBallisticAttack({ initialState: JSON.parse(JSON.stringify(attack.state())) });
+  /** Written at minute 10, read at minute 14. */
+  const standDown = (attack, written = 10, read = 14) => attack.post(post('ballistic_over', written), at(read));
+  /** What came at minute 13, after the stand-down was written. */
+  const NEWER = {
+    'a new target': (attack) => read(attack, 13, [missile('b', 13)]),
+    'a launch post': (attack) => send(attack, 'ballistic_launch', 13),
+    'a channel\'s threat post': (attack) => send(attack, 'ballistic_threat', 13),
+  };
+
+  it.each(Object.keys(NEWER))('leaves the attack running over %s written after it, in both reading orders', (what) => {
+    const newerFirst = started();
+    send(newerFirst, 'ballistic_threat', 1);
+    NEWER[what](newerFirst);
+    standDown(newerFirst);
+    expect(newerFirst.running()).toBe(true);
+
+    const standDownFirst = started();
+    send(standDownFirst, 'ballistic_threat', 1);
+    standDown(standDownFirst, 10, 12);
+    NEWER[what](standDownFirst);
+    expect(standDownFirst.running()).toBe(true);
+  });
+
+  it('a count that grew since is newer too', () => {
+    const attack = started();
+    read(attack, 1, [missile('a', 1)]);
+    read(attack, 13, [missile('a', 13, { count: 2 })]);
+    standDown(attack);
+    expect(attack.running()).toBe(true);
+  });
+
+  it('a target listed again and again holds nothing back', () => {
+    const attack = started();
+    read(attack, 1, [missile('a', 1)]);
+    read(attack, 12, [missile('a', 12)]);
+    read(attack, 13, [missile('a', 13)]);
+    standDown(attack);
+    expect(attack.current().ended).toEqual({ at: at(14), reason: 'over', channel: 'kpszsu', saidAt: at(10) });
+  });
+
+  it('Kontur\'s own alert holds nothing back', () => {
+    const attack = started();
+    send(attack, 'ballistic_threat', 1);
+    send(attack, 'ballistic_threat', 13, { channel: 'КОНТУР', origin: 'Крим' });
+    standDown(attack);
+    expect(attack.running()).toBe(false);
+  });
+
+  it('one written at the very time of the news ends it', () => {
+    const attack = started();
+    send(attack, 'ballistic_launch', 10);
+    standDown(attack);
+    expect(attack.running()).toBe(false);
+  });
+
+  it('still calls off the posts older than it', () => {
+    const attack = started();
+    read(attack, 13, [missile('b', 13)]);
+    standDown(attack);
+    attack.post(post('ballistic_launch', 9, { count: 7 }), at(15));
+    expect(total(attack)).toBe(1);
+    // Also when an older stand-down turns up after it.
+    standDown(attack, 8, 16);
+    attack.post(post('ballistic_launch', 9, { count: 7 }), at(17));
+    expect(total(attack)).toBe(1);
+  });
+
+  it('one written before the attack began calls off the posts before it too', () => {
+    const attack = started();
+    send(attack, 'ballistic_launch', 13);
+    standDown(attack);
+    attack.post(post('ballistic_launch', 9, { count: 7 }), at(15));
+    expect(total(attack)).toBeNull();
+  });
+
+  it('a late one after a quiet end does not replace the reason over newer news', () => {
+    const attack = started();
+    send(attack, 'ballistic_launch', 1);
+    read(attack, 13, [missile('a', 13)]);
+    read(attack, 14, []);
+    attack.tick(at(30));
+    standDown(attack, 10, 31);
+    expect(attack.current().ended.reason).toBe('quiet');
+    standDown(attack, 20, 32);
+    expect(attack.current().ended).toMatchObject({ reason: 'over', saidAt: at(20) });
+  });
+
+  it('a threat that says nothing new after a quiet end still holds it back', () => {
+    const attack = started();
+    send(attack, 'ballistic_launch', 1);
+    attack.tick(at(11));
+    send(attack, 'ballistic_threat', 13);
+    standDown(attack);
+    expect(attack.current().ended.reason).toBe('quiet');
+  });
+
+  it('keeps the time of the news through a restart', () => {
+    const before = started();
+    send(before, 'ballistic_threat', 1);
+    send(before, 'ballistic_launch', 13);
+    const attack = restored(before);
+    standDown(attack);
+    expect(attack.running()).toBe(true);
+    standDown(attack, 13, 15);
+    expect(attack.current().ended.saidAt).toBe(at(13));
+    expect(restored(attack).current().ended.saidAt).toBe(at(13));
+  });
+
+  it('a state written without it loads, and errs towards going on', () => {
+    const before = started();
+    read(before, 1, [missile('a', 1)]);
+    read(before, 13, [missile('a', 13)]);
+    const saved = JSON.parse(JSON.stringify(before.state()));
+    delete saved.attack.newsAt;
+    const attack = createBallisticAttack({ initialState: saved });
+    standDown(attack);
+    expect(attack.running()).toBe(true);
+    standDown(attack, 13, 15);
+    expect(attack.running()).toBe(false);
   });
 });
