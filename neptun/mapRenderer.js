@@ -581,9 +581,12 @@ export async function _renderOnPage(payload) {
 
   let baseTiles = null;
   if (hasTiles) {
+    // `detectRetina` must stay off. At RENDER_SCALE 2 it asks one zoom deeper
+    // and draws that at half size: street names shrink to half, and three times
+    // the tiles must load within the deadline. `{r}` in the URL alone gives
+    // sharp tiles at the right zoom.
     baseTiles = L.tileLayer(tiles.url, {
       maxZoom: tiles.maxZoom || 19,
-      detectRetina: true,
       crossOrigin: true,
       keepBuffer: 0,
     }).addTo(map);

@@ -226,6 +226,7 @@ describe('buildNightPrompt', () => {
     expect(prompt).toContain('«Київ»');
     expect(prompt).toContain('над регіоном: БпЛА 6');
     expect(prompt).toContain('ТІЛЬКИ на наведені дані');
+    expect(prompt).toContain('Кількості цілей з КОНТУР — це треки, не підтверджені цілі; пуски — повідомлення про запуск; кількості з каналів — «за повідомленнями». Так і пиши.');
     expect(prompt).toContain('жодного markdown');
     expect(prompt).toContain('<b>Київ — за ніч</b>');
   });

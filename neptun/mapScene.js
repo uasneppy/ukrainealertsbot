@@ -16,7 +16,7 @@ import { describeActive } from './activeFacts.js';
 import { projectPoint, typicalSpeedKmh } from './kinematics.js';
 import { threatAgeMs, formatAge } from './threatFreshness.js';
 import {
-  THREAT_NAMES_UA, isAreaOnly, groupSize, threatNature, threatDisplayName, threatClass, threatKind, normalizeAlertKey,
+  isAreaOnly, groupSize, threatNature, threatDisplayName, threatClass, threatKind, threatKindName, normalizeAlertKey,
 } from './threatMeta.js';
 import { isAimed } from './salvo.js';
 
@@ -209,7 +209,9 @@ export function offFrameTargets({ centre, frameKm, threats = [] } = {}) {
       count: groupSize(t),
       km: Math.round(km),
       bearing: bearingDeg(centre.lat, centre.lon, t.lat, t.lon),
-      label: escapeHtml(THREAT_NAMES_UA[cls] ?? threatDisplayName(t)),
+      // The kind's name, as the caption beside the arrow has it; colour and
+      // severity stay the class's.
+      label: escapeHtml(threatKindName(threatKind(t)) ?? threatDisplayName(t)),
       sev: EDGE_SEVERITY[cls] ?? 0,
       // `km` is then how far the place is, which no arrow may give as the
       // target's distance: it names the place instead.

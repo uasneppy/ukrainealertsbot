@@ -368,3 +368,25 @@ describe('a salvo on one city', () => {
     expect(page.all('edge-arrow').map((el) => el.text)).toEqual(['Ракета та ще 1 · 106 км']);
   });
 });
+
+describe('street tiles', () => {
+  // With detectRetina, Leaflet asks a zoom deeper at RENDER_SCALE 2 and draws
+  // it at half size; `{r}` in the URL is what makes them sharp.
+  it('are asked for at the map’s own zoom', async () => {
+    const { page } = await draw({
+      threats: [], focus: KYIV,
+      tweak: (payload) => { payload.tiles = { url: 'https://tiles.example/{z}/{x}/{y}{r}.png', maxZoom: 19 }; },
+    });
+    const [layer] = page.layers.filter((l) => l.kind === 'tile');
+    expect(layer.args[0]).toContain('{r}');
+    expect(layer.args[1]).not.toHaveProperty('detectRetina');
+  });
+});
+
+describe('launches and alerts on the way to the caption', () => {
+  it('are in the data time the payload is built with', async () => {
+    const facts = [{ id: 'b1', kind: 'ballistic_threat', at: NOW.toISOString(), since: NOW.toISOString(), place: 'Крим', count: null }];
+    const { dataTime } = await buildMapPayload({ threats: [], alerts, geo, dataAt: NOW.getTime(), dataAgeMs: 0, facts, now: NOW });
+    expect(dataTime.active.alerts).toEqual([{ place: 'Крим', time: '02:14' }]);
+  });
+});

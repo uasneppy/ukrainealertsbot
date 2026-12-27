@@ -1,3 +1,4 @@
+import { SITUATION_SYSTEM, REGION_SYSTEM } from '../aiAnalysis.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const create = vi.fn();
@@ -134,4 +135,12 @@ describe('Claude calls', () => {
     await expect(analyzeAlertSituation({ situation: 's', now: NOW })).rejects.toThrow('401');
     expect(getAiHealth()).toMatchObject({ configured: true, lastError: '401 invalid x-api-key' });
   });
+});
+
+describe('what the bot adds under the answer itself', () => {
+  it.each([['SITUATION_SYSTEM', SITUATION_SYSTEM], ['REGION_SYSTEM', REGION_SYSTEM]])(
+    '%s knows the carrier is no missile and leaves the lines to the bot', (_, system) => {
+      expect(system).toContain('«Зліт МіГ-31К» — це носій у повітрі, а не ракета.');
+      expect(system).toContain('Рядки про пуски БпЛА, загрозу балістики, зліт МіГ-31К і недоступні дані бот додасть під твоєю відповіддю сам: враховуй їх, але не переписуй.');
+    });
 });

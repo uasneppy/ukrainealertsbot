@@ -77,6 +77,17 @@ describe('render concurrency cap', () => {
     expect(renderQueueStats()).toMatchObject({ active: 0, queued: 0 });
   });
 
+  it('says an active ballistic alert under a map with no targets, and no ✅', async () => {
+    const { renderNeptunMap } = await import('../neptun/mapRenderer.js');
+    const since = '2026-12-27T18:14:00Z';
+    const { caption } = await renderNeptunMap({
+      threats: [], alerts: {}, dataAt: Date.parse(since), dataAgeMs: 0,
+      facts: [{ id: 'b1', kind: 'ballistic_threat', at: since, since, place: 'Крим', count: null }],
+    });
+    expect(caption).toContain('⚠️ <b>Загроза балістики</b> з боку: Крим · з 20:14');
+    expect(caption).not.toContain('✅');
+  });
+
   it('shoots the page at twice its CSS size, so Telegram does not have to enlarge it', async () => {
     const { renderNeptunMap } = await import('../neptun/mapRenderer.js');
     await renderNeptunMap({ threats: [], alerts: {} });

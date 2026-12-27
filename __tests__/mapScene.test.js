@@ -168,6 +168,17 @@ describe('offFrameTargets — what a city frame leaves out', () => {
     })).toEqual([]);
   });
 
+  it.each([
+    [{ type: 'uav', subtype: 'lancet' }, 'Ланцет'],
+    [{ type: 'uav', subtype: 'molniya' }, 'Молнія'],
+    [{ type: 'missile', subtype: 'banderol' }, 'Ракета «Бандероль»'],
+    [{ type: 'missile', subtype: 'kh22' }, 'Ракета Х-22'],
+  ])('names the kind of %j on its arrow, and keeps the class for colour', (what, label) => {
+    const [t] = offFrameTargets({ centre: KYIV, frameKm: 40, threats: [{ id: 'k', lat: 51.0, lon: 30.52, ...what }] });
+    expect(t.label).toBe(label);
+    expect(t.cls).toBe(what.type);
+  });
+
   it('carries the group size', () => {
     const [t] = offFrameTargets({
       centre: KYIV, frameKm: 40, threats: [uav('g', 51.0, 30.52, { title: 'Група БпЛА (5+)', count: 5 })],

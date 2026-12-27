@@ -33,6 +33,7 @@ import { buildEtaBoard, formatEtaBoard, postsForRegion } from './neptun/etaBoard
 import { getOrLaunchBrowser, closeBrowser } from './neptun/browser.js';
 import { renderNeptunMap, buildNationalReport, renderQueueStats } from './neptun/mapRenderer.js';
 import { describeDataTime } from './neptun/mapScene.js';
+import { activeLines } from './neptun/activeFacts.js';
 import { createLiveSnapshot } from './sources/liveSnapshot.js';
 import { createChannelFeed, chooseChannels, DEFAULT_CHANNELS } from './sources/channelFeed.js';
 import { createAttackRuntime, watchesBallistics } from './neptun/attackRuntime.js';
@@ -179,15 +180,20 @@ const nightLog = createNightLog({ mentions: mentionedRegions });
 /** Channels whose posts count as nationwide event sources for the digest. */
 let eventChannelNames = DEFAULT_CHANNELS;
 
+/** What the night log keeps of a snapshot: the targets, and the launches. */
+export function recordNight(log, snap) {
+  log.recordThreats(snap.threats);
+  log.recordFacts(snap.facts);
+}
+
 async function getMapData() {
   const data = await liveSnapshot.get();
-  nightLog.recordThreats(data.threats);
-  nightLog.recordFacts(data.facts);
+  recordNight(nightLog, data);
   return data;
 }
 
 /** When a snapshot's data was true and what it lacks — for the map's clock and captions. */
-const dataStamp = (snap) => ({ dataAt: snap?.dataAt, dataAgeMs: snap?.dataAgeMs, missing: snap?.missing, facts: snap?.facts });
+export const dataStamp = (snap) => ({ dataAt: snap?.dataAt, dataAgeMs: snap?.dataAgeMs, missing: snap?.missing, facts: snap?.facts });
 const dataTimeOf = (snap) => describeDataTime({ ...dataStamp(snap), now: Date.now() });
 
 async function nightFactsFor(region, geo) {
@@ -281,15 +287,25 @@ async function gatherWhyPosts(region = null, now = Date.now()) {
   return selectPosts({ posts: pool, region, now });
 }
 
-async function getWhyInputs() {
+export async function getWhyInputs({ getData = getMapData, getPosts = gatherWhyPosts } = {}) {
   const now = Date.now();
-  const [snap, posts] = await Promise.all([getMapData(), gatherWhyPosts(null, now)]);
-  const { threats, alerts, missing, facts } = snap;
-  return { threats, alerts, posts, now, data: dataTimeOf(snap), situation: describeNationalSituation({ threats, alerts, missing, facts, now }) };
+  const [snap, posts] = await Promise.all([getData(), getPosts(null, now)]);
+  const { threats, alerts } = snap;
+  // The whole snapshot: picking fields is how one gets left out unnoticed.
+  return { threats, alerts, posts, now, data: dataTimeOf(snap), situation: describeNationalSituation({ ...snap, now }) };
+}
+
+/**
+ * The model's answer with the launches, the alerts and the unavailable lists
+ * under it. It is told not to write them, and may leave out what is on.
+ */
+export function withActiveLines(text, data) {
+  const lines = activeLines(data?.active, { esc, b, i });
+  return lines.length ? `${text}\n\n${lines.join('\n')}` : text;
 }
 
 async function getLiveAnalysis() {
-  const { posts, now, situation } = await getWhyInputs();
+  const { posts, now, situation, data } = await getWhyInputs();
   const fp = createHash('sha1').update(situation + '\n' + postsFingerprint(posts)).digest('hex');
   const cached = analysisCache;
   if (cached.text && cached.fp === fp && Date.now() - cached.takenAt < ANALYSIS_TTL_MS) {
@@ -301,7 +317,7 @@ async function getLiveAnalysis() {
   if (analysisInFlight?.fp === fp) return analysisInFlight.promise;
   const promise = (async () => {
     try {
-      const text = sanitizeAiHtml(await analyzeAlertSituation({ situation, posts, now }));
+      const text = withActiveLines(sanitizeAiHtml(await analyzeAlertSituation({ situation, posts, now })), data);
       analysisCache = { text, fp, takenAt: Date.now() };
       return text;
     } finally {
@@ -493,13 +509,13 @@ async function sendRegionWhy(botInstance, chatId, region, userQuery) {
   const status = buildRegionStatus({ region, threats, alerts, geo });
   let text;
   try {
-    text = sanitizeAiHtml(await analyzeRegionQuery({
+    text = withActiveLines(sanitizeAiHtml(await analyzeRegionQuery({
       userQuery,
       regionName: region.name,
       regionReport: formatRegionReport(status, { data }),
       posts,
       now,
-    }));
+    })), data);
   } catch (error) {
     // No ANTHROPIC_API_KEY or an API error — the live report and the fresh
     // posts still answer the question factually.
@@ -1142,8 +1158,7 @@ if (token && !isTestEnv) {
         liveSnapshot.getOrNull()
           .then((snap) => {
             if (!snap) return;
-            nightLog.recordThreats(snap.threats);
-            nightLog.recordFacts(snap.facts);
+            recordNight(nightLog, snap);
           })
           .catch((err) => console.error('[night-log] failed:', err?.message ?? err));
       });
