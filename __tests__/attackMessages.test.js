@@ -863,6 +863,104 @@ describe('a threat that reopens an attack ended by silence', () => {
   });
 });
 
+describe('a message withheld as stale', () => {
+  /** A sender that holds its messages, then judges each as the real one does. */
+  const holding = (chats) => {
+    const h = setup({ chats });
+    const queue = [];
+    h.world.outcome = (message) => new Promise((resolve) => queue.push({ message, resolve }));
+    const arrived = [];
+    const attackStep = (_, attack) => {
+      const told = h.msgs.stepOf('1');
+      return told?.attack === attack ? told.step : null;
+    };
+    const release = async () => {
+      for (const { message, resolve } of queue.splice(0)) {
+        if (isSuperseded({ chatId: message.chatId, meta: message.meta }, { attackStep })) resolve('stale');
+        else {
+          arrived.push(message);
+          h.deliver(message);
+          resolve('sent');
+        }
+        // Each answer is handled before the next message goes.
+        await flush();
+      }
+    };
+    /** Checks and lets the queue go, as time passes. */
+    const run = async (from, to) => {
+      for (let min = from; min < to; min += 0.1) {
+        await h.at(min);
+        await release();
+      }
+    };
+    return { ...h, arrived, release, run, follows: (...names) => h.world.chats.set('1', names.map(region)) };
+  };
+
+  it('a region added while the threat is queued is told of its missile, once', async () => {
+    const h = holding({ 1: ['харків'] });
+    h.post('ballistic_threat', 0);
+    await h.at(0);
+    h.world.threats = [h.missile('a', 'Київ', 0.1)];
+    h.follows('харків', 'київ');
+    await h.at(0.1);
+    // At once: the first may already be on its way, and nothing would take it back.
+    expect(h.sent.map((m) => m.meta.step)).toEqual([1, 3]);
+    await h.release();
+    await h.run(0.2, 2);
+    expect(h.arrived.map((m) => [m.silent, m.meta.step])).toEqual([[false, 3]]);
+    expect(h.arrived[0].text).toContain('ціль — Київ');
+  });
+
+  it('a region added while the launch is queued still gets a sound', async () => {
+    const h = holding({ 1: ['харків'] });
+    h.post('ballistic_threat', 0);
+    await h.run(0, 0.1);
+    h.post('ballistic_launch', 0.2);
+    await h.at(0.2);
+    h.world.threats = [h.missile('a', 'Київ', 0.3)];
+    h.follows('харків', 'київ');
+    await h.at(0.3);
+    await h.release();
+    await h.run(0.4, 2);
+    expect(h.arrived.map((m) => [m.silent, m.meta.step])).toEqual([[false, 1], [false, 3]]);
+  });
+
+  it('does not raise what is confirmed while a message is still queued', async () => {
+    const h = holding({ 1: ['харків'] });
+    h.post('ballistic_threat', 0);
+    await h.run(0, 0.1);
+    h.post('ballistic_launch', 0.2);
+    await h.at(0.2);
+    h.world.threats = [h.missile('a', 'Київ', 0.3)];
+    h.follows('харків', 'київ');
+    await h.at(0.3);
+    expect(h.msgs.state().chats['1'].confirmed.step).toBe(1);
+  });
+
+  it('a threat overtaken by the target sends nothing twice', async () => {
+    const h = holding({ 1: ['київ'] });
+    h.post('ballistic_threat', 0);
+    await h.at(0);
+    h.world.threats = [h.missile('a', 'Київ', 0.1)];
+    await h.at(0.1);
+    await h.release();
+    await h.run(0.2, 2);
+    expect(h.sent).toHaveLength(2);
+    expect(h.arrived.map((m) => m.meta.step)).toEqual([3]);
+  });
+
+  it('the latest one withheld is written anew from what is true then', async () => {
+    const h = setup();
+    h.world.outcome = () => 'stale';
+    h.post('ballistic_threat', 0);
+    await h.at(0);
+    expect(h.msgs.stepOf('1')).toBeNull();
+    h.world.outcome = () => 'sent';
+    await h.at(0.1);
+    expect(h.sounds()).toHaveLength(2);
+  });
+});
+
 describe('a chat that refuses messages', () => {
   const everyThreeSeconds = async (h, fromSeconds, toSeconds) => {
     for (let s = fromSeconds; s < toSeconds; s += 3) await h.at(s / 60);

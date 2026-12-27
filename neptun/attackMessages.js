@@ -15,7 +15,8 @@
  *
  * Everything else (more missiles, other places, the siren, the end) is an edit.
  * A step counts as told when its message is queued, so that two checks do not
- * send it twice, and is taken back if the message never arrives. A chat that
+ * send it twice, and is taken back if the message never arrives: expired,
+ * refused, or withheld as stale with nothing newer behind it. A chat that
  * refuses it is left alone for `retryMs`: asking every check takes the send
  * budget from chats that can still be warned.
  *
@@ -448,7 +449,9 @@ export function createAttackMessages({
       if (chats.get(String(record.chatId)) !== record) return;
       settled();
       if (result === 'dropped') forget(record.chatId);
-      else if (result === 'expired' || result === 'failed') {
+      // Withheld as stale with nothing newer behind it, it was not told either.
+      // `undo` itself leaves a message that was overtaken alone.
+      else if (result === 'expired' || result === 'failed' || result === 'stale') {
         undo(result);
         save();
       }
@@ -567,7 +570,8 @@ export function createAttackMessages({
     const oblasts = unique(placesOnly(regions).filter((region) => aimedAt(summary, region, geo)).map(oblastOf));
 
     // New regions are taken as already heard about: they changed, not the sky.
-    if (changed && told.step > 0) {
+    // A chat that has not had a word of this attack has heard about nothing.
+    if (changed && record.confirmed.step > 0) {
       record.told = {
         step: oblasts.length ? RANK.yours : told.step,
         since,
@@ -576,7 +580,7 @@ export function createAttackMessages({
         rang: told.rang,
       };
       // A message still waited for has not confirmed any of it.
-      if (record.waitUntil === null) record.confirmed = { ...record.told };
+      if (record.waitUntil === null && !pending.has(record)) record.confirmed = { ...record.told };
     }
     const before = record?.told ?? told;
 
