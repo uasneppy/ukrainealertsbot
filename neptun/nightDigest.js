@@ -5,8 +5,9 @@
  * Two layers, deliberately separate:
  *   • facts — track tallies from КОНТУР (hard numbers, classified against the
  *     region's geometry the same way the live map does), its drone launches,
- *     and the channel posts that mention the region or announce a nationwide event. This is what the
- *     caption line shows and what the AI prompt is built from.
+ *     and the channel posts that mention the region or announce a nationwide
+ *     event. This is what the caption line shows and what the AI prompt is
+ *     built from.
  *   • the AI digest — Claude reading those posts for the phrasing a regex
  *     can't ("наче мінус", "далі на центр міста"). It reads; it never wakes
  *     anyone up. When it's unavailable the deterministic fallback below still
@@ -114,22 +115,42 @@ export function buildNightFacts({ region, log, geo, eventChannels = null, now = 
     ...launches.map((l) => ({ at: l.at, site: l.count })),
   ].sort((a, b) => a.at - b.at);
   let uavLaunched = 0;
+  let uavLaunchedAtLeast = false;
   let bucketStart = -Infinity;
   let largestPost = 0;
   let siteSum = 0;
+  let unstated = false;
+  const closeWave = () => {
+    uavLaunched += Math.max(largestPost, siteSum);
+    // A site with no number is missing from the sum. A post that says more
+    // than the sum is taken to tell of the whole wave, that site included.
+    if (unstated && siteSum >= largestPost) uavLaunchedAtLeast = true;
+  };
   for (const report of reports) {
     if (report.at - bucketStart > LAUNCH_BUCKET_MS) {
-      uavLaunched += Math.max(largestPost, siteSum);
+      closeWave();
       bucketStart = report.at;
       largestPost = 0;
       siteSum = 0;
+      unstated = false;
     }
-    largestPost = Math.max(largestPost, report.post ?? 0);
-    siteSum += report.site ?? 0;
+    if ('post' in report) largestPost = Math.max(largestPost, report.post);
+    // Kontur's 1 may mean «not stated».
+    else if (report.site > 1) siteSum += report.site;
+    else unstated = true;
   }
-  uavLaunched += Math.max(largestPost, siteSum);
+  closeWave();
 
-  return { region, window, tally, advisories, regionMessages, events, launches, uavLaunched, now };
+  return { region, window, tally, advisories, regionMessages, events, launches, uavLaunched, uavLaunchedAtLeast, now };
+}
+
+/**
+ * The night's launch count in words: exact, a lower bound, or not stated.
+ * '' when there were no launches to count.
+ */
+export function launchTotalText({ launches, uavLaunched, uavLaunchedAtLeast }) {
+  if (uavLaunched) return uavLaunchedAtLeast ? `щонайменше ${uavLaunched}` : `≈${uavLaunched}`;
+  return launches.length ? 'кількість не вказана' : '';
 }
 
 const tallyText = (bucket) =>
@@ -165,7 +186,8 @@ export function formatNightLine(facts) {
   const line1 = parts.length ? `${head} — ${parts.join(' · ')}` : `${head} — цілей над регіоном не зафіксовано`;
 
   const second = [];
-  if (facts.uavLaunched) second.push(`пуски БпЛА ≈${facts.uavLaunched}`);
+  const launched = launchTotalText(facts);
+  if (launched) second.push(launched.startsWith('≈') ? `пуски БпЛА ${launched}` : `пуски БпЛА (${launched})`);
   second.push(...notableEvents(facts.events).slice(0, 3));
   const line2 = second.length ? `📡 ${i('За повідомленнями:')} ${esc(second.join(' · '))}` : '';
   return [line1, line2].filter(Boolean).join('\n');
@@ -200,7 +222,7 @@ export function describeNightFacts(facts, { maxMessages = 60, maxEvents = 25, ma
     for (const l of facts.launches.slice(0, maxLaunches).reverse()) {
       lines.push(`• ${fmt(l.at)} ${l.place || 'місце невідоме'}${l.count > 1 ? ` ×${l.count}` : ''}`);
     }
-    lines.push(`Разом пусків БпЛА: ≈${facts.uavLaunched}`);
+    lines.push(`Разом пусків БпЛА: ${launchTotalText(facts)}`);
     lines.push('');
   }
   const posts = facts.regionMessages.slice(0, maxMessages).reverse();
@@ -222,10 +244,11 @@ export function formatNightFallback(facts, { maxPosts = 6 } = {}) {
   if (near) lines.push(`  • поблизу: ${esc(near)}`);
   if (facts.advisories.length) lines.push(`  • ⚠️ попереджень над регіоном: ${facts.advisories.length}`);
   const notable = notableEvents(facts.events);
-  if (facts.uavLaunched || notable.length) {
+  const launched = launchTotalText(facts);
+  if (launched || notable.length) {
     lines.push('');
     lines.push(`📡 ${b('За повідомленнями каналів')}`);
-    if (facts.uavLaunched) lines.push(`  • пуски ударних БпЛА: ≈${facts.uavLaunched}`);
+    if (launched) lines.push(`  • пуски ударних БпЛА: ${launched}`);
     for (const n of notable.slice(0, 5)) lines.push(`  • ${esc(n)}`);
   }
   const posts = facts.regionMessages.slice(0, maxPosts);
@@ -250,6 +273,8 @@ export function nightFactsFingerprint(facts) {
     .map(([t, v]) => `${t}:${v.tracks}:${v.units}`).join(',');
   const lastMsg = facts.regionMessages[0]?.at ?? 0;
   const lastEvent = facts.events[facts.events.length - 1]?.at ?? 0;
-  const launches = facts.launches.map((l) => l.count).join('.');
+  // An unstated count is written too: joined as empty, one new launch with no
+  // number would leave the print as it was.
+  const launches = facts.launches.map((l) => l.count ?? '?').join('.');
   return `${facts.region.cacheKey}|${facts.window.since}|${tracks}|${facts.regionMessages.length}|${lastMsg}|${lastEvent}|${facts.advisories.length}|${launches}`;
 }

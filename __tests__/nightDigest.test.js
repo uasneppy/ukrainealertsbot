@@ -7,6 +7,7 @@ import { describe, it, expect } from 'vitest';
 
 import {
   classifyTrack, buildNightFacts, formatNightLine, describeNightFacts, formatNightFallback, nightFactsFingerprint,
+  launchTotalText,
 } from '../neptun/nightDigest.js';
 import { resolveRegion } from '../neptun/regionResolver.js';
 import { buildNightPrompt } from '../aiAnalysis.js';
@@ -148,10 +149,60 @@ describe('Kontur launches', () => {
       '• 20:10 Орел ×3',
       '• 20:15 Брянськ',
       '• 20:20 Курськ ×4',
-      'Разом пусків БпЛА: ≈8',
+      'Разом пусків БпЛА: щонайменше 7',
       '',
       'Повідомлення каналів, що згадують регіон',
     ].join('\n'));
+  });
+
+  const said = (contents) => {
+    const facts = factsFor(contents);
+    return {
+      facts,
+      line: stripHtml(formatNightLine(facts)),
+      fallback: stripHtml(formatNightFallback(facts)),
+      text: describeNightFacts(facts),
+      total: launchTotalText(facts),
+    };
+  };
+  const sites = (...counts) => counts.map((count, n) => launch(`s${n}`, at(17, 10 + n), `Пункт ${n}`, count));
+
+  it.each([[[1, 1, 1]], [[null, null, null]]])('says the number is not stated for launches counted %j', (counts) => {
+    const { facts, line, fallback, text, total } = said({ launches: sites(...counts) });
+    expect([facts.uavLaunched, facts.uavLaunchedAtLeast, total]).toEqual([0, true, 'кількість не вказана']);
+    expect(line).toContain('пуски БпЛА (кількість не вказана)');
+    expect(fallback).toContain('пуски ударних БпЛА: кількість не вказана');
+    expect(text).toContain('Разом пусків БпЛА: кількість не вказана');
+    expect(`${line}\n${fallback}\n${text}`).not.toContain('≈');
+  });
+
+  it('gives a lower bound when a site states no number', () => {
+    const { facts, line, fallback, text } = said({ launches: sites(3, 1) });
+    expect([facts.uavLaunched, facts.uavLaunchedAtLeast]).toEqual([3, true]);
+    expect(line).toContain('пуски БпЛА (щонайменше 3)');
+    expect(fallback).toContain('пуски ударних БпЛА: щонайменше 3');
+    expect(text).toContain('Разом пусків БпЛА: щонайменше 3');
+  });
+
+  it('takes a post that says more than the stated sites', () => {
+    const { facts, total } = said({ launches: sites(3, 1), messages: [post('Пуск ~20 шахедів з Курська')] });
+    expect([facts.uavLaunched, facts.uavLaunchedAtLeast, total]).toEqual([20, false, '≈20']);
+  });
+
+  it('keeps the bound of one wave in the night total', () => {
+    expect(said({ launches: [...sites(null), launch('later', at(20), 'Орел', 4)] }).total).toBe('щонайменше 4');
+  });
+
+  it('says nothing of launches when there were none', () => {
+    const { total, line, fallback } = said({});
+    expect(total).toBe('');
+    expect(`${line}${fallback}`).not.toContain('пуски');
+  });
+
+  it('changes the fingerprint when an unstated launch comes in, or gets its number', () => {
+    const print = (list) => nightFactsFingerprint(factsFor({ launches: list }));
+    expect(print(sites(null))).not.toBe(print([]));
+    expect(print(sites(null))).not.toBe(print(sites(5)));
   });
 
   it('lists only the last 25 launches', () => {

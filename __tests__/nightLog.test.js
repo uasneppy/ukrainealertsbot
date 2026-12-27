@@ -9,6 +9,8 @@ import path from 'path';
 import os from 'os';
 
 import { createNightLog, nightWindow } from '../neptun/nightLog.js';
+import { createKonturMapper } from '../sources/konturThreats.js';
+import { describeActive, activeLines } from '../neptun/activeFacts.js';
 
 let dir;
 let logs;
@@ -152,11 +154,40 @@ describe('createNightLog — Kontur launches', () => {
     expect(log.launchesSince(0)).toEqual([{ id: 'l1', at: T0 - 60_000, place: 'Орел', count: 5 }]);
   });
 
-  it('counts a launch with no number as one, and lists the newest first', () => {
+  it('keeps no number for a launch with none stated, and lists the newest first', () => {
     const { log } = make();
     log.recordFacts([launch('older', { count: null }), launch('newer', { at: new Date(T0).toISOString() })]);
-    expect(log.launchesSince(0).map((l) => [l.id, l.count])).toEqual([['newer', 3], ['older', 1]]);
+    expect(log.launchesSince(0).map((l) => [l.id, l.count])).toEqual([['newer', 3], ['older', null]]);
     expect(log.launchesSince(T0).map((l) => l.id)).toEqual(['newer']);
+  });
+
+  // Kontur's 1 may mean «not stated»: kept as one, three of them summed to three.
+  it('takes a count of 1 as not stated, until a larger one is', () => {
+    const { log } = make();
+    log.recordFacts([launch('l1', { count: 1 })]);
+    expect(log.launchesSince(0)[0].count).toBeNull();
+    expect(log.recordFacts([launch('l1', { count: null })])).toBe(false);
+    expect(log.recordFacts([launch('l1', { count: 5 })])).toBe(true);
+    expect(log.recordFacts([launch('l1', { count: 1 })])).toBe(false);
+    expect(log.launchesSince(0)[0].count).toBe(5);
+  });
+
+  it('records the time the launch was first reported, as the live answer says it', () => {
+    const mapper = createKonturMapper();
+    const entry = { threat_id: 'l1', threat_type: 'Launch', count: 3, launch_site: { name: 'Орел' } };
+    const first = '2026-09-04T18:10:00.000Z';
+    const later = '2026-09-04T18:40:00.000Z';
+    const said = () => activeLines(describeActive(mapper.view({})), { esc: String, b: String, i: String });
+    mapper.observe('drone-launches', [{ ...entry, timestamp: first }], Date.parse(first));
+    expect(said()).toEqual(['🛫 Пуски БпЛА: Орел ×3 · 21:10']);
+    // Listed all along: an id unlisted for 20 minutes is forgotten.
+    mapper.observe('drone-launches', [{ ...entry, timestamp: '2026-09-04T18:25:00.000Z' }], Date.parse(first) + 15 * 60_000);
+    mapper.observe('drone-launches', [{ ...entry, timestamp: later }], Date.parse(later));
+    expect(said()).toEqual(['🛫 Пуски БпЛА: Орел ×3 · 21:10']);
+    // The log hears of it only now.
+    const { log } = make();
+    log.recordFacts(mapper.view({}).facts);
+    expect(log.launchesSince(0).map((l) => l.at)).toEqual([Date.parse(first)]);
   });
 
   it('keeps no ballistic alerts, and drops a launch older than the retention window', () => {

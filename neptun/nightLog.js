@@ -194,15 +194,18 @@ export function createNightLog({
       const cutoff = now() - retainMs;
       for (const f of facts) {
         if (f?.kind !== 'uav_launch' || !f.id) continue;
-        const count = Number.isFinite(f.count) && f.count > 0 ? f.count : 1;
+        // Kontur's 1 may mean «not stated»: kept as a number, three such
+        // launches would be added up to three drones nobody counted.
+        const count = f.count > 1 ? f.count : null;
         const launch = launches.get(f.id);
         if (launch) {
           // The first time stands: a launch whose time moved with later
           // answers would slide into another wave and be counted apart.
-          if (count > launch.count) { launch.count = count; changed = true; }
+          if (count !== null && count > (launch.count ?? 0)) { launch.count = count; changed = true; }
           continue;
         }
-        const parsed = Date.parse(f.at ?? '');
+        // The first report's time, as the live answer says it.
+        const parsed = Date.parse(f.since ?? f.at ?? '');
         const when = Number.isFinite(parsed) ? parsed : at;
         if (when < cutoff) continue;
         launches.set(f.id, { id: f.id, at: when, place: f.place ?? '', count });
