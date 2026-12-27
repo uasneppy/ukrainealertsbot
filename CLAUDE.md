@@ -29,6 +29,9 @@ node scripts/render-preview.js live /tmp/kyiv.png "київ"  # render live regi
 
 `render-preview.js` is the fastest feedback loop for anything touching the
 renderer — it needs no Telegram token and writes a PNG you can open.
+`live` spends the same per-key Kontur limit as a deployed bot, and going over
+blocks the key for both: one run a minute at most, and never the pollers or a
+second bot on a key that is in use.
 
 ## Layout
 

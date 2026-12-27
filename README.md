@@ -677,6 +677,9 @@ PREVIEW_DATA_AGE_S=200 node scripts/render-preview.js mock /tmp/late.png      # 
 PREVIEW_MISSING=ballistic-missiles PREVIEW_ALERTS=unknown node scripts/render-preview.js mock /tmp/missing.png
 ```
 
+> [!WARNING]
+> KONTUR counts requests per key: 15 a minute for each list (30 for ballistic missiles), and going over blocks that list for two minutes, or for two hours after repeated breaches. A running bot already uses most of that. With the same key, keep `live` to one run a minute or so, and never start a second bot: the block takes the data away from the first one too.
+
 **CI** ([`ci.yml`](.github/workflows/ci.yml)) runs on every pull request and push to `main`, on Node 22:
 
 ```bash
