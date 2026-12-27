@@ -79,6 +79,7 @@ function restoredAttack(saved) {
     // Written before this was kept, an attack still at «threat» had one.
     threatHeard: saved.threatHeard ?? saved.step === 'threat',
     newsAt: Number.isFinite(saved.newsAt) ? saved.newsAt : null,
+    kontur: saved.kontur === true,
     origins: listOf(saved.origins).filter((o) => typeof o === 'string'),
     targets: listOf(saved.targets)
       .filter((t) => isObject(t) && typeof t.id === 'string' && Number.isFinite(t.firstAt))
@@ -144,7 +145,7 @@ export function createBallisticAttack({
 
   function start(startedAt, step) {
     serial += 1;
-    attack = { id: `${startedAt.toString(36)}-${serial}`, startedAt, step, threatHeard: false, newsAt: null, origins: [], targets: [], posts: [], ended: null };
+    attack = { id: `${startedAt.toString(36)}-${serial}`, startedAt, step, threatHeard: false, newsAt: null, kontur: false, origins: [], targets: [], posts: [], ended: null };
     quietSince = startedAt;
   }
 
@@ -300,6 +301,8 @@ export function createBallisticAttack({
       attack.startedAt = Math.min(attack.startedAt, at);
       if (post.origin && !attack.origins.includes(post.origin)) attack.origins.push(post.origin);
       if (byChannel) noteNews(at);
+      // A BallisticAlert is in it, so what is told of it is signed for Kontur.
+      else attack.kontur = true;
       if (!launch) {
         // Kept beside the step, which does not go back: whoever has heard only
         // of the launch, without sound, is still owed the threat.

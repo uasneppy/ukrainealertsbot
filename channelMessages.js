@@ -195,6 +195,8 @@ const NO_POSTS_MARKER = 'tme_no_messages_found';
 /** This many posts and not one text is no run of photos: the text's markup changed. */
 const UNREADABLE_POSTS = 5;
 
+const postCount = (html) => new Set(html.match(/data-post="[^"]+"/g)).size;
+
 /**
  * Why a page that yielded no text cannot be taken for a quiet channel; null when
  * it can. A channel with its preview switched off redirects to a 200 page with
@@ -203,7 +205,7 @@ const UNREADABLE_POSTS = 5;
  * off from.
  */
 function unreadableReason(html) {
-  const posts = new Set(html.match(/data-post="[^"]+"/g)).size;
+  const posts = postCount(html);
   if (posts >= UNREADABLE_POSTS) return `${posts} posts and no readable text`;
   if (!posts && !html.includes(NO_POSTS_MARKER)) return 'not a channel page';
   return null;
@@ -213,6 +215,10 @@ function unreadableReason(html) {
  * Fetches a public channel's preview page and returns its dated messages; with
  * `after`, the page that follows that post number. A refusal, or a page that is
  * not a readable channel, is a SourceError.
+ *
+ * Past `after` there is only what is new, where posts without text are a run of
+ * photos as likely as changed markup: the whole page is then asked for, once, to
+ * tell the two apart.
  */
 export async function fetchChannelFeed(handle, { after, fetchFn = globalThis.fetch, timeoutMs = CHANNEL_TIMEOUT_MS } = {}) {
   const name = String(handle ?? '').replace(/^@/, '').trim();
@@ -236,6 +242,10 @@ export async function fetchChannelFeed(handle, { after, fetchFn = globalThis.fet
   const html = await response.text();
   const messages = extractDatedMessages(html);
   const unreadable = messages.length ? null : unreadableReason(html);
+  if (unreadable && after && postCount(html) >= UNREADABLE_POSTS) {
+    const whole = await fetchChannelFeed(handle, { fetchFn, timeoutMs });
+    return whole.filter((m) => Number(m.id.split('/')[1]) > after);
+  }
   if (unreadable) throw new SourceError(`Failed to read @${name} (${unreadable})`, { status: response.status });
   return messages.map((m) => ({ ...m, channel: m.channel || `@${name}` }));
 }

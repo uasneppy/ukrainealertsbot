@@ -86,7 +86,7 @@ describe('watching a source', () => {
     let at = T0;
     const presence = createTargetPresence({ settleMs: 10_000, now: () => at });
     const snapshots = [
-      { threats: [{ id: 7 }], alerts: {}, source: 'api' },
+      { threats: [{ id: 7 }], alerts: {}, source: 'live' },
       { threats: [], alerts: {}, source: 'stream' },
       null,
     ];
@@ -99,6 +99,20 @@ describe('watching a source', () => {
     expect(await source.get()).toBeNull();
     // Listed by REST, missing only from the stream: still there.
     expect(presence.gone(['7'], { since: T0 })).toBe(false);
+  });
+
+  it('takes an absence only from a live read', async () => {
+    let at = T0;
+    const presence = createTargetPresence({ settleMs: 10_000, now: () => at });
+    let snapshot = { threats: [{ id: 7 }], source: 'live' };
+    const source = presence.watching({ get: async () => snapshot });
+    await source.get();
+    for (const name of ['api', 'live']) {
+      at += 15_000;
+      snapshot = { threats: [], source: name };
+      await source.get();
+      expect(presence.gone(['7'], { since: T0 })).toBe(name === 'live');
+    }
   });
 
   it('lets a failing source fail', async () => {

@@ -77,7 +77,7 @@ export function createTargetPresence({
             ids: threats.map((t) => t.id),
             endpoints: threats.map((t) => t.endpoint),
             at: now(),
-            authoritative: snapshot.source === 'api' || snapshot.source === 'live',
+            authoritative: snapshot.source === 'live',
             missing: snapshot.missing ?? [],
           });
         }

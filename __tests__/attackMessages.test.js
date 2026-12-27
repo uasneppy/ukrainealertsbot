@@ -1149,6 +1149,124 @@ describe('what an ending and an older message claim', () => {
   });
 });
 
+describe('an ending that cannot be written', () => {
+  const refused = () => { throw new Error('ETELEGRAM: 400 Bad Request: not enough rights'); };
+  /** A chat whose message stopped taking edits before the attack ended. */
+  const stuck = async () => {
+    const h = setup();
+    h.post('ballistic_threat', 0);
+    await h.at(0);
+    h.edit.mockImplementation(async () => refused());
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const tries = () => h.edit.mock.calls.filter(([call]) => call.messageId === h.sent[0].id).length;
+    const every = async (from, to) => {
+      for (let min = from; min < to; min += 0.1) await h.at(min);
+    };
+    return { ...h, warn, tries, every };
+  };
+
+  it('is given up after five tries, and nothing more is logged', async () => {
+    const h = await stuck();
+    await h.every(61, 65);
+    expect(h.tries()).toBe(5);
+    expect(h.warn).toHaveBeenCalledTimes(5);
+    // Also when the next attack takes over.
+    h.post('ballistic_launch', 100);
+    await h.every(100, 102);
+    expect(h.tries()).toBe(5);
+    expect(h.warn).toHaveBeenCalledTimes(5);
+    h.warn.mockRestore();
+  });
+
+  it('stays given up over a restart', async () => {
+    const first = await stuck();
+    await first.every(61, 65);
+    const h = setup({
+      initialState: JSON.parse(JSON.stringify(first.msgs.state())),
+      attackState: JSON.parse(JSON.stringify(first.attack.state())),
+    });
+    await h.at(66);
+    expect(h.edit).not.toHaveBeenCalled();
+    first.warn.mockRestore();
+  });
+
+  it('does not count against the stand-down that replaces it', async () => {
+    const h = await stuck();
+    await h.every(61, 63);
+    h.post('ballistic_over', 70);
+    await h.every(70, 73);
+    expect(h.tries()).toBe(10);
+    h.warn.mockRestore();
+  });
+});
+
+describe('a message of the previous attack that arrives late', () => {
+  it('is pointed at its successor', async () => {
+    const h = setup();
+    const held = [];
+    h.world.outcome = () => new Promise((resolve) => held.push(resolve));
+    h.post('ballistic_threat', 0);
+    await h.at(0);
+    h.post('ballistic_over', 1);
+    await h.at(1);
+    h.world.outcome = () => 'sent';
+    h.post('ballistic_threat', 2);
+    await h.at(2);
+    const [first] = h.sent;
+    h.deliver(first);
+    held[0]('sent');
+    await h.at(2.2);
+    const edit = h.edits.find((e) => e.messageId === first.id);
+    expect(edit.text).toContain('Далі — у новішому повідомленні нижче.');
+  });
+});
+
+describe('the signature of data from Kontur', () => {
+  const SIGNED = '<i>Оновлено: 02:11 · КОНТУР, неофіційні дані</i>';
+  const lastLine = (text) => text.split('\n').at(-1);
+
+  it.each([
+    ['a target', (h) => { h.world.threats = [h.missile('a', 'Київ', 0)]; }],
+    ['a BallisticAlert', (h) => h.post('ballistic_threat', 0, { channel: 'КОНТУР', origin: 'Крим' })],
+  ])('stands in the last line with %s', async (_, happen) => {
+    const h = setup();
+    happen(h);
+    await h.at(0);
+    expect(lastLine(h.sent[0].text)).toBe(SIGNED);
+    // It changes nothing by itself.
+    await h.at(0.5);
+    expect(h.edits).toEqual([]);
+  });
+
+  it('is not put on what the channels alone said', async () => {
+    const h = setup();
+    h.post('ballistic_launch', 0, { regions: ['c:київ'] });
+    await h.at(0);
+    expect(lastLine(h.sent[0].text)).toBe('<i>Оновлено: 02:11</i>');
+  });
+
+  it('survives a restart', async () => {
+    const first = setup();
+    first.post('ballistic_threat', 0, { channel: 'КОНТУР', origin: 'Крим' });
+    const h = setup({ attackState: JSON.parse(JSON.stringify(first.attack.state())) });
+    await h.at(0);
+    expect(lastLine(h.sent[0].text)).toBe(SIGNED);
+  });
+});
+
+describe('a chat that subscribes in the middle of an attack', () => {
+  it('gets its first message with sound when a threat has been heard', async () => {
+    const h = setup();
+    h.post('ballistic_threat', 0);
+    h.world.threats = [h.missile('a', 'Київ', 0.1)];
+    await h.at(0.1);
+    h.world.chats.set('2', [region('львів')]);
+    await h.at(0.5);
+    expect(h.sounds('2')).toHaveLength(1);
+    expect(h.quiet('2')).toHaveLength(0);
+  });
+});
+
 describe('settings and failures', () => {
   it('respects «Балістика» off', async () => {
     const h = setup();
@@ -1245,7 +1363,7 @@ describe('the texts', () => {
       + '  • Також: Харків ×1\n\n'
       + 'За даними моніторингу з 02:11: 7 ракет, з них зараз у даних 6.\n'
       + '🔴 Офіційна тривога: Київ, з 02:11\n'
-      + '<i>Оновлено: 02:14</i>'
+      + '<i>Оновлено: 02:14 · КОНТУР, неофіційні дані</i>'
     );
   });
 

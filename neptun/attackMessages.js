@@ -45,7 +45,8 @@ const KYIV_KEY = 'м. київ';
 const RANK = { threat: 1, launch: 2, elsewhere: 2, yours: 3 };
 const UNNAMED = 'балістика';
 const TTL_MS = 90_000;
-/** An older message that cannot be closed is let go: nothing depends on it. */
+/** An older message that cannot be closed, or an ending that will not go in, is
+ * let go: nothing depends on it, and each try costs a line in the log. */
 const RETIRE_TRIES = 5;
 
 const OLDER = 'Далі — у новішому повідомленні нижче.';
@@ -223,7 +224,10 @@ function compose({ attack, summary, regions, statuses, final, unknown, watched, 
   // The blind ending says it itself.
   if (unknown && !final) facts.push(LIST_MISSING);
 
-  let footer = i(`Оновлено: ${fmtKyivTime(new Date(now).toISOString())}`);
+  // Signed while anything in it is Kontur's, as its terms ask. In the last line,
+  // so that it alone is never a reason to edit.
+  const signature = attack.kontur || attack.targets.length ? ' · КОНТУР, неофіційні дані' : '';
+  let footer = i(`Оновлено: ${fmtKyivTime(new Date(now).toISOString())}${signature}`);
   if (final && attack.ended.reason === 'over') footer = standDownLine(attack.ended);
   else if (final && threat) footer = unknown ? BLIND_END : THREAT_QUIET;
   else if (final) footer = unknown || !watched ? BLIND_END : NO_LONGER_LISTED;
@@ -303,6 +307,7 @@ function newRecord(chatId, attack, regions) {
     closed: null, // the ending the message carries: 'quiet' | 'over'
     ending: null, // the ending it should carry, in case a new attack starts first
     over: null, // the stand-down of its own: 'due' | 'done'
+    endingTries: null, // { reason, n }: how often that ending was refused
     failed: null, // { at, told }: the message the chat last refused
     overFailedAt: null,
     waitUntil: null, // until then, a message queued before a restart may still arrive
@@ -328,8 +333,11 @@ function restoredRecord(saved, chatId) {
     closed: text(saved.closed) || null,
     ending: text(saved.ending) || null,
     over: text(saved.over) || null,
+    endingTries: isObject(saved.endingTries) ? saved.endingTries : null,
   };
 }
+
+const gaveUp = (record) => record.endingTries?.n >= RETIRE_TRIES;
 
 const sirenOn = (statuses) => statuses.some((status) => !status.alertUnknown
   && (status.region.kind === 'country' ? status.oblastsOnAlert > 0 : status.alertActive));
@@ -489,9 +497,9 @@ export function createAttackMessages({
     // A stand-down of its own is not the attack's message.
     if (meta?.kind !== 'attack' || meta.over || messageId == null) return;
     const record = chats.get(String(sent.chatId));
-    if (!record || record.attack !== meta.attack) return;
-    if (meta.n < record.msgN) {
-      // A newer one overtook it in the queue.
+    if (!record) return;
+    if (record.attack !== meta.attack || meta.n < record.msgN) {
+      // A newer one, or the next attack, overtook it in the queue.
       retiring.push(retired(record.chatId, messageId, meta.stem));
     } else {
       if (record.messageId !== null && record.messageId !== messageId) {
@@ -547,6 +555,7 @@ export function createAttackMessages({
       if (record.closed) record.body = '';
       record.ending = null;
       record.closed = null;
+      record.endingTries = null;
     }
     const key = regions.map((region) => region.cacheKey).sort().join('|');
     const told = record?.told ?? nothingTold();
@@ -640,7 +649,8 @@ export function createAttackMessages({
     const { reason } = view.attack.ended;
     const statuses = statusesFor(regions, view);
 
-    if (record.closed !== reason) {
+    // Given up for this ending; a stand-down that replaces it is tried afresh.
+    if (record.closed !== reason && !(gaveUp(record) && record.endingTries.reason === reason)) {
       const composed = composeFor(record, regions, statuses, view, true);
       record.ending = join(composed);
       const waits = record.failedAt !== null && view.t - record.failedAt < minEditMs;
@@ -719,7 +729,7 @@ export function createAttackMessages({
         const record = chats.get(String(chat.chatId));
         if (record && record.attack !== current.id) {
           // The old attack's ending may not have gone through yet.
-          if (record.messageId !== null && record.closed === null && record.stem) {
+          if (record.messageId !== null && record.closed === null && record.stem && !gaveUp(record)) {
             retiring.push(record.ending
               ? { chatId: record.chatId, messageId: record.messageId, text: record.ending, tries: 0 }
               : retired(record.chatId, record.messageId, record.stem));
@@ -772,7 +782,12 @@ export function createAttackMessages({
     if (!current()) return;
     if (result === 'ok') Object.assign(record, { body, stem, closed, editedAt: now(), failedAt: null });
     else if (result === 'lost') record.messageId = null;
-    else if (result === 'failed') Object.assign(record, { editedAt: now(), failedAt: now() });
+    else if (result === 'failed') {
+      Object.assign(record, { editedAt: now(), failedAt: now() });
+      if (!closed) return;
+      const before = record.endingTries?.reason === closed ? record.endingTries.n : 0;
+      record.endingTries = { reason: closed, n: before + 1 };
+    }
   }
 
   let deciding = Promise.resolve();

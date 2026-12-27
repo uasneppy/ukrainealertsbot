@@ -148,6 +148,41 @@ describe('channelMessages utilities', () => {
       await expect(read(posts(5, renamed), { after: 1 })).rejects.toThrow('no readable text');
     });
 
+    describe('five posts without text after the last one read', () => {
+      const renamed = '<div class="tgme_widget_message_body">Київ: БпЛА</div>';
+      const text = '<div class="tgme_widget_message_text js-message_text" dir="auto">Київ: БпЛА</div>';
+      const pages = (after, whole) => vi.fn()
+        .mockResolvedValueOnce(answer(after)).mockResolvedValueOnce(answer(whole));
+
+      it('are a run of photos when the whole page still has text', async () => {
+        const fetchFn = pages(posts(5, photo), posts(3, text));
+        await expect(fetchChannelFeed('kpszsu', { fetchFn, after: 3 })).resolves.toEqual([]);
+        expect(fetchFn.mock.calls.map(([url]) => url)).toEqual([
+          'https://t.me/s/kpszsu?after=3', 'https://t.me/s/kpszsu',
+        ]);
+      });
+
+      it('give the newer posts the whole page has text for', async () => {
+        const fetchFn = pages(posts(5, photo), posts(9, text));
+        const read = await fetchChannelFeed('kpszsu', { fetchFn, after: 7 });
+        expect(read.map((post) => post.id)).toEqual(['kpszsu/8', 'kpszsu/9']);
+      });
+
+      it('are an error when the whole page is unreadable too', async () => {
+        const fetchFn = pages(posts(5, renamed), posts(20, renamed));
+        await expect(fetchChannelFeed('kpszsu', { fetchFn, after: 3 })).rejects.toThrow('no readable text');
+        expect(fetchFn).toHaveBeenCalledTimes(2);
+      });
+
+      it('cost no second request otherwise', async () => {
+        for (const html of [posts(4, photo), nothingNewer, posts(2, text)]) {
+          const fetchFn = vi.fn().mockResolvedValue(answer(html));
+          await fetchChannelFeed('kpszsu', { fetchFn, after: 1 });
+          expect(fetchFn).toHaveBeenCalledTimes(1);
+        }
+      });
+    });
+
     it('asks for the whole page, or for what follows a post', async () => {
       const mockFetch = vi.fn().mockResolvedValue(answer(nothingNewer));
       await fetchChannelFeed('@kpszsu', { fetchFn: mockFetch });
