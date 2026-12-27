@@ -571,6 +571,16 @@ export function createSender({
       return items.length;
     },
 
+    /**
+     * Whether any queued message could be sent at this moment. One that waits
+     * for its own chat (a flood wait, pacing, a group's full minute, a send
+     * still going) cannot, so nothing is gained by standing aside for it.
+     */
+    hasReady() {
+      const t = now();
+      return heads().some((item) => readyAt(item) <= t && !(item.expiresAt != null && t > item.expiresAt));
+    },
+
     /** False while a group's minute is full but for what warnings are owed. */
     hasRoom(chatId, limit = GROUP_ROUTINE_PER_WINDOW) {
       return roomAt(key(chatId), limit) <= now();

@@ -754,7 +754,8 @@ if (token && !isTestEnv) {
   const editor = createMessageEditor({
     edit: ({ chatId, messageId, text }) => bot.editMessageText(text, htmlOpts({ chat_id: chatId, message_id: messageId })),
   });
-  const busy = () => (notificationSender?.pending() ?? 0) > 0;
+  // Edits keep out of the way of warnings that could go now, and only of those.
+  const busy = () => notificationSender?.hasReady() ?? false;
   const liveMessages = liveMessagesEnabled(process.env.LIVE_MESSAGES)
     ? createLiveMessages({ editor, busy })
     : null;

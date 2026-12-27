@@ -6,6 +6,7 @@ import { describe, it, expect, vi } from 'vitest';
 
 import { createAttackRuntime, watchesBallistics } from '../neptun/attackRuntime.js';
 import { resolveRegion } from '../neptun/regionResolver.js';
+import { createSender } from '../telegramSender.js';
 
 const KYIV = resolveRegion('київ');
 const T0 = Date.parse('2026-12-17T20:00:00Z');
@@ -125,5 +126,74 @@ describe('watchesBallistics', () => {
     expect(watchesBallistics(['missile', 'ballistic'])).toBe(true);
     expect(watchesBallistics(['missile'])).toBe(false);
     expect(watchesBallistics([])).toBe(false);
+  });
+});
+
+describe('edits beside the real sender', () => {
+  const flood = () => Object.assign(new Error('429'), { response: { body: { error_code: 429, parameters: { retry_after: 50 } } } });
+  const settled = () => new Promise((resolve) => setImmediate(resolve));
+
+  /** The attack message of chat 7, and whatever else the sender holds. */
+  async function beside(send) {
+    let t = T0;
+    let alerts = { oblasts: [], raions: [], cities: [], unknown: false };
+    const edits = [];
+    let runtime;
+    const sender = createSender({
+      send: async (chatId, text) => send(chatId, text),
+      onSent: (sent, message) => runtime.messages.onSent(sent, message),
+      now: () => t,
+      sleep: () => new Promise(() => {}),
+      sendTimeoutMs: 0,
+      log: { warn() {}, error() {} },
+    });
+    runtime = createAttackRuntime({
+      getSnapshot: async () => ({ threats: [], facts: [], missing: [], alerts }),
+      getGeo: async () => GEO,
+      subscriptions: () => [{ chatId: '7', regions: [KYIV] }],
+      getSettings: () => ({}),
+      send: (chatId, text, opts) => sender.sendTo(chatId, text, opts),
+      editor: { ready: () => true, take: () => true, attempt: async (call) => { edits.push(call.text); return 'ok'; } },
+      busy: () => sender.hasReady(),
+      now: () => t,
+      log: { warn() {}, error() {} },
+    });
+    await runtime.hear({ kind: 'ballistic_threat', channel: '@kpszsu', at: T0, regions: [] });
+    await settled();
+    // Past the sender's pacing, which this stopped clock would never leave.
+    t += 1_000;
+    return {
+      sender,
+      edits,
+      /** The siren goes on and the next check wants to write it. */
+      async sirenOn() {
+        t += 10_000;
+        alerts = { ...alerts, oblasts: [{ key: 'м. київ', name: 'м. Київ', level: 'red', since: new Date(t).toISOString() }] };
+        await runtime.messages.check();
+      },
+    };
+  }
+
+  it('go on while another group waits out its flood wait', async () => {
+    const h = await beside(async (chatId) => {
+      if (chatId === -100) throw flood();
+      return { message_id: 1 };
+    });
+    h.sender.sendTo(-100, 'тривога');
+    await settled();
+    expect(h.sender.pending()).toBe(1);
+    await h.sirenOn();
+    expect(h.edits.at(-1)).toContain('Офіційна тривога: Київ');
+  });
+
+  it('wait while a message is ready to go', async () => {
+    // -100's send never ends, so nothing wakes the sender and the next one
+    // stays ready and unsent.
+    const h = await beside(async (chatId) => (chatId === -100 ? new Promise(() => {}) : { message_id: 1 }));
+    h.sender.sendTo(-100, 'a');
+    h.sender.sendTo(-200, 'тривога');
+    expect(h.sender.hasReady()).toBe(true);
+    await h.sirenOn();
+    expect(h.edits).toEqual([]);
   });
 });

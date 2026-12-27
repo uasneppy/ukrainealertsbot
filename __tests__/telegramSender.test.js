@@ -688,3 +688,80 @@ describe('a group\'s twenty messages a minute', () => {
     expect(sender.hasRoom(55)).toBe(true);
   });
 });
+
+/**
+ * Edits stand aside for warnings that could go now. A message waiting for its
+ * own chat cannot, and must not leave every other chat's siren line out of date.
+ */
+describe('hasReady: whether anything queued could go out at this moment', () => {
+  const still = () => new Promise(() => {});
+  /** A clock that moves only by hand, so a waiting message stays waiting. */
+  const make = (send) => {
+    let t = 0;
+    const sender = createSender({ send, now: () => t, sleep: still, sendTimeoutMs: 0, log: silence });
+    return { sender, pass: (ms) => { t += ms; } };
+  };
+  const settled = () => new Promise((resolve) => setImmediate(resolve));
+
+  it('is false for an empty queue', () => {
+    expect(make(async () => {}).sender.hasReady()).toBe(false);
+  });
+
+  it('is true for a message that is free to go', () => {
+    const { sender } = make(still);
+    sender.sendTo(1, 'a');
+    // Behind the first only by the global pacing; its chat is free.
+    sender.sendTo(2, 'b');
+    expect(sender.hasReady()).toBe(true);
+  });
+
+  it('is false while the only chat with a message has one in flight', () => {
+    const { sender } = make(still);
+    sender.sendTo(1, 'a');
+    sender.sendTo(1, 'b');
+    expect(sender.pending()).toBe(2);
+    expect(sender.hasReady()).toBe(false);
+  });
+
+  it('is false through a chat\'s pacing, and true after it', async () => {
+    const { sender, pass } = make(async () => {});
+    sender.sendTo(1, 'a');
+    await settled();
+    sender.sendTo(1, 'b');
+    expect(sender.hasReady()).toBe(false);
+    pass(1_000);
+    expect(sender.hasReady()).toBe(true);
+  });
+
+  it('is false through a flood wait', async () => {
+    const { sender, pass } = make(async () => { throw flood(50); });
+    sender.sendTo(1, 'a');
+    await settled();
+    pass(49_000);
+    expect(sender.pending()).toBe(1);
+    expect(sender.hasReady()).toBe(false);
+    pass(1_000);
+    expect(sender.hasReady()).toBe(true);
+  });
+
+  it('is false while a routine message waits for room in a group\'s minute, not a warning', () => {
+    const { sender } = make(still);
+    for (let n = 0; n < 14; n += 1) sender.takeRoom(-5);
+    sender.sendTo(-5, 'news', { priority: PRIORITY.event });
+    expect(sender.hasReady()).toBe(false);
+    const other = make(still).sender;
+    for (let n = 0; n < 14; n += 1) other.takeRoom(-5);
+    // Something goes first, so the warning is still queued when asked about.
+    other.sendTo(9, 'a');
+    other.sendTo(-5, 'ціль', { priority: PRIORITY.target });
+    expect(other.hasReady()).toBe(true);
+  });
+
+  it('is false for a message that has expired where it waits', async () => {
+    const { sender, pass } = make(async () => { throw flood(50); });
+    sender.sendTo(1, 'a', { ttlMs: 10_000 });
+    await settled();
+    pass(60_000);
+    expect(sender.hasReady()).toBe(false);
+  });
+});
