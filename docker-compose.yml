@@ -123,9 +123,9 @@ services:
       # every `docker compose up` silently drops everyone's subscriptions, and
       # nobody finds out until an alert they were waiting for never arrives.
       - subscriptions:/app/data
-      # Custom threat icons — drop image files into ./icons on the host and the
-      # next render picks them up live; no rebuild or restart needed
-      # (see icons/README.md for file naming).
+      # Your own marker pictures instead of the built-in ones: drop files into
+      # ./icons on the host and the next render uses them; no rebuild or
+      # restart needed (see icons/README.md for file naming).
       - ./icons:/app/icons:ro
 
 volumes:

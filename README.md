@@ -50,8 +50,10 @@ Targets come from [Kontur](https://kontur.systems/api), sirens from [alerts.in.u
 
 ### Maps on demand
 
-- **National map.** Oblasts and raions under alert are filled with their alert level (🔴 red / 🟡 yellow). Threat markers have icons, and a legend counts the threats by type. A salvo on one city is one marker with its count.
+- **National map.** Oblasts and raions under alert are filled with their alert level (🔴 red / 🟡 yellow). Every target type has a marker of its own, and a legend counts the targets by type. A salvo on one city is one marker with its count. Maps are 2560×1600, as large as Telegram keeps a photo.
 - **Region maps.** These cover all 24 oblasts, Crimea and 30 major cities, including Kyiv and Sevastopol. A city view stays tight on the city and its immediate surroundings, while an oblast view shows the whole oblast. Markers in a region map get text labels: the threat type plus the place it is named with.
+- **Drones by name.** Where Kontur tells them apart, labels, answers and warnings say «Реактивний БпЛА», «Герань-5», «Молнія» or «Ланцет» instead of just «БпЛА».
+- **What has just been launched.** Under the map and in every text answer: `🛫 Пуски БпЛА: Орел ×3 · 20:10` ("drone launches: Oryol") and `⚠️ Загроза балістики з боку: Крим · з 20:14` ("ballistic threat from Crimea"), for as long as Kontur lists them. They are not counted as targets: nobody knows yet where a launched drone is going, and a threat is not a missile.
 - **Natural-language region parsing.** «Київ», «в Києві», «київській області», «харківщина», «на Буковині» and «в Криму» all resolve. A bare region name only triggers a map when it is the *whole* message, so ordinary group conversation like «їду в Київ» ("I'm going to Kyiv") won't get a reply.
 - **Inline buttons.** 🔄 refreshes the map in place by editing the photo, so the chat doesn't fill with near-identical maps. Region maps also have 🔔 subscribe / 🔕 unsubscribe and 🌙 "what happened overnight" buttons.
 - **Optional street tiles** for the city view. Set `STADIA_API_KEY` (or your own tile URL) to see which street a threat is over. Without it the map has no external dependencies: it shows boundaries only and renders offline.
@@ -61,7 +63,7 @@ Targets come from [Kontur](https://kontur.systems/api), sirens from [alerts.in.u
 
 - **«чому тривога»** explains the current alerts from the live data plus posts from the last 45 minutes (Air Force channel [@kpszsu](https://t.me/kpszsu) and the monitoring channels), each with its time. Older posts are never presented as the current reason.
 - **«чому тривога в києві»** answers the user's question for one region, using the live data plus fresh, dated posts.
-- **Night digest.** «що за ніч у києві» ("what happened overnight in Kyiv") summarises what flew over or near a region since 18:00 Kyiv time.
+- **Night digest.** «що за ніч у києві» ("what happened overnight in Kyiv") summarises what flew over or near a region since 18:00 Kyiv time, and how many drones were launched. Kontur and the channels report the same launches, so of two numbers for one wave the larger counts.
 - **No hard dependency.** Without `ANTHROPIC_API_KEY`, or when the API fails, every one of these still answers. «чому тривога» sends the live summary and the fresh posts with their times, the region question gets the live report, and the night digest lists the plain facts.
 - **AI never sends pushes.** Notifications are rule-based. Claude only summarises when someone asks.
 
@@ -198,7 +200,7 @@ flowchart LR
 2. `regionResolver` turns free Ukrainian text into a region.
 3. `sources/liveSnapshot` hands over what the pollers last read. At start-up the first question waits for the first answers, 8 s at most.
 4. `regionContext` classifies each threat as *in*, *near* or *area-only* for that region.
-5. `mapRenderer` draws a 1280×800 PNG in headless Chromium. Leaflet is inlined from `node_modules`, so there is no CDN at render time.
+5. `mapRenderer` draws a 2560×1600 PNG in headless Chromium (a 1280×800 page at double density). Leaflet is inlined from `node_modules`, so there is no CDN at render time.
 
 **Push path.** Kontur's `ballistic-missiles` list is asked every 3 s and the other five every 5 s, never two requests at once to one of them; alerts.in.ua every 8 s. `alertWatcher` runs every 8 s, and a poll that read something new wakes it. `eventWatcher` reads the channels every 10 s. Both hand their events to `chatNotifier`, which applies per-chat settings and deduplication; the ballistic attack keeps its own message per chat. `telegramSender` then delivers them at a safe rate.
 
@@ -216,7 +218,7 @@ stateDiagram-v2
     Red --> Off: all-clear, held CONFIRM_OFF_MS
 ```
 
-**Night log.** The sources keep no history: Kontur lists what is in the air now, and a channel preview holds one page of posts. So the bot keeps its own record of every target (type, swarm size, a thinned trail of positions) and every channel post, together with the regions each post mentions. The log is saved to `/app/data/nightLog.json` and covers about the last 26 hours. "Tonight" starts at 18:00 Kyiv time.
+**Night log.** The sources keep no history: Kontur lists what is in the air now, and a channel preview holds one page of posts. So the bot keeps its own record of every target (type, swarm size, a thinned trail of positions) every drone launch Kontur lists, and every channel post, together with the regions each post mentions. The log is saved to `/app/data/nightLog.json` and covers about the last 26 hours. "Tonight" starts at 18:00 Kyiv time.
 
 ---
 
@@ -428,20 +430,13 @@ All configuration is via environment variables, read from the process environmen
 
 ### Threat icons
 
-On the map each target is a silhouette filled in its class colour and turned along its course: amber for propeller drones (Shahed, FPV, recon), red for jet drones, white for cruise missiles, magenta for ballistics, blue for aviation (KAB, MiG-31K), grey for unknown. Only an icon's shape is used. It comes from `icons/<type>.svg` (white on transparent, nose pointing up), otherwise from a built-in glyph, otherwise from any other image in `icons/` (`png`, `jpg`, `jpeg`, `webp`, `gif`, up to 1 MB) for a type with no glyph. The folder is re-read on every render, so you can swap icons without a restart. Icons are cropped to their shape automatically, so the margin around the drawing doesn't matter. The full-colour `.webp` files are kept for the table below. Map type is Exo 2 and IBM Plex Mono (SIL Open Font License), inlined from `@fontsource`.
+Each target is a silhouette seen from above, filled in its class colour, with darker wings, and turned along its course: amber for propeller drones, red for jet drones, white for cruise missiles, magenta for ballistics, blue for aviation (KAB, MiG-31K), grey for unknown.
 
-| Icon | Type | Meaning |
-| :---: | --- | --- |
-| <img src="icons/uav.webp" width="32" alt=""> | `uav` | Attack drone (Shahed etc.) |
-| <img src="icons/fpv.webp" width="32" alt=""> | `fpv` | FPV drone |
-| <img src="icons/missile.webp" width="32" alt=""> | `missile` | Cruise missile |
-| <img src="icons/ballistic.webp" width="32" alt=""> | `ballistic` | Ballistic missile |
-| <img src="icons/kab.webp" width="32" alt=""> | `kab` | Guided aerial bomb (KAB) |
-| <img src="icons/recon.webp" width="32" alt=""> | `recon` | Reconnaissance drone |
-| <img src="icons/mig31k.webp" width="32" alt=""> | `mig31k` | MiG-31K (Kinzhal carrier) |
-| <img src="icons/unknown.webp" width="32" alt=""> | `unknown` | Unknown / fallback |
+![The marker of every target type, with its file name under it](docs/threat-icons.png)
 
-A type nobody has seen is shown as the usual type of the list it came in. More details are in [icons/README.md](icons/README.md) (in Ukrainian).
+The set ships with the bot (`neptun/silhouettes/`). To use your own picture for a type, put it into `icons/` under the name shown above, for example `icons/uav.svg`; `svg`, `png`, `jpg`, `jpeg`, `webp` and `gif` up to 1 MB work. Only the picture's shape is used, so it needs a transparent background and its nose pointing up. The margin around the drawing doesn't matter. The folder is re-read on every render, so no restart is needed. The names on the map are set in Exo 2 and IBM Plex Mono (SIL Open Font License), inlined from `@fontsource`.
+
+A «Герань-5» has the marker of a jet drone and its own name in the texts. A type nobody has seen is shown as the usual type of the list it came in. More details are in [icons/README.md](icons/README.md) (in Ukrainian).
 
 ---
 
@@ -599,6 +594,7 @@ ukrainealertsbot/
 │   ├── messageRouter.js    # Message text → which reply it asks for
 │   ├── regionContext.js    # Per-region threat/alert analysis, reports, captions
 │   ├── sourceNotes.js      # Credit, what is missing, the siren line
+│   ├── activeFacts.js      # Active drone launches and ballistic alerts as lines of an answer
 │   ├── mapRenderer.js      # Puppeteer + Leaflet render, legend, label placement, render queue
 │   ├── mapScene.js         # Pure map decisions: data time, course line, edge arrows, legend counts
 │   ├── salvo.js            # A salvo on one city as one target, for what is shown
@@ -607,7 +603,8 @@ ukrainealertsbot/
 │   ├── threatMeta.js       # Threat types, alert levels, advisory vs. tracked object, area-only
 │   ├── threatFreshness.js  # How long a threat with no new report stays on (by type)
 │   ├── whyContext.js       # «чому тривога» inputs: live situation, fresh dated posts, fallback
-│   ├── threatIcons.js      # Loads icons/ overrides (defaultIcons.js = built-in SVG badges)
+│   ├── threatIcons.js      # Loads the marker pictures: the built-in set, then icons/ over it
+│   ├── silhouettes/        # The built-in markers, one SVG per target type
 │   ├── alertWatcher.js     # Alert/level/all-clear transitions, live targets, drones, data gaps
 │   ├── kinematics.js       # Typical speeds, time to a region, where an old report is by now
 │   ├── weapons.js          # Which missile is named, and how fast it flies
@@ -630,7 +627,7 @@ ukrainealertsbot/
 │   ├── eventClassifier.js  # Claude as second reader of what the detector found
 │   ├── eventFanout.js      # Which chat hears an event, and whose city is named first
 │   ├── eventState.js       # What was read and announced (survives restarts)
-│   ├── nightLog.js         # Persistent memory of the night's targets and posts
+│   ├── nightLog.js         # Persistent memory of the night's targets, launches and posts
 │   ├── nightDigest.js      # Night facts, caption line, AI prompt body, no-AI fallback
 │   ├── regionMentions.js   # Which regions a channel post mentions
 │   ├── subscriptions.js    # Persisted per-chat subscriptions
@@ -643,7 +640,7 @@ ukrainealertsbot/
 │   ├── keyboards.js        # Inline buttons and their 64-byte callback payloads
 │   ├── statusReport.js     # /status
 │   └── telegramFormat.js   # Telegram HTML helpers, AI-output sanitiser
-├── icons/                  # Threat marker icons (WebP + SVG), drop-in overridable
+├── icons/                  # Your own marker pictures, instead of the built-in ones
 ├── scripts/
 │   ├── render-preview.js   # Render a map to PNG without Telegram
 │   ├── replay.js           # Print what a recorded night would have sent to a region
