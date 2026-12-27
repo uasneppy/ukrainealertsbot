@@ -53,7 +53,7 @@ Targets come from [Kontur](https://kontur.systems/api), sirens from [alerts.in.u
 - **National map.** Oblasts and raions under alert are filled with their alert level (🔴 red / 🟡 yellow). Every target type has a marker of its own, and a legend counts the targets by type. A salvo on one city is one marker with its count. Maps are 2560×1600, as large as Telegram keeps a photo.
 - **Region maps.** These cover all 24 oblasts, Crimea and 30 major cities, including Kyiv and Sevastopol. A city view stays tight on the city and its immediate surroundings, while an oblast view shows the whole oblast. Markers in a region map get text labels: the threat type plus the place it is named with.
 - **Drones by name.** Where Kontur tells them apart, labels, answers and warnings say «Реактивний БпЛА», «Герань-5», «Молнія» or «Ланцет» instead of just «БпЛА».
-- **What has just been launched.** Under the map and in every text answer: `🛫 Пуски БпЛА: Орел ×3 · 20:10` ("drone launches: Oryol") and `⚠️ Загроза балістики з боку: Крим · з 20:14` ("ballistic threat from Crimea"), for as long as Kontur lists them. They are not counted as targets: nobody knows yet where a launched drone is going, and a threat is not a missile.
+- **What has just been launched.** Under the map and in every text answer: `🛫 Пуски БпЛА: Орел ×3 · 20:10` ("drone launches: Oryol"), `⚠️ Загроза балістики з боку: Крим · з 20:14` ("ballistic threat from Crimea") and `🛩️ Зліт МіГ-31К · з 20:51` ("MiG-31K take-off"), for as long as Kontur lists them. They are not counted as targets: nobody knows yet where a launched drone is going, and a threat is not a missile.
 - **Natural-language region parsing.** «Київ», «в Києві», «київській області», «харківщина», «на Буковині» and «в Криму» all resolve. A bare region name only triggers a map when it is the *whole* message, so ordinary group conversation like «їду в Київ» ("I'm going to Kyiv") won't get a reply.
 - **Inline buttons.** 🔄 refreshes the map in place by editing the photo, so the chat doesn't fill with near-identical maps. Region maps also have 🔔 subscribe / 🔕 unsubscribe and 🌙 "what happened overnight" buttons.
 - **Optional street tiles** for the city view. Set `STADIA_API_KEY` (or your own tile URL) to see which street a threat is over. Without it the map has no external dependencies: it shows boundaries only and renders offline.
@@ -218,7 +218,7 @@ stateDiagram-v2
     Red --> Off: all-clear, held CONFIRM_OFF_MS
 ```
 
-**Night log.** The sources keep no history: Kontur lists what is in the air now, and a channel preview holds one page of posts. So the bot keeps its own record of every target (type, swarm size, a thinned trail of positions) every drone launch Kontur lists, and every channel post, together with the regions each post mentions. The log is saved to `/app/data/nightLog.json` and covers about the last 26 hours. "Tonight" starts at 18:00 Kyiv time.
+**Night log.** The sources keep no history: Kontur lists what is in the air now, and a channel preview holds one page of posts. So the bot keeps its own record of every target (type, swarm size, a thinned trail of positions), every drone launch Kontur lists, and every channel post, together with the regions each post mentions. The log is saved to `/app/data/nightLog.json` and covers about the last 26 hours. "Tonight" starts at 18:00 Kyiv time.
 
 ---
 
@@ -371,7 +371,7 @@ All configuration is via environment variables, read from the process environmen
 | `PUPPETEER_EXECUTABLE_PATH` | no | `/usr/bin/chromium` in the image | n/a | Alternative Chromium path (set by the Dockerfile). |
 | `MAX_CONCURRENT_RENDERS` | no | `2` | ✓ | How many maps may render at once. The rest wait in a queue. |
 | `STADIA_API_KEY` | no | unset | ✓ | Free [Stadia Maps](https://stadiamaps.com) key. Adds a dark street basemap under **city** maps only. |
-| `CITY_TILES_URL` | no | unset | ✓ | Any `{z}/{x}/{y}` tile URL template for city maps. Takes priority over `STADIA_API_KEY`. |
+| `CITY_TILES_URL` | no | unset | ✓ | Any `{z}/{x}/{y}` tile URL template for city maps. Takes priority over `STADIA_API_KEY`. Put `{r}` before the extension if the server has `@2x` tiles; without it the streets are drawn enlarged and look soft. |
 | `CITY_TILES_ATTRIBUTION` | no | `© OpenStreetMap` / `© Stadia Maps · © OpenStreetMap` | ✓ | Attribution text drawn on the map when tiles are used. |
 | `CITY_TILES_MAX_ZOOM` | no | `19` | ✓ | Max zoom for `CITY_TILES_URL`. |
 | `THREAT_ICONS_DIR` | no | `./icons` | ✓ | Folder with custom marker icons (see [Threat icons](#threat-icons)). |
@@ -434,7 +434,7 @@ Each target is a silhouette seen from above, filled in its class colour, with da
 
 ![The marker of every target type, with its file name under it](docs/threat-icons.png)
 
-The set ships with the bot (`neptun/silhouettes/`). To use your own picture for a type, put it into `icons/` under the name shown above, for example `icons/uav.svg`; `svg`, `png`, `jpg`, `jpeg`, `webp` and `gif` up to 1 MB work. Only the picture's shape is used, so it needs a transparent background and its nose pointing up. The margin around the drawing doesn't matter. The folder is re-read on every render, so no restart is needed. The names on the map are set in Exo 2 and IBM Plex Mono (SIL Open Font License), inlined from `@fontsource`.
+The set ships with the bot (`neptun/silhouettes/`). Upgrading from a version that kept its icons in `icons/`? Delete any copies left there on the server, or they will stand in for the new ones. To use your own picture for a type, put it into `icons/` under the name shown above, for example `icons/uav.svg`; `svg`, `png`, `jpg`, `jpeg`, `webp` and `gif` up to 1 MB work. Only the picture's shape is used, so it needs a transparent background and its nose pointing up. The margin around the drawing doesn't matter. The folder is re-read on every render, so no restart is needed. The names on the map are set in Exo 2 and IBM Plex Mono (SIL Open Font License), inlined from `@fontsource`.
 
 A «Герань-5» has the marker of a jet drone and its own name in the texts. A type nobody has seen is shown as the usual type of the list it came in. More details are in [icons/README.md](icons/README.md) (in Ukrainian).
 
@@ -594,7 +594,7 @@ ukrainealertsbot/
 │   ├── messageRouter.js    # Message text → which reply it asks for
 │   ├── regionContext.js    # Per-region threat/alert analysis, reports, captions
 │   ├── sourceNotes.js      # Credit, what is missing, the siren line
-│   ├── activeFacts.js      # Active drone launches and ballistic alerts as lines of an answer
+│   ├── activeFacts.js      # Active launches, ballistic alerts, MiG-31K take-offs as lines
 │   ├── mapRenderer.js      # Puppeteer + Leaflet render, legend, label placement, render queue
 │   ├── mapScene.js         # Pure map decisions: data time, course line, edge arrows, legend counts
 │   ├── salvo.js            # A salvo on one city as one target, for what is shown

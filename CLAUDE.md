@@ -50,7 +50,7 @@ renaming the directory would touch every import and bury whatever else changed.
 | `neptun/feedClock.js` | Kontur's clock against ours, learnt from `generated_at`; ages are measured by the feed's clock |
 | `neptun/boundaries/`, `neptun/fetchGeo.js` | Country, oblast and raion outlines shipped with the bot (its README has the source and licence) |
 | `neptun/sourceNotes.js` | The words about the data itself: the credit, what is missing, the official siren's line next to a target |
-| `neptun/activeFacts.js` | Pure: Kontur's active drone launches and ballistic alerts → the lines every answer shows, and whether a «✅» may be said next to them. They reach an answer inside what `describeDataTime` returns |
+| `neptun/activeFacts.js` | Pure: Kontur's active drone launches, ballistic alerts and MiG-31K take-offs → the lines every answer shows, and whether a «✅» may be said next to them. They reach an answer inside what `describeDataTime` returns |
 | `neptun/salvo.js` | A salvo on one city as one target, for what is shown only |
 | `neptun/frameCache.js` | Fingerprint-gated reuse and coalescing of rendered frames |
 | `neptun/mapRenderer.js` | Puppeteer + Leaflet render, legend, captions, render concurrency cap, label placement. `buildMapPayload` prepares everything without a browser; `_renderOnPage` is the function serialised into the page |
@@ -142,7 +142,8 @@ position and is only *aimed* at an oblast keeps the position and has no course.
 `mig31k` entry means "it took off", a threat post means something *may* be
 launched. Read as an object, an advisory became "балістика наближається, ~40
 км" for a missile nobody had launched. `threatNature()` in `threatMeta.js`
-makes the call once; MiG-31K is a nationwide event, never a per-region target.
+makes the call once; MiG-31K is a nationwide event, never a per-region target:
+answers say it in a line of its own ("A launch is not a target either").
 `destination: true` means the point is where a target is *heading*, so it reads
 "курсом на", not "над", and a target aimed outside a region is not approaching
 it. Nationwide events come from text (`eventDetector.js`) and are judged
@@ -156,13 +157,17 @@ mention is a launch only with its own verb, course, target or direction, or as
 the one-word shout «Балістика!»; any other bare mention there is an inventory
 line to the keywords.
 
-**A launch is not a target either.** Kontur's active drone launches and
-ballistic alerts stand in every answer as lines of their own, with their time,
-and nowhere else: not counted, not drawn, no distance, no arrival. Kontur's
-place for an alert is where it was detected, so it reads «з боку», never as the
-place at risk. While an alert is on, or the list of alerts is unavailable, no
-answer says «✅»; a list that is down is named (`missingFactsNote`). `count: 1`
-may mean "not stated", so `×N` is written from two up.
+**A launch is not a target either.** Kontur's active drone launches, ballistic
+alerts and MiG-31K take-offs stand in every answer as lines of their own, for as
+long as Kontur lists them: not counted, no distance, no arrival. Kontur's place
+for an alert is where it was detected, so it reads «з боку», never as the place
+at risk. While an alert or a MiG-31K is up, or their list is unavailable, no
+answer says «✅»: a city once read «загроз не зафіксовано» during a take-off,
+because the carrier is in no region. A list that is down is named
+(`missingFactsNote`). The time is the first one reported for that id, or none.
+`count: 1` may mean "not stated", so `×N` is written from two up and the night
+total says «щонайменше» rather than count it as one. The AI's «чому» answer gets
+these lines from the bot, not from the model.
 
 **A fast missile without a course is not "approaching".** This holds for those
 that have a position (Х-22): one with a heading toward the city is announced

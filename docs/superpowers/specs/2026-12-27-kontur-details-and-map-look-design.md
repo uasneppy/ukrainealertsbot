@@ -54,3 +54,13 @@ Kontur tells the bot more than the bot passes on. It knows a «Герань-5» 
 ## Left to the builder
 
 Function bodies, test layout, and the split of helpers inside a file.
+
+## Changed after the final review
+
+- **A MiG-31K take-off is one of the lines too**, for as long as Kontur lists it, and it holds back the «✅» like a ballistic alert. As a target it belonged to no region, so a city answer could say that nothing was recorded while one was up, and after thirty minutes the country answer could as well.
+- **A launch with no stated number is not one drone.** The night total says «щонайменше N», or that the number is not given; the push about launches names the sites and gives a total only when every site has a number.
+- **The note about a missing list names the MiG-31K too**: «Дані про загрозу балістики і зліт МіГ-31К недоступні».
+- **A time is that of the first report, or it is left out.**
+- **«чому тривога» gets the lines from the bot**, under the model's text, so they cannot be left out.
+- **Arrows at the edge of a map carry the drone type** as the labels do.
+- **Street tiles** (opt-in) keep the size of their names: Leaflet's `detectRetina` is off.
