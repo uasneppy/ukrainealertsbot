@@ -249,11 +249,16 @@ export function edgePoint(cx, cy, bearing, rect) {
  */
 export function mergeEdgeArrows(items, minGap, limit) {
   const kept = [];
-  // `by` counts objects per kind behind one arrow, so the arrow can say "one
+  // `by` counts objects per name behind one arrow, so the arrow can say "one
   // missile and three more" instead of putting the missile's name on a total
-  // that is mostly drones. What is aimed elsewhere is another kind here: the
-  // arrow names one place and must not send the rest to it.
-  const kindOf = (item) => (item.aimed ? item.cls + '>' + item.to : item.cls);
+  // that is mostly drones. By the name it shows, not the class: a class holds
+  // several kinds, and one «Ланцет» beside five other drones is not six of it.
+  // What is aimed elsewhere is another kind here: the arrow names one place and
+  // must not send the rest to it.
+  const kindOf = (item) => {
+    const name = item.label || item.cls;
+    return item.aimed ? name + '>' + item.to : name;
+  };
   const fold = (into, item) => {
     const n = item.count || 1;
     into.count += n;

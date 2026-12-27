@@ -293,6 +293,28 @@ describe('mergeEdgeArrows — arrows that would sit on top of each other', () =>
     expect(out[0]).toMatchObject({ own: 7, count: 7, mixed: false });
   });
 
+  // The arrow says a kind's name, and a class holds several kinds: counted by
+  // class, one «Ланцет» beside five Shaheds read as six «Ланцет».
+  const arrowText = (threats) => {
+    const items = offFrameTargets({ centre: KYIV, frameKm: 40, threats }).map((t) => ({ ...t, x: 0, y: 0 }));
+    const arrows = mergeEdgeArrows(items, 80, 8);
+    expect(arrows).toHaveLength(1);
+    return edgeArrowText(arrows[0]);
+  };
+  const north = (id, km, extra) => ({ id, lat: KYIV.lat + km / 111.195, lon: KYIV.lon, ...extra });
+
+  it.each([
+    ['uav', 'lancet', 5, 'Ланцет та ще 5 · 50 км'],
+    ['missile', 'kh22', 3, 'Ракета Х-22 та ще 3 · 50 км'],
+  ])('puts the name of a %s of its own kind (%s) on that kind’s count only', (type, subtype, others, text) => {
+    expect(arrowText([north('a', 50, { type, subtype }), north('b', 52, { type, count: others })])).toBe(text);
+  });
+
+  it('counts two of one kind together', () => {
+    const lancet = { type: 'uav', subtype: 'lancet' };
+    expect(arrowText([north('a', 50, lancet), north('b', 52, lancet)])).toBe('Ланцет ×2 · 50 км');
+  });
+
   it('never drops a target: past the limit the rest fold into the nearest arrow', () => {
     const items = Array.from({ length: 5 }, (_, k) => ({ x: k * 200, y: 0, km: 50 + k, count: 1, cls: 'uav', label: 'БпЛА' }));
     const out = mergeEdgeArrows(items, 80, 3);
