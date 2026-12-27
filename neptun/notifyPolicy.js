@@ -208,20 +208,6 @@ export function alertRoute(event) {
 }
 
 /**
- * Which settings category a regional advisory belongs to, and the dedupe key
- * that lets the nationwide version of the same warning silence it. Ballistic
- * risk is the one that arrives both ways (a NEPTUN marker over the city and
- * the Air Force's own message); the rest only ever come from the map.
- */
-export function advisoryRoute(threatType, regionCacheKey) {
-  const type = String(threatType ?? '').toLowerCase();
-  if (type === 'ballistic') {
-    return { category: 'ballistic', key: `ballistic_threat|${regionCacheKey}` };
-  }
-  return { category: 'targets', key: `${type}_advisory|${regionCacheKey}` };
-}
-
-/**
  * Settings category for a live target. A ballistic missile heading for the
  * city is exactly what a chat's «Балістика» switch is about; filing it under
  * «Цілі поблизу» meant a chat that turned ballistics off still got them, and

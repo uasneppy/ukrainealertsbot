@@ -62,13 +62,12 @@ import {
   createCatchUpGate,
   eventPriority,
   alertRoute,
-  advisoryRoute,
   threatRoute,
 } from './neptun/notifyPolicy.js';
 
 // Category routing lives with the rest of the notification policy (the replay
 // tool needs it without starting a bot); re-exported for the tests here.
-export { alertRoute, advisoryRoute, threatRoute, eventPriority };
+export { alertRoute, threatRoute, eventPriority };
 import { createEventWatcher } from './neptun/eventWatcher.js';
 import { createEventFanout } from './neptun/eventFanout.js';
 import { loadEventState, recordEventState, flushEventState, getEventState } from './neptun/eventState.js';
@@ -849,9 +848,6 @@ if (token && !isTestEnv) {
   // How long an all-clear must hold before it's announced (flap guard). Lower =
   // faster "відбій", at the cost of a bigger chance of a premature one.
   const confirmOffMs = numEnv('CONFIRM_OFF_MS');
-  // How long a regional advisory (ballistic risk over Kyiv) stays silent after
-  // it was announced once, however many times the feed re-issues it.
-  const advisoryQuietMs = numEnv('ADVISORY_QUIET_MS');
   // How long further KAB messages for an oblast are held back after one went
   // out (counted and named in the next one). 0 = every KAB, as before.
   const kabOblastQuietMs = numEnv('KAB_OBLAST_QUIET_MS');
@@ -928,7 +924,7 @@ if (token && !isTestEnv) {
     chatNotifier,
     targetDedupe,
     getMode: getChatMode,
-    routes: { alertRoute, advisoryRoute, threatRoute },
+    routes: { alertRoute, threatRoute },
     ...(targetTtlMs !== undefined ? { targetTtlMs } : {}),
   });
 
@@ -970,7 +966,6 @@ if (token && !isTestEnv) {
     getGeo: getGeoData,
     ...(liveAlertTypes ? { liveAlertTypes } : {}),
     ...(liveAlertKm !== undefined ? { liveAlertKm } : {}),
-    ...(advisoryQuietMs !== undefined ? { advisoryQuietMs } : {}),
     ...(kabOblastQuietMs !== undefined ? { kabOblastQuietMs } : {}),
     // The all-clear waits this long while targets are still in or near the
     // region; drones, ballistics and the data-gap notice have their own knobs.

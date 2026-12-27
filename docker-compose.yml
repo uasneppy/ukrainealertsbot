@@ -72,7 +72,6 @@ services:
       # Optional tuning for live per-target notifications (code defaults used if unset).
       - LIVE_ALERT_TYPES=${LIVE_ALERT_TYPES:-}
       - LIVE_ALERT_KM=${LIVE_ALERT_KM:-}
-      - ADVISORY_QUIET_MS=${ADVISORY_QUIET_MS:-}
       - KAB_OBLAST_QUIET_MS=${KAB_OBLAST_QUIET_MS:-}
       - TARGET_TTL_MS=${TARGET_TTL_MS:-}
       - QUIET_HOURS=${QUIET_HOURS:-}

@@ -48,12 +48,12 @@ renderer — it needs no Telegram token and writes a PNG you can open.
 | `neptun/whyContext.js` | What «чому тривога» may know: live alerts/threats and only posts from the last 45 min, each with its time |
 | `aiAnalysis.js` | Every Claude call that writes text for a person (`ANTHROPIC_API_KEY`, `ANTHROPIC_MODEL`); prompts and `/status` health |
 | `neptun/subscriptions.js` | Persisted per-chat region subscriptions |
-| `neptun/alertWatcher.js` | Polls subscribed regions; emits alert/all-clear transitions, live per-target events (by distance or by time to the region; stages `far`, `near`, `dest`, `in`), once-per-window advisories (a ballistic *risk* over a city), opt-in drone events and one `data` lost/restored event |
+| `neptun/alertWatcher.js` | Polls subscribed regions; emits alert/all-clear transitions, live per-target events (by distance or by time to the region; stages `far`, `near`, `dest`, `in`), opt-in drone events and one `data` lost/restored event |
 | `neptun/kinematics.js` | Typical speeds by type, time to a circle or a boundary, where a target with an old report probably is by now (brings a warning forward, never cancels one) |
 | `neptun/weapons.js` | Which missile the feed names (`identifyWeapon`) and its speed; `isFastMissile` puts a «Циркон» on ballistic timing though its type is `missile` |
 | `neptun/etaBoard.js` | «що летить» / «підліт київ» / `/eta`: missiles in the air as text, with times to the cities on their course |
 | `neptun/trackLinking.js` | Links a target that reappears under a new id to the one that vanished (`TRACK_LINKING`, off by default; never ballistic) |
-| `neptun/notifyPolicy.js` | Pure: category of an alert/advisory/target message, message lifetime by type, urgency order |
+| `neptun/notifyPolicy.js` | Pure: category of an alert/target message, message lifetime by type, urgency order |
 | `neptun/targetPresence.js` | Whether a queued warning's targets are gone: only when an authoritative read, taken well after any source last listed them, lacks them. Absence from the socket alone proves nothing |
 | `neptun/regionNotifier.js` | Turns watcher events into per-chat messages: chat mode, target dedupe, catch-up summary for a chat whose message expired |
 | `neptun/liveMessages.js` | One target warning per chat and region kept current by silent edits (`LIVE_MESSAGES`, off by default) |
@@ -118,13 +118,14 @@ direction, a course, a trail or a marker: `buildRegionStatus` puts it in
 chip, the night log keeps the oblast instead of a sample. Read as a point it
 became "БпЛА у регіоні" for a city in another oblast.
 
-**A warning is not a missile.** NEPTUN uses the same threat types for a tracked
-object («Крилата ракета» with a trail) and for a risk («Балістична загроза»
-placed over a city, a `mig31k` marker meaning "it took off"). Read as an
-object, an advisory became "балістика наближається, ~40 км" for a missile
-nobody had launched. `threatNature()` in `threatMeta.js` makes the call once;
-advisories are phrased as a risk, said once per region per quiet window, and
-MiG-31K is a nationwide event, never a per-region target. `destination: true`
+**A warning is not a missile.** A feed can use the same threat types for a
+tracked object and for a risk: the `mig31k` marker means "it took off", and old
+recordings carry NEPTUN's «Балістична загроза» placed over a city. Read as an
+object, that became "балістика наближається, ~40 км" for a missile nobody had
+launched. `threatNature()` in `threatMeta.js` makes the call once; an advisory
+gets no target message and holds no all-clear (the ballistic risk is told by the
+attack messages, the MiG-31K by the event watcher, as a nationwide event, never
+a per-region target). `destination: true`
 means the point is where a target is *heading*, so it reads "курсом на", not
 "над". Nationwide events come from text (`eventDetector.js`) and are judged
 sentence by sentence, conservatively: a missed take-off is covered by the

@@ -11,7 +11,7 @@ import { createTargetDedupe } from '../neptun/targetDedupe.js';
 import { PRIORITY } from '../telegramSender.js';
 import { resolveRegion } from '../neptun/regionResolver.js';
 import { stripHtml } from '../neptun/telegramFormat.js';
-import { alertRoute, advisoryRoute, threatRoute } from '../bot.js';
+import { alertRoute, threatRoute } from '../bot.js';
 
 const KYIV = resolveRegion('київ');
 const OBLAST = resolveRegion('київська область');
@@ -40,7 +40,7 @@ function make({ settings = {}, modes = {}, results = {}, targetTtlMs = undefined
     chatNotifier,
     targetDedupe: createTargetDedupe(),
     getMode: (chatId) => modes[chatId] ?? 'standard',
-    routes: { alertRoute, advisoryRoute, threatRoute },
+    routes: { alertRoute, threatRoute },
     targetTtlMs,
   });
   const settle = async () => { await Promise.all(pending); await new Promise((r) => setTimeout(r, 0)); };
@@ -215,25 +215,6 @@ describe('alert events', () => {
     notify({ kind: 'alert', region: KYIV, active: false, peakLevel: 'red', chatIds: ['1'], status: null, remaining: { inRegion: 0, near: 2 } });
     expect(sent[0].text).toContain('Відбій');
     expect(sent[0].text).toContain('поблизу ще 2');
-  });
-});
-
-describe('advisory events', () => {
-  const advisory = (tier, nearby) => ({
-    kind: 'advisory', region: KYIV, chatIds: ['calm', 'std', 'max'],
-    events: [{ tier, ...(nearby ? { nearby } : {}), threat: threat('adv', 'ballistic', { title: 'Загроза балістики', locality: 'Біла Церква', advisory: true }) }],
-  });
-
-  it('for the region itself reach every mode', () => {
-    const { notify, sent } = make({ modes: { calm: 'calm', max: 'max' } });
-    notify(advisory('calm'));
-    expect(sent).toHaveLength(3);
-  });
-
-  it('declared next door reach only the modes that asked to hear further out', () => {
-    const { notify, sent } = make({ modes: { calm: 'calm', max: 'max' } });
-    notify(advisory('max', true));
-    expect(sent.map((m) => m.chatId)).toEqual(['max']);
   });
 });
 

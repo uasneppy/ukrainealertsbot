@@ -21,7 +21,7 @@ import { createTargetDedupe } from './targetDedupe.js';
 import { createEventWatcher, DEFAULT_EVENT_POLL_MS } from './eventWatcher.js';
 import { createEventFanout } from './eventFanout.js';
 import { createAttackRuntime } from './attackRuntime.js';
-import { alertRoute, advisoryRoute, threatRoute } from './notifyPolicy.js';
+import { alertRoute, threatRoute } from './notifyPolicy.js';
 import { NOTIFY_CATEGORIES, DEFAULT_CHAT_MODE } from './chatSettings.js';
 import { stripHtml } from './telegramFormat.js';
 
@@ -128,7 +128,7 @@ export async function replayRecording({
     chatNotifier,
     targetDedupe: createTargetDedupe({ now }),
     getMode: () => mode,
-    routes: { alertRoute, advisoryRoute, threatRoute },
+    routes: { alertRoute, threatRoute },
   });
 
   let frameIndex = -1;

@@ -3,10 +3,9 @@
  *
  * The watchers decide *what* happened; this decides who hears about it:
  *   • the chat's category settings (a chat that muted «Калібри» stays quiet),
- *   • one notice per chat per key inside a window — the same ballistic risk
- *     reaches the bot twice, once as a NEPTUN advisory placed over Kyiv and
- *     once as the Air Force's own message. Both are true; one message is the
- *     warning, the second is the bot repeating itself.
+ *   • one notice per chat per key inside a window — the same warning can
+ *     reach the bot by two routes. Both are true; one message is the warning,
+ *     the second is the bot repeating itself.
  *
  * Keys are "<kind>" for a nationwide event and "<kind>|<region>" for a
  * regional one. A nationwide warning covers its regions, so it silences the

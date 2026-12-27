@@ -69,10 +69,10 @@ Data comes from the [NEPTUN](https://neptun.in.ua) live feed: a WebSocket for re
 - **Alert levels.** Since September 2026 an alert has a level: 🟡 **yellow** is a drone threat and 🔴 **red** is a missile, missile-and-drone or massive drone threat. Yellow → red is sent at once. Red → yellow is held like an all-clear. An entry without a level is treated as red, but the bot never *says* "червоний рівень" (red level) unless the feed said so.
 - **Live target alerts.** A missile, ballistic missile or guided bomb (KAB) gets its own message when it **approaches** a subscribed region and again when it **enters** the region. "Approaches" means either within 120 km and heading roughly toward it (`LIVE_ALERT_KM`), or expected there within its type's lead time, whichever comes first: a cruise missile is announced about 12 minutes out (roughly 160 km at a typical speed), a KAB 5 minutes out. A ballistic missile heading toward the region is announced within 400 km (`BALLISTIC_ALERT_KM`); one whose course is not known only within 200 km (`BALLISTIC_NO_COURSE_KM`), and then as «курс невідомий», not «наближається». When the last report is old, the bot also works out where the target probably is by now; that can bring a warning forward, never cancel one, and such times are worded as estimates.
 - **Drones are opt-in.** «🛸 Дрони поруч» in `/settings` is off by default, so a drone-heavy night doesn't become a flood of messages. A chat that turns it on hears about attack drones within 25 km of a city (`DRONE_ALERT_KM`) or on approach to an oblast, at most once per 3 minutes per region (`DRONE_QUIET_MS`), several drones in one message.
-- **Three modes per chat.** «Спокійний» (calm): alerts, targets already over the region or heading for it, ballistics; launches and carrier take-offs arrive silently at night. «Стандартний» (standard, the default): also targets on approach. «Максимальний» (maximum): also targets on course that are still far, and advisories in neighbouring districts.
+- **Three modes per chat.** «Спокійний» (calm): alerts, targets already over the region or heading for it, ballistics; launches and carrier take-offs arrive silently at night. «Стандартний» (standard, the default): also targets on approach. «Максимальний» (maximum): also targets on course that are still far.
 - **Says when it cannot see.** If the data has been unreadable for 45 s (`DATA_LOST_MS`), chats in a region with an alert running or a target that was on its way are told once that the bot has no data, and once more when it is back. Silence is never left to read as calm.
 - **Area-only targets are not points.** If the sources only named an oblast («Ракета на Одеську область», "missile toward Odesa oblast"), the bot shows no distance and no course, only "по області · точне місце невідоме" ("somewhere in the oblast, exact position unknown").
-- **A warning is not a missile.** A NEPTUN *risk* marker, such as a ballistic threat over a city, is sent as a clearly worded advisory once per region per 30 minutes (`ADVISORY_QUIET_MS`). It is never presented as an inbound missile.
+- **A warning is not a missile.** A *risk* marker, such as the MiG-31K one, is never presented as an inbound missile and does not hold an all-clear.
 - **One target, one message per stage.** A target that drops out of one feed read and comes back, or swings its heading, is not announced again. A chat subscribed to both a city and its oblast hears a missile once, not once per region. A live ballistic missile goes under the «Балістика» setting, everything else under «Цілі поблизу».
 - **KABs on a front-line oblast are grouped.** After one KAB message for an oblast, further ones are held back for 10 minutes (`KAB_OBLAST_QUIET_MS`) and counted in the next message. A new bomb already located over the oblast is never held.
 - **Optional: the same target under a new id** (`TRACK_LINKING=on`). NEPTUN sometimes re-issues a target with a new id; with this on, a target whose place, course and speed fit one that just vanished is not announced a second time. Ballistic missiles are never linked. Off by default.
@@ -375,7 +375,6 @@ All configuration is via environment variables, read from the process environmen
 | `BALLISTIC_NO_COURSE_KM` | no | `200` | ✓ | The same for a ballistic marker whose course is unknown. Never wider than `BALLISTIC_ALERT_KM`. |
 | `DRONE_ALERT_KM` | no | `25` | ✓ | For chats with «Дрони поруч» on: a drone this close (km) to a city is announced. |
 | `DRONE_QUIET_MS` | no | `180000` (3 min) | ✓ | Drone messages for one region are at most this frequent; the rest is counted into the next one. |
-| `ADVISORY_QUIET_MS` | no | `1800000` (30 min) | ✓ | After a regional advisory (e.g. ballistic risk over a city), how long the same advisory stays silent. |
 | `WATCHER_INTERVAL_MS` | no | `8000` | ✓ | Fallback check interval for subscribed regions. The WebSocket also wakes the watcher instantly on changes. |
 | `CONFIRM_OFF_MS` | no | `30000` | ✓ | How long an all-clear (or red → yellow) must hold before it is announced. `0` announces it at once. |
 | `CONFIRM_OFF_THREAT_MS` | no | `90000` | ✓ | The same hold while a target is in or close to the region (the longer of the two applies). |
@@ -517,7 +516,7 @@ All categories are on by default except `drones`. Regional notifications go to c
 | `alert` | 🔴 Тривога / відбій | Alert start and all-clear, level changes |
 | `yellow` | 🟡 Жовтий рівень | Yellow-level (drone) alerts. Turn off to hear only red. Anything that reaches red is still sent under `alert`. |
 | `targets` | 🚀 Цілі поблизу | Live targets of `LIVE_ALERT_TYPES` (missiles, ballistic missiles, KABs) approaching or entering the region |
-| `ballistic` | 💥 Балістика | Ballistic-threat advisories for the region; nationwide ballistic and Zircon/Oniks threats, launches and stand-downs |
+| `ballistic` | 💥 Балістика | Ballistic attacks on the region; nationwide ballistic and Zircon/Oniks threats, launches and stand-downs |
 | `mig31k` | 🛩 МіГ-31К / «Кинджал» | MiG-31K take-off, Kinzhal launches, their stand-down |
 | `strategic` | ✈️ Стратегічна авіація | Signs of preparation, bomber take-off, cruise missile and Kh-22/Kh-32 launches, missiles entering Ukraine |
 | `kalibr` | 🚢 «Калібри» | Kalibr carriers at sea, launches |
@@ -579,7 +578,7 @@ ukrainealertsbot/
 │   ├── threatFreshness.js  # How long a threat NEPTUN stopped updating stays on (by type)
 │   ├── whyContext.js       # «чому тривога» inputs: live situation, fresh dated posts, fallback
 │   ├── threatIcons.js      # Loads icons/ overrides (defaultIcons.js = built-in SVG badges)
-│   ├── alertWatcher.js     # Alert/level/all-clear transitions, live targets, advisories, drones, data gaps
+│   ├── alertWatcher.js     # Alert/level/all-clear transitions, live targets, drones, data gaps
 │   ├── kinematics.js       # Typical speeds, time to a region, where an old report is by now
 │   ├── weapons.js          # Which missile the feed names, and how fast it flies
 │   ├── etaBoard.js         # «що летить» / «підліт київ»

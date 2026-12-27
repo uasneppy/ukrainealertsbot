@@ -7,12 +7,6 @@
  *     appearing near a subscribed region or entering it. These are the
  *     "react now" notifications the operator asked for. Ballistics are not
  *     among them: they are told once per attack, not once per track id.
- *   • Advisories — NEPTUN marks a *risk* ("Балістична загроза" over Kyiv, a
- *     MiG-31K in the air) with the same threat types it uses for tracked
- *     objects. Read as an object, a ballistic advisory became "балістика
- *     наближається, ~40 км" for a missile nobody had launched. So advisories
- *     are told apart (threatMeta.threatNature), phrased as a warning, and said
- *     once per region per quiet window — not on every re-issued track id.
  *
  * Rules that keep this a notifier and not a firehose:
  *
@@ -33,19 +27,14 @@
  *     An area-only target («Ракета на Одеську область») is announced to that
  *     oblast as exactly that — no distance, no "над" — and again once it has a
  *     real position.
- *  5. An advisory is said once. NEPTUN re-issues advisory tracks under new ids
- *     as sources repeat the warning; each would otherwise be "news" again.
- *     After one announcement the same kind of advisory for the same region is
- *     silent for advisoryQuietMs, however many ids it goes through.
- *
- *  6. Time, not kilometres. A target is "approaching" when it is expected in
+ *  5. Time, not kilometres. A target is "approaching" when it is expected in
  *     the region within the minutes its type allows (kinematics.js) — or, as
  *     before, when it is close and heading this way. The old distance rule is
  *     kept beside the new one: an estimate may only ever warn earlier.
- *  7. Silence is not calm. When the data has been gone for a while and a
+ *  6. Silence is not calm. When the data has been gone for a while and a
  *     region has an alert or a target, people are told once that the bot is
  *     blind — and once more when it can see again.
- *  8. Targets and sirens come from two sources that fail apart. Each is judged
+ *  7. Targets and sirens come from two sources that fail apart. Each is judged
  *     on its own: unknown sirens change no alert state, and a target list that
  *     is missing neither removes what it held nor, coming back for the first
  *     time, makes it news.
@@ -117,13 +106,6 @@ export const DEFAULT_THREAT_FORGET_MS = 10 * 60 * 1000;
  */
 export const DEFAULT_LIVE_ALERT_TYPES = ['missile', 'kab'];
 /**
- * After an advisory (e.g. ballistic risk) is announced for a region, the same
- * kind of advisory there stays silent this long. Sources repeat the warning
- * every few minutes through the night; one message is the warning, the rest
- * is noise that teaches people to mute the bot.
- */
-export const DEFAULT_ADVISORY_QUIET_MS = 30 * 60 * 1000;
-/**
  * For a whole-oblast subscription, KAB events are said at most this often.
  * Along the front an oblast sees guided bombs every few minutes all day; a
  * message for each teaches people to mute the bot, and then they miss the
@@ -171,9 +153,6 @@ export const DEFAULT_DRONE_QUIET_MS = 3 * 60_000;
 export const DEFAULT_LIVE_GONE_MS = 45_000;
 /** The "maximum" chat mode hears about a target at this multiple of the usual lead time. */
 const FAR_FACTOR = 2;
-/** An advisory this far outside the region is still offered: to everyone / to "maximum" only. */
-const ADVISORY_NEAR_KM = 30;
-const ADVISORY_FAR_KM = 100;
 /** Inside a city's zone a time is given only to a missile that will pass this close. */
 const CITY_PASS_KM = 30;
 /** Heading within this many degrees of the region counts as "approaching". */
@@ -256,7 +235,6 @@ export function createAlertWatcher({
   liveAlertKm = DEFAULT_LIVE_ALERT_KM,
   ballisticKm = DEFAULT_BALLISTIC_KM,
   ballisticNoCourseKm = DEFAULT_BALLISTIC_NO_COURSE_KM,
-  advisoryQuietMs = DEFAULT_ADVISORY_QUIET_MS,
   droneTypes = DEFAULT_DRONE_TYPES,
   droneKm = DEFAULT_DRONE_KM,
   droneQuietMs = DEFAULT_DRONE_QUIET_MS,
@@ -278,8 +256,7 @@ export function createAlertWatcher({
   /**
    * cacheKey → { confirmedLevel, candidateLevel, candidateSince, peak,
    *              threats: Map<id, { stage, lastSeenAt, … }>,
-   *              drones: Map<id, { stage, lastSeenAt }>,
-   *              advisories: Set<id>, advisoryAt: Map<type, epoch ms> }
+   *              drones: Map<id, { stage, lastSeenAt }> }
    * Levels are 'off' | 'yellow' | 'red'; `peak` is the highest confirmed level
    * of the alert now running (null when none), so its відбій can be routed to
    * the chats that heard about it. A threat's `stage` is the highest stage
@@ -370,8 +347,8 @@ export function createAlertWatcher({
   function stageTargets(status, region, feature, feedNow) {
     const byId = new Map();
     const consider = (threat, stage, extra = {}) => {
-      // Advisories are handled by trackAdvisories: an approach cone and a
-      // distance mean nothing for a warning about a place.
+      // An advisory is a warning, not an object (threatMeta.threatNature):
+      // announced as a target it is a missile nobody launched.
       if (!threat?.id || !watchedSet.has(threat.type) || threat.nature === 'advisory') return;
       const prev = byId.get(threat.id);
       if (!prev || STAGE_RANK[stage] > STAGE_RANK[prev.stage]) byId.set(threat.id, { threat, stage, ...extra });
@@ -532,52 +509,6 @@ export function createAlertWatcher({
     if (state.droneAt != null && droneQuietMs > 0 && t - state.droneAt < droneQuietMs) return [];
     state.droneAt = t;
     for (const event of events) state.droneHeld.delete(event.threat.id);
-    return events;
-  }
-
-  /**
-   * Advisories that apply to the region: a warning positioned inside it (an
-   * oblast-wide risk is placed at the oblast; a city one at the city), or
-   * just outside it — «загроза балістики» for the neighbouring oblast is
-   * offered too, marked as nearby, further out only to chats in "maximum"
-   * mode. Announced once per type per quiet window, regardless of how many
-   * track ids the feed issues for it; the id set is still recorded so the
-   * same track is never considered twice.
-   *
-   * @returns {Array<{ threat: object, tier: string, nearby?: boolean }>}
-   */
-  function trackAdvisories(state, status, region, { isSeed, t }) {
-    const events = [];
-    const seen = new Set();
-    const isAdvisory = (threat) => threat?.id && threat.nature === 'advisory' && prioritySet.has(threat.type);
-    const offer = (threat, key, tier, blockedBy, extra = {}) => {
-      seen.add(threat.id);
-      const known = state.advisories.has(threat.id);
-      state.advisories.add(threat.id);
-      // Whatever is on the board when the region is first seen was announced
-      // before (or is history): its ids are recorded, and nothing else. The
-      // quiet window is not started — nothing shows a message went out, and a
-      // window started on a guess silenced the next real warning for half an
-      // hour after every restart.
-      if (known || isSeed(threat)) return;
-      // "Never announced" must not read as "announced at epoch 0": with a
-      // small clock that would look like inside the quiet window.
-      if (blockedBy.some((k) => state.advisoryAt.has(k) && t - state.advisoryAt.get(k) < advisoryQuietMs)) return;
-      state.advisoryAt.set(key, t);
-      events.push({ threat, tier, ...extra });
-    };
-    for (const threat of status.threatsIn) {
-      if (isAdvisory(threat)) offer(threat, threat.type, 'calm', [threat.type]);
-    }
-    for (const threat of status.threatsNear) {
-      if (!isAdvisory(threat)) continue;
-      const gapKm = region.kind === 'city' ? threat.distanceKm - (region.radiusKm ?? 60) : threat.distanceKm;
-      if (gapKm > ADVISORY_FAR_KM) continue;
-      const tier = gapKm <= ADVISORY_NEAR_KM ? 'standard' : 'max';
-      // Silent after the same warning for the region itself, or for the same band.
-      offer(threat, `${threat.type}:${tier}`, tier, [threat.type, `${threat.type}:${tier}`, `${threat.type}:standard`], { nearby: true });
-    }
-    for (const id of [...state.advisories]) if (!seen.has(id)) state.advisories.delete(id);
     return events;
   }
 
@@ -831,8 +762,6 @@ export function createAlertWatcher({
           targetAt: new Map(),
           threats: new Map(),
           drones: new Map(),
-          advisories: new Set(),
-          advisoryAt: new Map(),
         };
         states.set(region.cacheKey, state);
       }
@@ -931,12 +860,6 @@ export function createAlertWatcher({
       const drones = trackDrones(state, status, region, feature, { isSeed, missing, t, feedNow });
       if (drones.length) announced.push({ kind: 'drones', region, chatIds, events: drones, status });
 
-      // ── Advisories (a risk announced for the region, not an object) ──
-      const advisories = trackAdvisories(state, status, region, { isSeed, t });
-      if (advisories.length) {
-        announced.push({ kind: 'advisory', region, chatIds, events: advisories, status });
-      }
-
       reportLive(state, byId, status, region, chatIds, { missing, t, feedIds });
     }
 
@@ -991,8 +914,6 @@ export function createAlertWatcher({
       confirmed: alertRunning(v),
       threats: new Map(v.threats),
       drones: new Map(v.drones),
-      advisories: new Set(v.advisories),
-      advisoryAt: new Map(v.advisoryAt),
     }])),
     start() {
       if (timer) return;
@@ -1218,31 +1139,6 @@ export function formatThreatNotification({ region, events, heldKab = 0, status =
   }
   if (events.length > 6) lines.push(`  ${i(`…та ще ${events.length - 6}`)}`);
   lines.push(...heldKabLine(heldKab), ...sirenLines(status));
-  lines.push('');
-  lines.push(mapHint(region));
-  return lines.join('\n');
-}
-
-/**
- * Ukrainian text for advisories in a region. Deliberately not urgent-sounding:
- * it says a risk was announced, quotes NEPTUN's own explanation when there is
- * one, and states plainly that nothing has been launched — the sentence that
- * was missing when "Балістика — Київ, наближається" went out for a warning.
- */
-export function formatAdvisoryNotification({ region, events }) {
-  const lines = [];
-  for (const { threat, nearby } of events.slice(0, 4)) {
-    lines.push(`⚠️ ${threat.emoji} ${b(`${threat.name} — ${region.name}`)}`);
-    // Announced for a neighbouring place, not for this one: say which.
-    if (nearby) {
-      const place = threat.locality || threat.sourceRegion;
-      lines.push(place ? `Оголошено поруч: ${esc(place)}.` : 'Оголошено поруч із регіоном.');
-    }
-    const explanation = String(threat.explanationShort ?? '').trim();
-    if (explanation) lines.push(i(explanation.length > 200 ? `${explanation.slice(0, 199)}…` : explanation));
-  }
-  lines.push('');
-  lines.push('Це попередження про ризик, а не зафіксований пуск. Стежте за тривогою у своєму районі.');
   lines.push('');
   lines.push(mapHint(region));
   return lines.join('\n');

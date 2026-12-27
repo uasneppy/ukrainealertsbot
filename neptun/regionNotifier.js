@@ -17,7 +17,6 @@
 import {
   formatAlertNotification,
   formatThreatNotification,
-  formatAdvisoryNotification,
   formatDroneNotification,
   formatDataNotification,
 } from './alertWatcher.js';
@@ -37,12 +36,12 @@ const idsOf = (events) => events.map((e) => e?.threat?.id).filter((id) => id != 
  * @param {{ deliver: Function }} deps.chatNotifier   createChatNotifier()
  * @param {{ filter: Function, forget: Function }} deps.targetDedupe
  * @param {(chatId: string) => string} deps.getMode   the chat's mode
- * @param {{ alertRoute, advisoryRoute, threatRoute }} deps.routes  category routing (bot.js)
+ * @param {{ alertRoute, threatRoute }} deps.routes  category routing (bot.js)
  * @param {number} [deps.targetTtlMs]   TARGET_TTL_MS override; unset → by type
  * @returns {(event: object) => void}
  */
 export function createRegionNotifier({ chatNotifier, targetDedupe, getMode, routes, targetTtlMs = undefined }) {
-  const { alertRoute, advisoryRoute, threatRoute } = routes;
+  const { alertRoute, threatRoute } = routes;
 
   function notifyAlert(event) {
     chatNotifier.deliver({
@@ -94,9 +93,10 @@ export function createRegionNotifier({ chatNotifier, targetDedupe, getMode, rout
   }
 
   function notifyThreat(event) {
-    // One message per category, as for advisories. Each chat gets only the
-    // targets it hasn't already heard about at this stage — a chat subscribed
-    // to both Київ and Київщина hears a missile once, not twice.
+    // One message per category, so a muted category never drags another along
+    // with it. Each chat gets only the targets it hasn't already heard about at
+    // this stage — a chat subscribed to both Київ and Київщина hears a missile
+    // once, not twice.
     const buckets = new Map();
     for (const item of event.events ?? []) {
       const category = threatRoute(item.threat.type);
@@ -130,34 +130,6 @@ export function createRegionNotifier({ chatNotifier, targetDedupe, getMode, rout
       // Asking for drone pushes is its own choice; the mode is about missiles.
       byMode: false,
     });
-  }
-
-  function notifyAdvisory(event) {
-    // Usually one advisory; if several types land at once, one message per
-    // category so a muted category never drags another along with it.
-    const buckets = new Map();
-    for (const item of event.events) {
-      const route = advisoryRoute(item.threat.type, event.region.cacheKey);
-      const bucket = buckets.get(route.key) ?? { ...route, events: [] };
-      bucket.events.push(item);
-      buckets.set(route.key, bucket);
-    }
-    for (const { category, key, events } of buckets.values()) {
-      chatNotifier.deliver({
-        category,
-        key,
-        text: '',
-        chatIds: event.chatIds,
-        context: { region: event.region, kind: 'advisory' },
-        // An advisory for the region itself reaches every mode; one declared
-        // next door only the modes that asked to hear further out.
-        render: (chatId) => {
-          const wanted = eventsForMode(events, getMode(chatId));
-          return wanted.length ? formatAdvisoryNotification({ region: event.region, events: wanted }) : null;
-        },
-        sendOpts: { priority: PRIORITY.advisory },
-      });
-    }
   }
 
   function notifyData(event) {
@@ -196,7 +168,6 @@ export function createRegionNotifier({ chatNotifier, targetDedupe, getMode, rout
       case 'alert': return notifyAlert(event);
       case 'threat': return notifyThreat(event);
       case 'drones': return notifyDrones(event);
-      case 'advisory': return notifyAdvisory(event);
       case 'data': return notifyData(event);
       default: return undefined;
     }

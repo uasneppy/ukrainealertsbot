@@ -5,7 +5,6 @@
 import { describe, it, expect } from 'vitest';
 
 import {
-  advisoryRoute,
   parseListEnv,
   formatSubscribeReply,
   formatSubscriptionList,
@@ -20,16 +19,6 @@ import { formatCatchUp } from '../neptun/notifyPolicy.js';
 import { PRIORITY } from '../telegramSender.js';
 import { resolveRegion } from '../neptun/regionResolver.js';
 import { stripHtml } from '../neptun/telegramFormat.js';
-
-describe('advisoryRoute', () => {
-  it('routes a ballistic advisory to the ballistic category under the nationwide key', () => {
-    expect(advisoryRoute('ballistic', 'c:київ')).toEqual({ category: 'ballistic', key: 'ballistic_threat|c:київ' });
-  });
-
-  it('routes any other advisory to targets with its own key', () => {
-    expect(advisoryRoute('kab', 'o:харківська')).toEqual({ category: 'targets', key: 'kab_advisory|o:харківська' });
-  });
-});
 
 describe('parseListEnv', () => {
   it('keeps the default for unset or empty (docker compose passes "")', () => {
