@@ -25,6 +25,7 @@ import { esc, b, i } from './telegramFormat.js';
 import { joinSalvos, isAimed } from './salvo.js';
 import { lastSeenAt, formatAge } from './threatFreshness.js';
 import { DATA_CREDIT } from './sourceNotes.js';
+import { activeLines, ballisticsOpen } from './activeFacts.js';
 import { hromadaKeyOf } from './regionResolver.js';
 
 // ── Geometry helpers ──────────────────────────────────────────────────────────
@@ -677,7 +678,7 @@ const threatLineArea = (t, { f = PLAIN } = {}) =>
  * together (the alert line, the in-region list, the nearby list); the callers
  * join blocks with a blank line so the sections breathe.
  */
-const statusBlocks = (status, { maxIn = 8, maxNear = 5, maxArea = 3, short = false, html = false, data = null } = {}) => {
+const statusBlocks = (status, { maxIn = 8, maxNear = 5, maxArea = 3, maxActive = 3, short = false, html = false, data = null } = {}) => {
   const f = fmt(html);
   const blocks = [alertLine(status, f)];
   const area = status.threatsArea ?? [];
@@ -724,10 +725,18 @@ const statusBlocks = (status, { maxIn = 8, maxNear = 5, maxArea = 3, short = fal
     // "Nothing seen" is the line people decide to stay in bed on, so it says
     // as of when — and how late that is — rather than reading as a standing
     // fact. Without a data time it stays the plain line.
-    blocks.push(data?.known
-      ? `✅ Станом на ${data.time}${data.lag ? ` (${data.lag})` : ''} загроз у регіоні та поблизу не зафіксовано`
-      : '✅ Загроз у регіоні та поблизу не зафіксовано');
+    // A ballistic alert has no target to list, so an empty region is not a
+    // quiet one.
+    const open = ballisticsOpen(data?.active);
+    const what = open ? 'цілей' : 'загроз';
+    const line = data?.known
+      ? `Станом на ${data.time}${data.lag ? ` (${data.lag})` : ''} ${what} у регіоні та поблизу не зафіксовано`
+      : `${open ? 'Цілей' : 'Загроз'} у регіоні та поблизу не зафіксовано`;
+    blocks.push(open ? line : `✅ ${line}`);
   }
+
+  const active = activeLines(data?.active, f, { max: maxActive });
+  if (active.length) blocks.push(active.join('\n'));
 
   return blocks;
 };
@@ -771,13 +780,15 @@ export function buildFocusCaption(status, date = new Date(), { extra = '', data 
   let maxIn = 7;
   let maxNear = 4;
   let maxArea = 3;
+  let maxActive = 3;
   const build = () =>
-    [header, ...statusBlocks(status, { maxIn, maxNear, maxArea, short: true, html: true, data }), extra, footer].filter(Boolean).join('\n\n');
+    [header, ...statusBlocks(status, { maxIn, maxNear, maxArea, maxActive, short: true, html: true, data }), extra, footer].filter(Boolean).join('\n\n');
   let caption = build();
-  while (caption.length > 1000 && (maxIn > 1 || maxNear > 0 || maxArea > 1)) {
+  while (caption.length > 1000 && (maxIn > 1 || maxNear > 0 || maxArea > 1 || maxActive > 1)) {
     if (maxIn > 1) maxIn -= 1;
     if (maxNear > 0) maxNear -= 1;
     if (maxArea > 1) maxArea -= 1;
+    if (maxActive > 1) maxActive = 1;
     caption = build();
   }
   return caption;

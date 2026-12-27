@@ -18,6 +18,7 @@ import { ETA_CITIES } from './regionResolver.js';
 import {
   buildRegionStatus, haversineKm, bearingToWord, formatDistance, fmtKyivTime, findOblastFeature, nextPlace,
 } from './regionContext.js';
+import { activeLines } from './activeFacts.js';
 import { typicalSpeedKmh, estimatePosition, etaToPoint, etaToFeature, formatEta, formatEtaTo } from './kinematics.js';
 import { lastSeenAt } from './threatFreshness.js';
 import { identifyWeapon } from './weapons.js';
@@ -274,6 +275,9 @@ export function formatEtaBoard(board, { alertLine = '', data = null, recent = []
   }
 
   if (board.warnings.length) blocks.push(`⚠️ Попередження: ${capped(board.warnings.map(esc), 4).join('; ')}`);
+
+  const active = activeLines(data?.active, { esc, b, i });
+  if (active.length) blocks.push(active.join('\n'));
 
   if (recent.length) {
     const lines = recent.slice(0, MAX_POSTS).map((post) => {

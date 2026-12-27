@@ -34,6 +34,18 @@ export function missingNote(missing = []) {
 }
 
 /**
+ * @param {string[]} missing  the snapshot's missing endpoints
+ * @returns {string} '' when the lists of launches and ballistic alerts are in
+ */
+export function missingFactsNote(missing = []) {
+  const launches = (missing ?? []).includes('drone-launches');
+  const alerts = (missing ?? []).includes('ballistic-alerts');
+  if (launches && alerts) return 'Дані про пуски БпЛА і загрозу балістики недоступні';
+  if (launches) return 'Дані про пуски БпЛА недоступні';
+  return alerts ? 'Дані про загрозу балістики недоступні' : '';
+}
+
+/**
  * The official siren's state for a chat's regions, to stand next to a message
  * about targets: they come from an unofficial source.
  *

@@ -12,6 +12,7 @@
 
 import { haversineKm, bearingDeg, nextPlace } from './regionContext.js';
 import { missingNote } from './sourceNotes.js';
+import { describeActive } from './activeFacts.js';
 import { projectPoint, typicalSpeedKmh } from './kinematics.js';
 import { threatAgeMs, formatAge } from './threatFreshness.js';
 import {
@@ -36,10 +37,11 @@ const kyiv = (ms, withSeconds) => new Date(ms).toLocaleTimeString('uk-UA', {
  * "12 с тому": a picture sits in a chat for hours, and a relative age baked
  * into it would be wrong from the moment it is sent.
  *
- * @returns {{ at: number, time: string, clock: string, lag: string, known: boolean, missing: string }}
+ * @returns {{ at: number, time: string, clock: string, lag: string, known: boolean, missing: string,
+ *   active: ReturnType<typeof describeActive> }}
  *   `missing` is the note to show about targets that are not in the data.
  */
-export function describeDataTime({ dataAt, dataAgeMs, missing = [], now = Date.now() } = {}) {
+export function describeDataTime({ dataAt, dataAgeMs, missing = [], facts = [], now = Date.now() } = {}) {
   const known = Number.isFinite(dataAt);
   const at = known ? dataAt : now;
   const age = !known ? 0 : Number.isFinite(dataAgeMs) ? dataAgeMs : Math.max(0, now - dataAt);
@@ -54,6 +56,7 @@ export function describeDataTime({ dataAt, dataAgeMs, missing = [], now = Date.n
     lag,
     known,
     missing: missingNote(missing),
+    active: describeActive({ facts, missing }),
   };
 }
 

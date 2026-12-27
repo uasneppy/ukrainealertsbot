@@ -125,6 +125,14 @@ const MOCK = {
   },
 };
 
+const minutesAgo = (n) => new Date(Date.now() - n * 60_000).toISOString();
+const FACTS = [
+  { id: 'l1', kind: 'uav_launch', at: minutesAgo(7), place: 'Орел', count: 3 },
+  { id: 'l2', kind: 'uav_launch', at: minutesAgo(4), place: 'Брянськ', count: 1 },
+  { id: 'b1', kind: 'ballistic_threat', at: minutesAgo(2), place: 'Крим', count: null },
+];
+const FACT_ENDPOINTS = { uav_launch: 'drone-launches', ballistic_threat: 'ballistic-alerts' };
+
 const ENDPOINT_TYPES = {
   drones: ['uav', 'fpv', 'recon'],
   'cruise-missiles': ['missile'],
@@ -171,6 +179,7 @@ if (mode === 'live') {
   data = {
     threats: MOCK.threats.filter((t) => !gone.has(t.type)),
     alerts: process.env.PREVIEW_ALERTS === 'unknown' ? { oblasts: [], raions: [], cities: [], unknown: true } : MOCK.alerts,
+    facts: FACTS.filter((fact) => !missing.includes(FACT_ENDPOINTS[fact.kind])),
     missing,
     dataAt: Date.now() - ageMs,
     dataAgeMs: ageMs,

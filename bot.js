@@ -186,7 +186,7 @@ async function getMapData() {
 }
 
 /** When a snapshot's data was true and what it lacks — for the map's clock and captions. */
-const dataStamp = (snap) => ({ dataAt: snap?.dataAt, dataAgeMs: snap?.dataAgeMs, missing: snap?.missing });
+const dataStamp = (snap) => ({ dataAt: snap?.dataAt, dataAgeMs: snap?.dataAgeMs, missing: snap?.missing, facts: snap?.facts });
 const dataTimeOf = (snap) => describeDataTime({ ...dataStamp(snap), now: Date.now() });
 
 async function nightFactsFor(region, geo) {
@@ -201,11 +201,12 @@ const watcherSnapshot = targetPresence.watching({ get: () => liveSnapshot.getOrN
 const jsonCompare = (a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b));
 
 /**
- * Stable fingerprint of the data that ends up on a rendered map. Two calls
- * with the same threats + alerts produce the same hash, so a cached image may
- * be reused ONLY while the underlying data is truly unchanged.
+ * Stable fingerprint of the data that ends up on a rendered map and its
+ * caption. Two calls with the same threats + alerts + facts produce the same
+ * hash, so a cached image may be reused ONLY while the underlying data is
+ * truly unchanged.
  */
-export function dataFingerprint({ threats = [], alerts = {}, missing = [], dataAgeMs } = {}) {
+export function dataFingerprint({ threats = [], alerts = {}, missing = [], facts = [], dataAgeMs } = {}) {
   // The picture also says when its data is late and what it lacks, so that is
   // part of what "the same picture" means: a frame drawn without the warning is
   // not reused once the same data has gone late. The data time itself is not in
@@ -221,6 +222,7 @@ export function dataFingerprint({ threats = [], alerts = {}, missing = [], dataA
       unknown: Boolean(alerts.unknown),
     },
     m: [...missing].sort(),
+    f: [...facts].sort((a, b) => String(a?.id).localeCompare(String(b?.id))),
     ...(note.lag ? { n: note.lag } : {}),
   };
   return createHash('sha1').update(JSON.stringify(stable)).digest('hex');
@@ -281,8 +283,8 @@ async function gatherWhyPosts(region = null, now = Date.now()) {
 async function getWhyInputs() {
   const now = Date.now();
   const [snap, posts] = await Promise.all([getMapData(), gatherWhyPosts(null, now)]);
-  const { threats, alerts, missing } = snap;
-  return { threats, alerts, posts, now, data: dataTimeOf(snap), situation: describeNationalSituation({ threats, alerts, missing, now }) };
+  const { threats, alerts, missing, facts } = snap;
+  return { threats, alerts, posts, now, data: dataTimeOf(snap), situation: describeNationalSituation({ threats, alerts, missing, facts, now }) };
 }
 
 async function getLiveAnalysis() {

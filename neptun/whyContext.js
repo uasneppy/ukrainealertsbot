@@ -23,6 +23,7 @@ import { relevantRegionKeys, messageConcerns } from './regionMentions.js';
 import { fmtKyivTime } from './regionContext.js';
 import { formatAge } from './threatFreshness.js';
 import { missingNote } from './sourceNotes.js';
+import { describeActive, activeLines, ballisticsOpen } from './activeFacts.js';
 import { isAimed } from './salvo.js';
 
 /** Posts older than this are history, not the reason for an alert now. */
@@ -94,7 +95,7 @@ export function formatPostLines(posts = [], now = Date.now()) {
  * What a source did not answer is said as unknown, or the model reads the gap
  * as quiet.
  */
-export function describeNationalSituation({ threats = [], alerts = {}, missing = [], now = Date.now() } = {}) {
+export function describeNationalSituation({ threats = [], alerts = {}, missing = [], facts = [], now = Date.now() } = {}) {
   const lines = [];
   const { levelsKnown } = computeAlertLevels(alerts);
   const oblasts = (alerts?.oblasts ?? []).filter(Boolean);
@@ -133,6 +134,7 @@ export function describeNationalSituation({ threats = [], alerts = {}, missing =
   }
   const note = missingNote(missing);
   if (note) lines.push(`${note}.`);
+  const active = describeActive({ facts, missing });
   if (byType.size) {
     lines.push('Загрози за даними КОНТУР зараз:');
     for (const [type, row] of byType) {
@@ -144,8 +146,11 @@ export function describeNationalSituation({ threats = [], alerts = {}, missing =
       lines.push(`• ${name} ×${row.count}${notes.length ? ` (${notes.join('; ')})` : ''}`);
     }
   } else if (!note) {
-    lines.push('Активних загроз за даними КОНТУР немає.');
+    lines.push(active.launches.length || ballisticsOpen(active)
+      ? 'Цілей у повітрі за даними КОНТУР немає.'
+      : 'Активних загроз за даними КОНТУР немає.');
   }
+  lines.push(...activeLines(active, { esc: String, b: String, i: String }, { max: 10 }));
   return lines.join('\n');
 }
 

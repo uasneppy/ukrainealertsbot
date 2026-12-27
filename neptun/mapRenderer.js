@@ -30,6 +30,7 @@ import {
 } from './threatMeta.js';
 import { esc, b, i } from './telegramFormat.js';
 import { DATA_CREDIT, missingNote } from './sourceNotes.js';
+import { activeLines, ballisticsOpen } from './activeFacts.js';
 import { buildRegionStatus, buildFocusCaption, footerLine } from './regionContext.js';
 import {
   describeDataTime, slimTarget, buildAreaChips, offFrameTargets, isNationwide, PAGE_HELPERS, COURSE_AHEAD_MIN,
@@ -1091,7 +1092,7 @@ export async function _renderOnPage(payload) {
  * @returns {Promise<{ payload: object, typeMeta: object, focusStatus: object|null, dataTime: object, tiles: object|null }>}
  */
 export async function buildMapPayload({
-  threats = [], alerts = {}, geo: geoData, focus = null, dataAt, dataAgeMs, missing = [], now = new Date(),
+  threats = [], alerts = {}, geo: geoData, focus = null, dataAt, dataAgeMs, missing = [], facts = [], now = new Date(),
 } = {}) {
   const { ukraine, oblasts, raions } = geoData;
 
@@ -1172,7 +1173,7 @@ export async function buildMapPayload({
   // The clock shows when the data was true, not when the picture was drawn
   // (the render clock over minute-old data read as "now"). Without a data
   // time — a caller that has none — it is the render time, as before.
-  const dataTime = describeDataTime({ dataAt, dataAgeMs, missing, now: now.getTime() });
+  const dataTime = describeDataTime({ dataAt, dataAgeMs, missing, facts, now: now.getTime() });
   const clock = {
     time: dataTime.known ? dataTime.clock : dataTime.time,
     known: dataTime.known,
@@ -1247,15 +1248,17 @@ export async function buildMapPayload({
  * @param {number} [opts.dataAgeMs]  How old the data was when fetched
  * @param {string[]} [opts.missing]  endpoints that did not answer; said on the map
  *                               and in the caption
+ * @param {object[]} [opts.facts]    drone launches and ballistic alerts that are on,
+ *                               said in the caption
  * @returns {Promise<{ buffer: Buffer, caption: string }>}
  */
 export async function renderNeptunMap({
-  threats = [], alerts = {}, geo, focus = null, captionExtra = '', dataAt, dataAgeMs, missing = [],
+  threats = [], alerts = {}, geo, focus = null, captionExtra = '', dataAt, dataAgeMs, missing = [], facts = [],
 } = {}) {
   const geoData = geo ?? (await getGeoData());
   const now = new Date();
   const { payload, typeMeta, focusStatus, dataTime, tiles } = await buildMapPayload({
-    threats, alerts, geo: geoData, focus, dataAt, dataAgeMs, missing, now,
+    threats, alerts, geo: geoData, focus, dataAt, dataAgeMs, missing, facts, now,
   });
 
   const [browser, leaflet, fonts] = await Promise.all([getOrLaunchBrowser(), getLeafletAssets(), getMapFontCss()]);
@@ -1285,7 +1288,7 @@ export async function renderNeptunMap({
   }
 }
 
-function buildCaption(typeMeta, alerts, date, data = null) {
+function buildCaption(typeMeta, alerts, date, data = null, maxActive = 3) {
   // Blocks joined by a blank line — one comma-joined blob of threat types was
   // the hard-to-scan part. One type per line reads at a glance.
   // Telegram HTML: the caption is only ever read there. `meta.name` can be a
@@ -1302,8 +1305,13 @@ function buildCaption(typeMeta, alerts, date, data = null) {
     }
     blocks.push(lines.join('\n'));
   } else if (!data?.missing) {
-    blocks.push(`✅ ${b('Активних загроз не виявлено')}`);
+    blocks.push(data?.active?.launches.length || ballisticsOpen(data?.active)
+      ? 'Цілей у повітрі в даних зараз немає'
+      : `✅ ${b('Активних загроз не виявлено')}`);
   }
+
+  const active = activeLines(data?.active, { esc, b, i }, { max: maxActive });
+  if (active.length) blocks.push(active.join('\n'));
 
   // One line per level, red first. Without any level in the feed it stays
   // the single "Тривога" line — no colour the feed didn't state.
@@ -1325,5 +1333,7 @@ function buildCaption(typeMeta, alerts, date, data = null) {
 
   blocks.push(footerLine(date, { esc, b, i }, data));
 
-  return blocks.join('\n\n');
+  const caption = blocks.join('\n\n');
+  // Telegram refuses a photo caption over 1024 characters.
+  return caption.length > 1000 && maxActive > 1 ? buildCaption(typeMeta, alerts, date, data, 1) : caption;
 }
