@@ -583,12 +583,15 @@ export function createAlertWatcher({
 
   /** Live, tracked objects still in or closing on the region — for the all-clear. */
   function targetsAround(status) {
-    // A target's destination is not its position: inside the region it is not
-    // there yet, outside it is not coming here.
-    const real = (threat) => !threat.stale && threat.nature !== 'advisory' && !threat.destination;
+    // A target's destination is not its position: inside the region it is
+    // coming here but not there yet, outside it is not coming here.
+    const real = (threat) => !threat.stale && threat.nature !== 'advisory';
+    const inside = status.threatsIn.filter(real);
     return {
-      inRegion: countOf(status.threatsIn.filter(real)),
-      near: countOf(status.threatsNear.filter((threat) => real(threat) && threat.distanceKm <= liveAlertKm && isApproaching(threat))),
+      inRegion: countOf(inside.filter((threat) => !threat.destination)),
+      aimed: countOf(inside.filter((threat) => threat.destination)),
+      near: countOf(status.threatsNear.filter((threat) =>
+        real(threat) && !threat.destination && threat.distanceKm <= liveAlertKm && isApproaching(threat))),
     };
   }
 
@@ -867,7 +870,7 @@ export function createAlertWatcher({
         // A відбій (or red → yellow) with a target still in or closing on the
         // region holds longer: that is when a flapping feed costs the most.
         const around = rising ? null : targetsAround(status);
-        const busy = around && around.inRegion + around.near > 0;
+        const busy = around && around.inRegion + around.aimed + around.near > 0;
         const requiredHoldMs = rising ? confirmOnMs : busy ? Math.max(confirmOffMs, confirmOffThreatMs) : confirmOffMs;
         if (state.candidateLevel !== state.confirmedLevel && t - state.candidateSince >= requiredHoldMs) {
           const previous = state.confirmedLevel;
@@ -1060,6 +1063,7 @@ export function formatAlertNotification({ region, active, level, previousLevel, 
     // so "відбій" is not read as "the sky is empty".
     const parts = [
       remaining?.inRegion > 0 ? `у регіоні ще ${remaining.inRegion} ${pluralTargets(remaining.inRegion)}` : '',
+      remaining?.aimed > 0 ? `курсом на регіон ще ${remaining.aimed} ${pluralTargets(remaining.aimed)}` : '',
       remaining?.near > 0 ? `поблизу ще ${remaining.near} ${pluralTargets(remaining.near)}` : '',
     ].filter(Boolean);
     if (!parts.length) return head;
@@ -1087,19 +1091,27 @@ export function formatAlertNotification({ region, active, level, previousLevel, 
   const reason = alertReasonText(status);
   if (reason) lines.push(i(reason));
 
+  // A missile on its way to a place here is not yet here, and is not said to
+  // be. A warning is not on its way anywhere.
   const threats = status?.threatsIn ?? [];
-  if (threats.length) {
-    // Group sizes, not markers: «Група БпЛА (5+)» is five drones on one track.
-    const summary = new Map();
-    for (const threat of threats) summary.set(threat.name, (summary.get(threat.name) ?? 0) + (threat.count ?? 1));
-    lines.push('');
-    lines.push('⚠️ У регіоні:');
-    for (const [name, count] of summary) lines.push(`  • ${esc(name)} ×${count}`);
-  }
+  const aimed = (threat) => threat.destination === true && threat.nature !== 'advisory';
+  const groups = [
+    ['⚠️ У регіоні:', threats.filter((threat) => !aimed(threat))],
+    ['⚠️ Курсом на регіон:', threats.filter(aimed)],
+  ].filter(([, group]) => group.length);
+  if (groups.length) lines.push('');
+  for (const [heading, group] of groups) lines.push(heading, ...countedByName(group));
 
   lines.push('');
   lines.push(mapHint(region));
   return lines.join('\n');
+}
+
+// Group sizes, not markers: «Група БпЛА (5+)» is five drones on one track.
+function countedByName(threats) {
+  const summary = new Map();
+  for (const threat of threats) summary.set(threat.name, (summary.get(threat.name) ?? 0) + (threat.count ?? 1));
+  return [...summary].map(([name, count]) => `  • ${esc(name)} ×${count}`);
 }
 
 const etaNote = (event) => {

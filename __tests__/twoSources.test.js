@@ -463,3 +463,69 @@ describe('alert text is untouched', () => {
     expect(formatAlertNotification({ region: KYIV, active: false, status: {} })).not.toContain('Офіційна');
   });
 });
+
+// With Kontur every KAB and ballistic missile is a destination, so one aimed
+// into the region is the usual thing still coming at it.
+describe('a target aimed into the region holds its all-clear', () => {
+  const aimedKab = (extra = {}) => kab('k1', { lat: 50.2, lon: 30.9, ...extra });
+
+  it.each([
+    ['a KAB aimed into the oblast', KYIV_OBLAST, aimedKab()],
+    ['a ballistic missile aimed at the city', KYIV, ballistic('b1')],
+  ])('%s', async (_name, region, target) => {
+    const alerts = region === KYIV ? ON : { ...QUIET, oblasts: [{ key: 'київська', level: 'red' }] };
+    const w = make({ region, confirmOffThreatMs: 90_000 });
+    w.set([target], { alerts });
+    await w.after(0);
+    w.set([target]);
+    await w.after(8_000);
+    expect(await w.after(60_000, 'alert')).toEqual([]);
+
+    const off = await w.after(31_000, 'alert');
+    expect(off).toHaveLength(1);
+    expect(off[0].remaining).toEqual({ inRegion: 0, aimed: 1, near: 0 });
+    expect(stripHtml(formatAlertNotification(off[0]))).toContain('⚠️ За даними моніторингу курсом на регіон ще 1 ціль.');
+  });
+
+  it('but not a stale one', async () => {
+    const w = make({ region: KYIV_OBLAST, confirmOffThreatMs: 90_000 });
+    const target = aimedKab({ stale: true });
+    w.set([target], { alerts: { ...QUIET, oblasts: [{ key: 'київська', level: 'red' }] } });
+    await w.after(0);
+    w.set([target]);
+    await w.after(8_000);
+    const off = await w.after(31_000, 'alert');
+    expect(off).toHaveLength(1);
+    expect(off[0].remaining).toBeUndefined();
+  });
+
+  it('is named between what is in the region and what is near it', () => {
+    const text = stripHtml(formatAlertNotification({ region: KYIV, active: false, remaining: { inRegion: 1, aimed: 2, near: 3 } }));
+    expect(text).toContain('⚠️ За даними моніторингу у регіоні ще 1 ціль, курсом на регіон ще 2 цілі, поблизу ще 3 цілі.');
+  });
+});
+
+describe('an alert lists what is aimed at the region apart from what is in it', () => {
+  const located = { name: 'БпЛА', count: 2 };
+  const aimed = { name: 'Балістика', count: 1, destination: true, nature: 'tracked' };
+  const text = (threatsIn) => stripHtml(formatAlertNotification({ region: KYIV, active: true, level: 'red', status: { threatsIn } }));
+
+  it('only aimed', () => {
+    expect(text([aimed])).toContain('\n\n⚠️ Курсом на регіон:\n  • Балістика ×1\n\n');
+    expect(text([aimed])).not.toContain('У регіоні');
+  });
+
+  it('only located', () => {
+    expect(text([located])).toContain('\n\n⚠️ У регіоні:\n  • БпЛА ×2\n\n');
+    expect(text([located])).not.toContain('Курсом на регіон');
+  });
+
+  it('leaves a warning out of the aimed list', () => {
+    const warning = { name: 'Загроза ракетного удару', count: 1, destination: true, nature: 'advisory' };
+    expect(text([warning])).not.toContain('Курсом на регіон');
+  });
+
+  it('both', () => {
+    expect(text([aimed, located])).toContain('\n\n⚠️ У регіоні:\n  • БпЛА ×2\n⚠️ Курсом на регіон:\n  • Балістика ×1\n\n');
+  });
+});
