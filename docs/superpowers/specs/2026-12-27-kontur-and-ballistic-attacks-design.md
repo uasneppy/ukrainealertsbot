@@ -105,6 +105,12 @@ next morning: 8 ballistic missiles and 4 «Циркон»/«Онікс».
 **Telegram previews** (`https://t.me/s/<channel>`)
 
 - `?after=<id>` returns only newer posts, 5–7 KB compressed.
+- A reply carries the post it answers in front of its own text, and @kpszsu gives
+  its stand-down as a reply to the threat. The bot's parser takes the first text
+  in the block, so today it would read «Відбій загрози балістики» as a new
+  «Загроза балістики». NEPTUN's feed hid that; reading the page does not.
+- Posts of 25–26 December the detector gets wrong: «По балістичних цілях чисто.»
+  is read as a launch, «Наближення Циркону Київ/Бровари.» as nothing.
 
 ## Approaches
 
@@ -290,8 +296,10 @@ What the chat was last told is a step:
 
 1. **threat** — a risk, nothing launched
 2. **launch** — launched, and no place is known yet
-3. **yours** — the target is one of the chat's regions, by Kontur or by a post
-   that names it
+3. **yours** — the target is one of the chat's regions, by Kontur, or a post names
+   it. A post may name a region the missile only flies over («Балістична ракета
+   на Сумщині, курсом на Чернігівщину»), so on a post alone the title says
+   «напрямок», and «ціль» only once Kontur gives the place.
 
 The attack is nationwide, but a wave is counted per chat: if Харків is hit every
 8 minutes all night, a chat on Київ that was told "yours" at 01:00 hears a new
@@ -385,8 +393,8 @@ minutes, is not news. An entry that disappears is not a stand-down.
 
 ## How we know it works
 
-- **The strike of 26 December**, with the real posts of the three channels and
-  Kontur targets made up from @war_monitor's summary (marked as made up), gives
+- **The strike of 26 December**, with the real posts of the three channels (the
+  night from 22:00 to 01:30 UTC, 99 posts, three waves) and Kontur targets made up from @war_monitor's summary (marked as made up), gives
   a chat on Київ the siren plus at most three messages with sound.
 - The made-up salvo that gave 20 messages gives at most 4.
 - A missile aimed at Київ gives Чернігів no "target" message.

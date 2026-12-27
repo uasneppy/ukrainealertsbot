@@ -151,7 +151,7 @@ Reasons: `source_message` when given; else, with ` (${ALERT_LEVEL_WORDS[level]})
 
 **Files:**
 - Create: `sources/channelFeed.js`
-- Modify: `channelMessages.js` (`fetchChannelFeed(handle, { after } = {})` adds `?after=<id>`)
+- Modify: `channelMessages.js` (`fetchChannelFeed(handle, { after } = {})` adds `?after=<id>`; both extractors skip the quoted post of a reply)
 - Test: `__tests__/channelFeed.test.js`, `__tests__/channelMessages.test.js`
 
 **Interfaces — produces:**
@@ -166,6 +166,7 @@ createChannelFeed({ channels, fetchChannel = fetchChannelFeed, now, log })
 ```
 
 - [ ] **Step 1: Write the failing tests**
+  - `reads a reply by its own text`: the block of a reply holds `<div class="tgme_widget_message_text js-message_reply_text" …>` (the quoted post) before `<div class="tgme_widget_message_text js-message_text" …>` (the answer). «📢 Відбій загрози застосування балістичного озброєння.» in reply to «☄️ Загроза застосування балістичного озброєння» comes out as the former only, from `extractDatedMessages` and `extractMessageContents`; a reply with a picture and no text of its own is left out.
   - `asks for a full page first and only for newer posts after`: second call per channel has `after` = the highest id seen.
   - `one dead channel does not cost the others`: one rejects → the posts of two come back, its `lastError` is set.
   - `fails only when every channel fails`.
@@ -315,7 +316,7 @@ createLiveSnapshot({ konturKey, alertsToken, getGeo, waitMs = 8_000, now, log, /
 **Interfaces — produces:**
 
 ```js
-announcedCount(text): number|null    // «Восьма» 8, «13та» 13, «Третій вихід» 3, «Повторний вихід» 2, «4х балістики» 4, «2 балістики» 2; 1–40, else null
+announcedCount(text): number|null    // «Восьма» 8, «13та» 13, «6х балістичних ракет» 6, «2 балістики» 2; 1–40, else null
 createBallisticAttack({ gapMs = 600_000, threatMaxMs = 3_600_000, threatRepeatMs = 1_800_000, freshMs = 180_000, initialState = null, now })
   → { targets(threats, { known }, t), post(post, t), tick(t), current(): Attack|null, running(): boolean, state(): object }
 // post: { kind, count, regions: string[] /* targetRegions keys */, origin: string|null, channel, at }
@@ -376,6 +377,7 @@ Texts, exactly (a line with nothing to say is left out; the siren line is Task 6
 
 ```
 💥 <b>Балістика: ціль — Київ</b>          title by step: ⚠️ <b>Загроза балістики</b> · 💥 <b>Пуск балістики</b> · 💥 <b>Балістика: ціль поруч — Бориспіль</b>
+                                          named by a post only, no place from Kontur yet: 💥 <b>Балістика: напрямок — Сумська область</b>
                                           one named weapon only: 💥 <b>«Кинджал»: ціль — Київ</b>
   • Київ: балістика ×4, «Циркон» ×2       the chat's own places first
   • Також: Харків ×1
@@ -414,8 +416,8 @@ Endings replace the last line: «⚪️ Відбій загрози баліст
 ### Task 11: Events: channels by handle, facts from Kontur, ballistics to the attack
 
 **Files:**
-- Modify: `neptun/eventWatcher.js`, `neptun/eventFanout.js`, `neptun/eventDetector.js` (only if a post of the raid fixture is misread)
-- Test: `__tests__/eventWatcher.test.js`, `__tests__/eventFanout.test.js`, `__tests__/konturFacts.test.js`
+- Modify: `neptun/eventWatcher.js`, `neptun/eventFanout.js`, `neptun/eventDetector.js`
+- Test: `__tests__/eventWatcher.test.js`, `__tests__/eventFanout.test.js`, `__tests__/konturFacts.test.js`, `__tests__/eventDetector.test.js`
 
 **Interfaces:**
 - Consumes: `canonicalChannel`, `DEFAULT_CHANNELS` (Task 4); `Fact` (Task 5); Task 9's `post` and `running`.
@@ -425,6 +427,7 @@ Endings replace the last line: «⚪️ Відбій загрози баліст
   - `launches of one poll are one event`: Курськ ×8 and Приморсько-Ахтарськ ×5 → `uav_launch`, count 13, quote names both; ids listed on the first read, or older than 15 min, are not news; known ids survive a restart.
   - `a Kontur ballistic alert after the same threat from a channel is not said twice`, and the other way round; its place is an origin, never a region at risk (`regions: []`).
   - `a fact that disappears is not a stand-down`.
+  - `reads the posts of 25–26 December right` (`__tests__/eventDetector.test.js`): «По балістичних цілях чисто.», «Наразі чисто.» → nothing, neither a launch nor a stand-down; «❗ Наближення Циркону Київ/Бровари.» → `zircon_launch` naming Київ and Бровари; «🚀 Балістика повз Прилуки, курсом на Київщину.», «Швидкісна ціль на Харків з півночі.», «❗ 6х балістичних ракет на Київ.» → `ballistic_launch`, as now.
   - `ballistic kinds go to the attack and nowhere else`, each post once, also within a kind's repeat window; `kinzhal_launch still reaches a chat with «Балістика» off and «МіГ-31К» on`, and only such a chat.
   - `who can end an attack`: @kpszsu at once; @war_monitor not while @monitorwarr's threat is under 30 min old; any of the three when only Kontur saw the attack; Kontur's own alert never holds one back.
   - a posted-first launch, a rejected AI verdict and an old post reach the attack exactly as they reach announcements today.
@@ -459,10 +462,11 @@ Endings replace the last line: «⚪️ Відбій загрози баліст
 **Files:**
 - Create: `__tests__/fixtures/raid-2026-12-26.jsonl` (recorder format), `__tests__/raid.test.js`
 
-The fixture: every post of the three channels between 00:05 and 00:55 UTC as published, and Kontur ballistic entries made up from @war_monitor's own summary (8 ballistic, 4 «Циркон»/«Онікс», target Київ, from 00:11:30, each listed 3 min), with a first line `{"note": …}` that says which part is made up; the siren in Київ from 00:12 to 00:52.
+The fixture: every post of the three channels from 25 December 22:00 to 26 December 01:30 UTC as published (99), and Kontur ballistic entries made up from the posts and @war_monitor's own summary (22:05–22:16: 3 «Циркон» at Київ; 22:33 and 22:44: 1 ballistic at Харків each; 00:11:30–00:14:30: 8 ballistic and 1 «Циркон» at Київ; each listed 3 min), with a first line `{"note": …}` that says which part is made up; made-up sirens in Київ 22:03–22:55 and 00:12–00:52, in Харків 22:03–23:10.
 
 - [ ] **Step 1: Write the tests**
-  - `Київ hears the siren and at most three messages with sound`; the last edit has the stand-down.
+  - `Київ hears each of its two waves in at most three messages with sound`, sirens aside; the last edit of each has the stand-down of @kpszsu; not one message says «Загроза» because of a stand-down.
+  - `Харків hears 22:33 and 22:44 once each`, and Суми is told «напрямок», never «ціль».
   - `the same with Київщина added`: not one sound more.
   - `Чернігів is never told it is the target`.
   - `without Kontur the posts alone give the same`; `without the posts Kontur alone gives the same`.
