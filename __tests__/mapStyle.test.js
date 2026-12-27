@@ -68,6 +68,7 @@ describe('silhouettes', () => {
 
   it('an operator’s own icon replaces that kind alone', async () => {
     await fs.writeFile(path.join(dir, 'uav.svg'), '<svg id="mine"/>');
+    await fs.writeFile(path.join(dir, 'kab.png'), Buffer.from('png'));
     const builtIn = await loadThreatIcons(BUILT_IN_ICONS_DIR);
     const none = { type: 'FeatureCollection', features: [] };
     process.env.THREAT_ICONS_DIR = dir;
@@ -77,6 +78,7 @@ describe('silhouettes', () => {
           { id: 'a', type: 'uav', title: 'БпЛА', lat: 50, lon: 31 },
           { id: 'b', type: 'uav', title: 'Реактивний БпЛА', lat: 49, lon: 32 },
           { id: 'c', type: 'uav', subtype: 'lancet', title: 'Ланцет', lat: 48, lon: 33 },
+          { id: 'd', type: 'kab', title: 'КАБ', lat: 47, lon: 34 },
         ],
         geo: { ukraine: none, oblasts: none, raions: none },
       });
@@ -84,6 +86,7 @@ describe('silhouettes', () => {
       expect(Buffer.from(icons.uav.split(',')[1], 'base64').toString()).toBe('<svg id="mine"/>');
       expect(icons.jet).toBe(builtIn.jet);
       expect(icons.lancet).toBe(builtIn.lancet);
+      expect(icons.kab).toMatch(/^data:image\/png/);
     } finally {
       delete process.env.THREAT_ICONS_DIR;
     }

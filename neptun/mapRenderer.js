@@ -1140,18 +1140,15 @@ export async function buildMapPayload({
   const tiles = focus && focus.kind === 'city' ? resolveCityTiles() : null;
 
   // Marker silhouettes. Only the shape of an icon is used — the map fills it
-  // with the threat class colour — so the order is: an .svg from the icons/
-  // folder (white, nose up), then the built-in drawing, then any other picture
-  // from icons/ for a kind with no drawing. A full-colour picture used as a mask
-  // is a blob (a radar dish becomes a disc), so it never replaces a drawing.
+  // with the threat class colour. The operator's file in icons/ replaces the
+  // built-in drawing of its name; of two such files the .svg wins.
   // Re-read every render, so icons can be swapped live without a restart.
   // Ship only what is on the map (plus `unknown`) to keep the payload lean.
-  const userIcons = await loadThreatIcons(undefined, { preferExt: '.svg' });
-  const builtIn = await loadThreatIcons(BUILT_IN_ICONS_DIR);
-  const allIcons = { ...builtIn };
-  for (const [type, url] of Object.entries(userIcons)) {
-    if (url.startsWith('data:image/svg+xml') || !builtIn[type]) allIcons[type] = url;
-  }
+  const [builtIn, own] = await Promise.all([
+    loadThreatIcons(BUILT_IN_ICONS_DIR),
+    loadThreatIcons(undefined, { preferExt: '.svg' }),
+  ]);
+  const allIcons = { ...builtIn, ...own };
   const iconDataUrls = {};
   // Every kind on the map gets its icon and colour, also tracks just outside
   // the focus area that the legend doesn't count.
