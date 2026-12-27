@@ -47,6 +47,15 @@ describe('activeLines', () => {
     expect(lines([alert({ place: '' })])).toEqual(['⚠️ Загроза балістики · з 20:14']);
   });
 
+  it('dates an alert from its first report, and orders alerts by it', () => {
+    expect(lines([alert({ at: '2026-12-27T18:30:00Z', since: '2026-12-27T18:14:00Z' })]))
+      .toEqual(['⚠️ Загроза балістики з боку: Крим · з 20:14']);
+    expect(lines([
+      alert({ at: '2026-12-27T18:30:00Z', since: '2026-12-27T18:10:00Z' }),
+      alert({ id: 'b2', place: 'Брянськ' }),
+    ])).toEqual(['⚠️ Загроза балістики з боку: Брянськ · з 20:14; Крим · з 20:10']);
+  });
+
   it('says a launch place is unknown', () => {
     expect(lines([launch({ place: '' })])).toEqual(['🛫 Пуски БпЛА: місце невідоме ×3 · 20:10']);
   });

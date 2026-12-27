@@ -198,10 +198,14 @@ function toThreat(endpoint, entry, typeName, memory, at) {
 
 function toFact(entry, kind, memory) {
   const reported = Date.parse(entry.timestamp);
+  // Kontur does not say whether `timestamp` is the first report or the latest.
+  // If it is refreshed, a «з 20:14» read from it would creep forward.
+  if (Number.isFinite(reported)) memory.since = Math.min(memory.since ?? reported, reported);
   return {
     id: entry.threat_id,
     kind,
     at: new Date(Number.isFinite(reported) ? reported : memory.firstAt).toISOString(),
+    ...(memory.since != null ? { since: new Date(memory.since).toISOString() } : {}),
     place: readName((entry.launch_site ?? entry.location)?.name).name,
     count: positive(entry.count),
   };

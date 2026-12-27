@@ -259,7 +259,7 @@ export function formatEtaBoard(board, { alertLine = '', data = null, recent = []
     blocks.push([`🛰 ${b('Що летить зараз')}`, ...warning].join('\n'));
     const own = board.own.filter(({ items }) => items.length || !missing);
     if (own.length) blocks.push(own.map(ownLine).join('\n'));
-    if (!board.missiles && !missing) blocks.push('Ракет і балістики в даних зараз немає.');
+    if (!board.missiles && !missing) blocks.push('У повітрі ракет і балістики за даними зараз немає.');
     const flights = board.flights.map((f) => {
       const head = `${f.emoji} ${b(times(f.name, f.count))}, курс на ${bearingToWord(f.heading)}`;
       const cities = f.arrivals.slice(0, MAX_CITIES).map(({ city, minutes }) => `${esc(city)} ${formatEta(minutes)}`);

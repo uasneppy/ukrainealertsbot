@@ -10,15 +10,19 @@
 import { fmtKyivTime } from './regionContext.js';
 import { missingFactsNote } from './sourceNotes.js';
 
-const newestFirst = (facts, kind) => facts
+const newestFirst = (facts, kind, timeOf) => facts
   .filter((fact) => fact.kind === kind)
-  .sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
+  .sort((a, b) => Date.parse(timeOf(b)) - Date.parse(timeOf(a)));
+
+const launchedAt = (fact) => fact.at;
+const alertSince = (fact) => fact.since ?? fact.at;
 
 export function describeActive({ facts = [], missing = [] } = {}) {
   const all = facts ?? [];
   return {
-    launches: newestFirst(all, 'uav_launch').map(({ place, count, at }) => ({ place, count, time: fmtKyivTime(at) })),
-    alerts: newestFirst(all, 'ballistic_threat').map(({ place, at }) => ({ place, time: fmtKyivTime(at) })),
+    launches: newestFirst(all, 'uav_launch', launchedAt).map(({ place, count, at }) => ({ place, count, time: fmtKyivTime(at) })),
+    alerts: newestFirst(all, 'ballistic_threat', alertSince)
+      .map((fact) => ({ place: fact.place, time: fmtKyivTime(alertSince(fact)) })),
     alertsUnknown: (missing ?? []).includes('ballistic-alerts'),
     missing: missingFactsNote(missing),
   };

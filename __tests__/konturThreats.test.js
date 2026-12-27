@@ -309,10 +309,10 @@ describe('facts', () => {
     expect(threats).toEqual([]);
     const at = new Date(ISO).toISOString();
     expect(facts).toEqual([
-      { id: 'l1', kind: 'uav_launch', at, place: 'Приморськ-Ахтарськ', count: 8 },
-      { id: 'l2', kind: 'uav_launch', at, place: 'Приморськ-Ахтарськ', count: null },
-      { id: 'b1', kind: 'ballistic_threat', at, place: 'Крим', count: null },
-      { id: 'b2', kind: 'ballistic_threat', at, place: '', count: null },
+      { id: 'l1', kind: 'uav_launch', at, since: at, place: 'Приморськ-Ахтарськ', count: 8 },
+      { id: 'l2', kind: 'uav_launch', at, since: at, place: 'Приморськ-Ахтарськ', count: null },
+      { id: 'b1', kind: 'ballistic_threat', at, since: at, place: 'Крим', count: null },
+      { id: 'b2', kind: 'ballistic_threat', at, since: at, place: '', count: null },
     ]);
   });
 
@@ -327,6 +327,15 @@ describe('facts', () => {
     mapper.observe('ballistic-alerts', [{ ...alert, timestamp: null }], T0);
     mapper.observe('ballistic-alerts', [{ ...alert, timestamp: null }], T0 + 60_000);
     expect(mapper.view({ geo }).facts[0].at).toBe(new Date(T0).toISOString());
+  });
+
+  it('keeps the earliest report time of an alert whose timestamp moves on', () => {
+    const mapper = createKonturMapper();
+    const first = '2026-12-27T18:14:00.000Z';
+    const later = '2026-12-27T18:30:00.000Z';
+    mapper.observe('ballistic-alerts', [{ ...alert, timestamp: first }], Date.parse(first));
+    mapper.observe('ballistic-alerts', [{ ...alert, timestamp: later }], Date.parse(later));
+    expect(mapper.view({ geo }).facts[0]).toMatchObject({ at: later, since: first });
   });
 });
 
