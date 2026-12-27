@@ -70,8 +70,9 @@ const oblastOf = (region) => {
 /** How a place Kontur names concerns a region: 'own', 'near' or null. */
 function placeHow(place, region, geo) {
   const key = normalizeAlertKey(place.region);
-  // A centroid is not a place: an oblast-wide target is matched by name only.
-  if (place.area) return region.kind === 'oblast' && key === region.geoKey ? 'own' : null;
+  // A centroid is not a place: an oblast-wide target is matched by name only, as
+  // a post naming the oblast is. Nobody knows which of its cities it is for.
+  if (place.area) return keyHow(`o:${key}`, region);
   const point = Number.isFinite(place.lat) && Number.isFinite(place.lon);
   if (region.kind === 'city') {
     if (!point) return null;
@@ -151,7 +152,9 @@ function describe(attack, summary, regions, geo) {
   const named = (list) => unique(list.filter(Boolean)).join(', ');
   const targeted = (how) => found.filter((f) => f.kontur.some((m) => m.how === how));
   const ownTargets = targeted('own');
-  const nearTargets = targeted('near');
+  const nearTargets = found.filter((f) => f.kontur.some((m) => m.how === 'near' && !m.place.area));
+  // A city whose oblast alone is named: the oblast is all there is to say.
+  const oblastTargets = named(targeted('near').flatMap((f) => f.kontur.filter((m) => m.place.area).map((m) => m.place.place)));
   const posted = named(found.flatMap((f) => f.posts.map((m) => nameOfKey(m.key))));
   const placed = summary.places.some((place) => place.place);
   const direction = posted || (placed ? '' : named(summary.named.map(({ key }) => nameOfKey(key))));
@@ -161,8 +164,10 @@ function describe(attack, summary, regions, geo) {
   if (attack.step === 'threat') title = 'Загроза балістики';
   else if (ownTargets.length) aim = `ціль — ${named(ownTargets.map((f) => f.region.name))}`;
   else if (nearTargets.length) {
-    aim = `ціль поруч — ${named(nearTargets.flatMap((f) => f.kontur.map((m) => m.place.place || f.region.name)))}`;
-  } else title = direction ? `Балістика: напрямок — ${direction}` : 'Пуск балістики';
+    aim = `ціль поруч — ${named(nearTargets.flatMap((f) =>
+      f.kontur.filter((m) => !m.place.area).map((m) => m.place.place || f.region.name)))}`;
+  } else if (oblastTargets) aim = `ціль — ${oblastTargets}`;
+  else title = direction ? `Балістика: напрямок — ${direction}` : 'Пуск балістики';
   if (aim) {
     const weapons = unique([...mine.keys()].flatMap((place) => place.weapons.map((w) => w.name)));
     const lead = weapons.length === 1 && weapons[0] !== UNNAMED ? weapons[0] : 'Балістика';
@@ -170,7 +175,8 @@ function describe(attack, summary, regions, geo) {
   }
 
   const line = (name, place) =>
-    `  • ${esc(name)}: ${place.weapons.map((w) => `${esc(w.name)} ×${w.count}`).join(', ')}`;
+    `  • ${esc(name)}: ${place.weapons.map((w) => `${esc(w.name)} ×${w.count}`).join(', ')}`
+    + (place.area ? ', точне місце невідоме' : '');
   const lines = [...mine].map(([place, regionName]) => line(place.place || regionName, place));
   const others = summary.places.filter((place) => !mine.has(place) && place.place);
   if (lines.length && others.length) {

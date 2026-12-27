@@ -411,6 +411,63 @@ describe('whose target it is', () => {
     expect(aimedAt(summary, region('харківська область'), geo).how).toBe('own');
   });
 
+  describe('a target that names only an oblast', () => {
+    const inOblast = (name, extra = {}) =>
+      missile('Харків', { id: name, areaOnly: true, locality: name, region: name, lat: 46.8, lon: 30.2, ...extra });
+
+    it.each([
+      ['Одеська область', 'одеса', 'near'],
+      ['Одеська область', 'одеська область', 'own'],
+      ['Одеська область', 'львів', null],
+      ['Одеська область', 'миколаїв', null],
+      ['Київська область', 'київ', 'near'],
+      ['Київська область', 'бровари', 'near'],
+      ['Київська область', 'україна', null],
+    ])('%s for %s: %s', (oblast, name, expected) => {
+      expect(aimedAt(summaryOf([inOblast(oblast)]).summary, region(name), geo)?.how ?? null).toBe(expected);
+    });
+
+    it('rings for a city in it, names the oblast and says the place is not known', async () => {
+      const h = setup({ chats: { 1: ['одеса'], 2: ['одеська область'], 3: ['львів'] } });
+      h.world.threats = [inOblast('Одеська область')];
+      await h.at(0);
+      for (const chat of ['1', '2']) {
+        const [message] = h.sounds(chat);
+        expect(message.meta.step).toBe(3);
+        expect(message.text.split('\n')[0]).toBe('💥 <b>Балістика: ціль — Одеська область</b>');
+        expect(message.text).toContain('  • Одеська область: балістика ×1, точне місце невідоме\n');
+      }
+      expect(h.sounds('3')).toHaveLength(0);
+      expect(h.quiet('3')[0].text).toContain('  • Одеська область: балістика ×1, точне місце невідоме\n');
+    });
+
+    it('names Київ\'s oblast the same way', async () => {
+      const h = setup();
+      h.world.threats = [inOblast('Київська область')];
+      await h.at(0);
+      expect(h.sounds()[0].text.split('\n')[0]).toBe('💥 <b>Балістика: ціль — Київська область</b>');
+    });
+
+    it('leaves the «поруч» title to a target near by a point, and stays in the place line', async () => {
+      const h = setup();
+      h.world.threats = [h.missile('a', 'Бориспіль', 0), inOblast('Київська область')];
+      await h.at(0);
+      const { text } = h.sounds()[0];
+      expect(text.split('\n')[0]).toBe('💥 <b>Балістика: ціль поруч — Бориспіль</b>');
+      expect(text).toContain('  • Київська область: балістика ×1, точне місце невідоме');
+      expect(text).toContain('  • Бориспіль: балістика ×1\n');
+    });
+
+    it('counts towards the wave of a city in it', async () => {
+      const h = setup({ chats: { 1: ['одеса'] } });
+      h.world.threats = [inOblast('Одеська область')];
+      await h.at(0);
+      h.world.threats = [inOblast('Одеська область', { id: 'second', updatedAt: new Date(T0 + 11 * MIN).toISOString() })];
+      await h.at(11);
+      expect(h.sounds()).toHaveLength(2);
+    });
+  });
+
   it('takes a post by the rules that match posts to regions, own before near', () => {
     const attack = createBallisticAttack();
     attack.post({ kind: 'ballistic_launch', regions: ['o:київська', 'c:київ'], at: T0 }, T0);
