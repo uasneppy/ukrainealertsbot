@@ -133,8 +133,10 @@ export function quietAtNight(category, mode, kind = null) {
  * @param {(cacheKey: string) => { confirmed: boolean, at: number }|null} [now.alertState]
  * @param {((ids: string[], when: { since: number }) => boolean)|null} [now.targetsGone]
  *   whether every one of these targets is known to be gone (targetPresence.js)
+ * @param {((chatId: number|string, attack: string) => number|null)|null} [now.attackStep]
+ *   the step of this attack the chat has been told (attackMessages.js)
  */
-export function isSuperseded(item, { alertState = null, targetsGone = null } = {}) {
+export function isSuperseded(item, { alertState = null, targetsGone = null, attackStep = null } = {}) {
   const meta = item?.meta;
   if (!meta) return false;
   if (meta.kind === 'alert') {
@@ -145,6 +147,10 @@ export function isSuperseded(item, { alertState = null, targetsGone = null } = {
   if (meta.kind === 'threat') {
     if (!targetsGone || !Array.isArray(meta.ids) || meta.ids.length === 0) return false;
     return targetsGone(meta.ids.map(String), { since: item.createdAt ?? 0 }) === true;
+  }
+  if (meta.kind === 'attack') {
+    // «Загроза» still in the queue after «ціль — Київ» was said reads as a step back.
+    return attackStep?.(item.chatId, meta.attack) > meta.step;
   }
   return false;
 }

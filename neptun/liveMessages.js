@@ -28,13 +28,13 @@
 import { esc, i } from './telegramFormat.js';
 import { fmtKyivTime } from './regionContext.js';
 import { formatEtaTo } from './kinematics.js';
+import { createMessageEditor, DEFAULT_MAX_EDITS_PER_SEC } from './messageEditor.js';
+
+export { DEFAULT_MAX_EDITS_PER_SEC };
 
 /** Telegram allows roughly one edit of a message per few seconds; a minute's
  * worth of change is what a person reads anyway. */
 export const DEFAULT_MIN_EDIT_MS = 20_000;
-/** Across all chats. Far under the ~30/s the bot may send, most of which must
- * stay free for warnings. */
-export const DEFAULT_MAX_EDITS_PER_SEC = 5;
 /** A message followed for this long is let go: no raid's single warning stays
  * the newest for three hours, and an entry must not live for ever. */
 export const DEFAULT_MAX_AGE_MS = 3 * 60 * 60_000;
@@ -99,14 +99,6 @@ const withSiren = (text, sent, current) => {
   return current ? text.replace(sent, () => current) : text.replace(`\n${sent}`, () => '');
 };
 
-const errorDescription = (err) =>
-  String(err?.response?.body?.description ?? err?.description ?? err?.message ?? '').toLowerCase();
-const errorStatus = (err) => err?.response?.statusCode ?? err?.response?.body?.error_code ?? err?.statusCode ?? null;
-const retryAfterMs = (err) => {
-  const seconds = err?.response?.body?.parameters?.retry_after ?? err?.retry_after;
-  return Number.isFinite(seconds) ? seconds * 1000 : null;
-};
-
 /**
  * @param {object} deps
  * @param {(call: {chatId: number|string, messageId: number, text: string}) => Promise<any>} deps.edit
@@ -122,7 +114,7 @@ export function createLiveMessages({
   now = () => Date.now(),
   log = console,
 } = {}) {
-  if (typeof edit !== 'function') throw new Error('edit is required');
+  const editor = createMessageEditor({ edit, maxEditsPerSec, now, log });
 
   /** `${chatId}|${regionKey}` → the newest warning that chat got for the region. */
   const entries = new Map();
@@ -130,20 +122,8 @@ export function createLiveMessages({
   const lastTick = new Map();
   /** Older messages that showed a board and now have to point at the newer one. */
   let retiring = [];
-  let pausedUntil = 0;
-  let tokens = maxEditsPerSec;
-  let tokensAt = now();
 
   const keyOf = (chatId, regionKey) => `${chatId}|${regionKey}`;
-
-  function takeToken() {
-    const t = now();
-    tokens = Math.min(maxEditsPerSec, tokens + ((t - tokensAt) / 1000) * maxEditsPerSec);
-    tokensAt = t;
-    if (tokens < 1) return false;
-    tokens -= 1;
-    return true;
-  }
 
   /**
    * A threat warning was delivered: follow it. A newer one for the same chat
@@ -190,46 +170,18 @@ export function createLiveMessages({
     return view;
   }
 
-  async function attempt(call) {
-    try {
-      await edit(call);
-      return 'ok';
-    } catch (err) {
-      const description = errorDescription(err);
-      if (description.includes('message is not modified')) return 'ok';
-      const wait = retryAfterMs(err);
-      if (errorStatus(err) === 429 || wait != null) {
-        // Telegram's own number, and half as much again: edits are the first
-        // thing to give up when the bot is near its limits.
-        pausedUntil = now() + Math.max(5_000, (wait ?? 30_000) * 1.5);
-        return 'paused';
-      }
-      if (
-        errorStatus(err) === 403 ||
-        description.includes('message to edit not found') ||
-        description.includes("message can't be edited") ||
-        description.includes('message_id_invalid') ||
-        description.includes('chat not found')
-      ) {
-        return 'lost';
-      }
-      log.warn?.('[live-messages] edit failed:', err?.message ?? err);
-      return 'failed';
-    }
-  }
-
   async function run(ticks) {
     const t = now();
-    if (t < pausedUntil || busy()) return 0;
+    if (!editor.ready() || busy()) return 0;
     let edits = 0;
 
     for (const item of retiring.splice(0)) {
-      if (t < pausedUntil) break;
-      if (!takeToken()) {
+      // Kept for later, not left behind: the list was emptied to walk it.
+      if (!editor.ready() || !editor.take()) {
         retiring.push(item);
         continue;
       }
-      const result = await attempt({
+      const result = await editor.attempt({
         chatId: item.chatId,
         messageId: item.messageId,
         text: `${item.base}\n\n${RULE}\n${i('Далі — у новішому повідомленні нижче.')}`,
@@ -261,9 +213,9 @@ export function createLiveMessages({
     due.sort((a, b) => Number(b.final) - Number(a.final) || a.entry.lastEditAt - b.entry.lastEditAt);
 
     for (const { key, entry, view, final, body, at, siren } of due) {
-      if (now() < pausedUntil) break;
-      if (!takeToken()) break;
-      const result = await attempt({
+      if (!editor.ready()) break;
+      if (!editor.take()) break;
+      const result = await editor.attempt({
         chatId: entry.chatId,
         messageId: entry.messageId,
         text: `${withSiren(entry.base, entry.siren, siren)}\n\n${formatLiveBoard({ targets: view, at, final })}`,
