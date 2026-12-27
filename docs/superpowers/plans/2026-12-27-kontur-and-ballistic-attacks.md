@@ -382,7 +382,7 @@ Texts, exactly (a line with nothing to say is left out; the siren line is Task 6
   • Київ: балістика ×4, «Циркон» ×2       the chat's own places first
   • Також: Харків ×1
 
-Звідки: Брянськ                           threat only, from origins
+Загроза з боку: Брянськ                   threat only, from origins; never worded as a launch site
 Пуску не зафіксовано.                     threat only
 Куди — ще невідомо.                       launch with no place and no named region
 За даними моніторингу з 02:11: 7 ракет, з них зараз у даних 3.

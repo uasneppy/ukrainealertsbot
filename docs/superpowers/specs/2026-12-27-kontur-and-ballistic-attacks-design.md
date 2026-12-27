@@ -273,8 +273,9 @@ others, so that no city's missile becomes its neighbour's:
 - Kontur's ballistic targets on every watcher tick: id, weapon, place, count;
 - channel events: `ballistic_threat`, `ballistic_launch`, `zircon_threat`,
   `zircon_launch`, `kinzhal_launch`, and the stand-down `ballistic_over`;
-- Kontur's BallisticAlert, which is where the threat comes *from* («Крим»), not
-  who is at risk.
+- Kontur's BallisticAlert, whose place («Крим») is where the threat was
+  *detected*: by Kontur's docs not a launch site, and not a region at risk. It is
+  said as «Загроза з боку: Крим».
 
 An attack starts with the first of these. It ends with a stand-down, or after 10
 minutes with nothing new and nothing listed (`BALLISTIC_WAVE_GAP_MS`). A bare
@@ -369,7 +370,8 @@ KABs stay there, changed only by the siren line.
 `eventWatcher` gets a second way in for facts that are not posts:
 
 - **Launch** → `uav_launch`: counts from one poll are added up, sites are named.
-- **BallisticAlert** → `ballistic_threat`, with its origin.
+- **BallisticAlert** → `ballistic_threat`, with the place it was detected at as
+  its origin.
 - **Mig31K** → `mig31k_takeoff`, by the path that reads the map marker today.
 
 Launches and take-offs pass the same "is this news" rules as posts, so a take-off
