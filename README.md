@@ -234,7 +234,7 @@ stateDiagram-v2
 | Config | [`dotenv`](https://github.com/motdotla/dotenv) |
 | Tests | [Vitest](https://vitest.dev) |
 | Packaging | Docker (`node:22-slim` + Debian `chromium` + Cyrillic/emoji fonts), Docker Compose, CasaOS manifest |
-| CI/CD | GitHub Actions: tests on every PR and push to `main`; Docker Hub publishing on version tags |
+| CI/CD | GitHub Actions: tests on every PR and push to `main`; image published to GitHub's container registry on version tags |
 
 ---
 
@@ -258,7 +258,7 @@ stateDiagram-v2
 | [Run locally with Node.js](#run-locally-with-nodejs) | Development | Node.js ≥ 22.12, Chromium |
 
 > [!NOTE]
-> The prebuilt image `uasneppy/ukrainealertsbot` is built for **linux/amd64** and pushed to Docker Hub by the [Publish Docker image](.github/workflows/docker-publish.yml) workflow when a `v*` tag is pushed (or the workflow is run manually). If `docker pull` reports that the repository does not exist, no release has been published yet. Build from source with [Docker Compose](#docker-compose) instead.
+> The prebuilt image `ghcr.io/uasneppy/ukrainealertsbot` is built for **linux/amd64** and pushed to GitHub's container registry by the [Publish Docker image](.github/workflows/docker-publish.yml) workflow when a `v*` tag is pushed (or the workflow is run manually). If `docker pull` answers `denied` or `not found`, no image has been published yet or it is not public. Build from source with [Docker Compose](#docker-compose) instead.
 
 ### CasaOS
 
@@ -277,7 +277,7 @@ docker run -d --name ukrainealertsbot --restart unless-stopped \
   -e ANTHROPIC_API_KEY=<optional> \
   -e TZ=Europe/Kyiv \
   -v ukrainealerts-data:/app/data \
-  uasneppy/ukrainealertsbot:latest
+  ghcr.io/uasneppy/ukrainealertsbot:latest
 ```
 
 - `--init` runs a tiny init process as PID 1 that cleans up the zombie processes Chromium leaves behind.
@@ -648,7 +648,7 @@ ukrainealertsbot/
 ├── __tests__/              # Vitest suite
 ├── casaos/                 # CasaOS install manifest + packaging notes
 ├── docs/INSTALL-CasaOS.md  # CasaOS install guide (Ukrainian)
-├── .github/workflows/      # ci.yml (tests) · docker-publish.yml (Docker Hub)
+├── .github/workflows/      # ci.yml (tests) · docker-publish.yml (image to ghcr.io)
 ├── Dockerfile
 ├── docker-compose.yml
 ├── .env.example
@@ -703,7 +703,7 @@ There is no linter or formatter configured; follow the style of the surrounding 
 git tag v1.0.0 && git push origin v1.0.0
 ```
 
-[`docker-publish.yml`](.github/workflows/docker-publish.yml) runs the tests, builds `linux/amd64`, and pushes `uasneppy/ukrainealertsbot` tagged `1.0.0`, `1.0` and `latest`. It can also be started manually with a custom tag. It needs the repository secrets `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN` (an access token, not a password). To add `arm64`, see the comment at the top of the workflow.
+[`docker-publish.yml`](.github/workflows/docker-publish.yml) runs the tests, builds `linux/amd64`, and pushes `ghcr.io/uasneppy/ukrainealertsbot` tagged `1.0.0`, `1.0` and `latest`. It can also be started manually with a custom tag; from `main` that moves `latest` too. It needs no secrets: it signs in with the workflow's own token. After the first push, check that the [package](https://github.com/users/uasneppy/packages/container/package/ukrainealertsbot) is public (*Package settings → Change visibility*), or servers cannot pull it without a login. To add `arm64`, see the comment at the top of the workflow.
 
 ---
 

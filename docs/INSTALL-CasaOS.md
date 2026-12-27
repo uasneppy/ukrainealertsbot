@@ -30,7 +30,7 @@
 ## Спосіб 2 — Вручну через образ
 
 1. **App Store → Custom Install → Docker CLI** або форма з полями.
-2. Образ: `uasneppy/ukrainealertsbot:latest`
+2. Образ: `ghcr.io/uasneppy/ukrainealertsbot:latest`
 3. Змінні середовища:
    | Змінна | Значення |
    | --- | --- |
