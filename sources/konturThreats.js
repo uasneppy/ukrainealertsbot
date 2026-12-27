@@ -11,6 +11,12 @@ import { resolveRegionStrict } from '../neptun/regionResolver.js';
 import { haversineKm, bearingDeg, pointInFeature, featureBbox } from '../neptun/regionContext.js';
 import { THREAT_NAMES_UA } from '../neptun/threatMeta.js';
 
+/**
+ * The take-off warning. Kontur lists it among the ballistic alerts, but it is
+ * not one: read as a fact it would be announced as a ballistic threat, and the
+ * take-off never.
+ */
+const MIG = 'mig31k';
 const JET = { type: 'uav', title: 'Реактивний БпЛА' };
 
 /** Keys are Kontur's `threat_type`, lower-cased. */
@@ -31,7 +37,7 @@ const TYPES = new Map(Object.entries({
   zircon: { type: 'ballistic', subtype: 'zircon' },
   kinzhal: { type: 'ballistic', subtype: 'kinzhal' },
   oreshnik: { type: 'ballistic', subtype: 'oreshnik' },
-  mig31k: { type: 'mig31k', advisory: true },
+  [MIG]: { type: 'mig31k', advisory: true },
 }));
 
 /** What an endpoint usually carries: a type nobody has seen must not hide a target. */
@@ -145,6 +151,16 @@ function flyingFields(entry, memory, at) {
   };
 }
 
+/**
+ * The warning needs no place, so it is kept without one. What Kontur gives is
+ * the carrier's base in Russia under a fixed label, which is no locality; a
+ * target's point is never taken for it.
+ */
+function carrierFields(entry) {
+  const point = [entry.current_position, entry.location].find(isPoint);
+  return { lat: point?.lat ?? null, lon: point?.lon ?? null, locality: '', heading: null, trail: [] };
+}
+
 /** A target known only by what it is aimed at. */
 function aimedFields(entry) {
   const { name, approx } = readName(entry.target_position.name);
@@ -164,8 +180,9 @@ function aimedFields(entry) {
 }
 
 function toThreat(endpoint, entry, typeName, memory, at) {
+  const carrier = typeName === MIG;
   const flying = 'current_position' in entry || POSITION_ENDPOINTS.has(endpoint);
-  if (!isPoint(flying ? entry.current_position : entry.target_position)) return null;
+  if (!carrier && !isPoint(flying ? entry.current_position : entry.target_position)) return null;
   const known = TYPES.get(typeName) ?? { type: USUAL_TYPE[endpoint] };
   const count = positive(entry.count);
   return {
@@ -175,7 +192,7 @@ function toThreat(endpoint, entry, typeName, memory, at) {
     ...known,
     ...(count > 1 ? { count } : {}),
     ...(Number.isFinite(Date.parse(entry.timestamp)) ? { updatedAt: entry.timestamp } : {}),
-    ...(flying ? flyingFields(entry, memory, at) : aimedFields(entry)),
+    ...(carrier ? carrierFields(entry) : flying ? flyingFields(entry, memory, at) : aimedFields(entry)),
   };
 }
 
@@ -220,7 +237,7 @@ export function createKonturMapper({ now = () => Date.now() } = {}) {
       for (const entry of entries ?? []) {
         if (!entry?.threat_id) continue;
         const typeName = textOf(entry.threat_type).toLowerCase();
-        const kind = FACT_KINDS[endpoint] ?? FACT_TYPES.get(typeName);
+        const kind = typeName === MIG ? undefined : FACT_KINDS[endpoint] ?? FACT_TYPES.get(typeName);
         const memory = remember(entry.threat_id, at);
         if (kind) {
           facts.push(toFact(entry, kind, memory));
@@ -244,7 +261,7 @@ export function createKonturMapper({ now = () => Date.now() } = {}) {
         // Copies: a reader that edits its answer must not edit everyone's.
         threats: answers.flatMap(({ threats }) => threats).map((t) => ({
           ...t,
-          region: t.region ?? regionAt(t.lat, t.lon, geo),
+          region: t.region ?? (isPoint(t) ? regionAt(t.lat, t.lon, geo) : null),
           trail: t.trail.map((point) => ({ ...point })),
           ...(t.courseTo ? { courseTo: { ...t.courseTo } } : {}),
         })),

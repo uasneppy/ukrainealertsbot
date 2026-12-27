@@ -9,7 +9,7 @@ import { createKonturMapper } from '../sources/konturThreats.js';
 import { getGeoData } from '../neptun/fetchGeo.js';
 import { threatClass, threatNature, groupSize, isAreaOnly } from '../neptun/threatMeta.js';
 import { identifyWeapon, isFastMissile } from '../neptun/weapons.js';
-import { haversineKm, bearingDeg } from '../neptun/regionContext.js';
+import { haversineKm, bearingDeg, buildRegionStatus } from '../neptun/regionContext.js';
 
 const T0 = Date.parse('2026-12-27T13:55:00Z');
 const ISO = '2026-12-27T13:54:50.2184224Z';
@@ -97,12 +97,6 @@ describe('types', () => {
     expect(t.positionEstimated).toBeUndefined();
     expect(t.heading).toBeNull();
     expect(t.trail).toEqual([]);
-  });
-
-  it('makes a Mig31K an advisory of its own type', () => {
-    const t = only('cruise-missiles', flying('m', 'Mig31K'));
-    expect(t).toMatchObject({ type: 'mig31k', advisory: true });
-    expect(threatNature(t)).toBe('advisory');
   });
 
   it.each([
@@ -333,6 +327,73 @@ describe('facts', () => {
     mapper.observe('ballistic-alerts', [{ ...alert, timestamp: null }], T0);
     mapper.observe('ballistic-alerts', [{ ...alert, timestamp: null }], T0 + 60_000);
     expect(mapper.view({ geo }).facts[0].at).toBe(new Date(T0).toISOString());
+  });
+});
+
+describe('MiG-31K take-off', () => {
+  // As Kontur's description gives it: on the ballistic alerts, with the
+  // carrier's air base in Russia for a location and a fixed label for a name.
+  const mig = {
+    threat_id: 'c1a2b3c4-5678-4b7a-9c2e-2b6a5f7c9d1a',
+    threat_type: 'Mig31K',
+    timestamp: '2026-08-25T07:02:11Z',
+    location: { name: 'Міг-31К', lat: 53.136237, lon: 37.71694 },
+  };
+  const alert = {
+    threat_id: 'b6f2b6b0-8e2a-4b7a-9c2e-2b6a5f7c9d1a',
+    threat_type: 'BallisticAlert',
+    timestamp: '2026-08-01T09:14:03Z',
+    location: { name: 'Крим', lat: 45.3453, lon: 34.4996 },
+  };
+  const advisory = (t) => {
+    expect(t).toMatchObject({ type: 'mig31k', advisory: true, title: 'МіГ-31К', locality: '', heading: null, trail: [] });
+    for (const key of ['destination', 'courseTo', 'positionEstimated', 'areaOnly']) expect(t[key]).toBeUndefined();
+    expect(threatNature(t)).toBe('advisory');
+  };
+
+  it('is a warning from the air base, beside a ballistic alert that stays a fact', () => {
+    const { threats, facts } = mapOne('ballistic-alerts', [alert, mig]);
+    expect(threats).toHaveLength(1);
+    advisory(threats[0]);
+    expect(threats[0]).toMatchObject({
+      id: mig.threat_id, endpoint: 'ballistic-alerts', updatedAt: mig.timestamp,
+      lat: 53.136237, lon: 37.71694, region: null,
+    });
+    expect(facts.map((f) => [f.id, f.kind, f.place])).toEqual([[alert.threat_id, 'ballistic_threat', 'Крим']]);
+  });
+
+  it('keeps a type nobody has seen there as a ballistic threat', () => {
+    const { threats, facts } = mapOne('ballistic-alerts', [{ ...alert, threat_type: 'Tu160' }]);
+    expect(threats).toEqual([]);
+    expect(facts.map((f) => f.kind)).toEqual(['ballistic_threat']);
+  });
+
+  it.each([
+    ['no location', undefined],
+    ['a null location', null],
+    ['null coordinates', { name: 'Міг-31К', lat: null, lon: null }],
+    ['half a point', { name: 'Міг-31К', lat: 53.1, lon: null }],
+  ])('is kept with %s, and the unknown place stays unknown', (_, location) => {
+    const { threats } = mapOne('ballistic-alerts', [{ ...mig, location }]);
+    expect(threats).toHaveLength(1);
+    advisory(threats[0]);
+    expect([threats[0].lat, threats[0].lon, threats[0].region]).toEqual([null, null, null]);
+
+    const status = buildRegionStatus({
+      region: { kind: 'city', name: 'Київ', lat: 50.45, lon: 30.523, radiusKm: 100_000 },
+      threats, geo,
+    });
+    expect([...status.threatsIn, ...status.threatsNear, ...status.threatsFar, ...status.threatsArea]).toEqual([]);
+  });
+
+  it.each([
+    ['cruise-missiles', flying('m', 'Mig31K'), [51.6, 31.6]],
+    ['drones', flying('m', 'Mig31K', { from: null }), [null, null]],
+    ['guided-bombs', aimed('m', 'Mig31K'), [null, null]],
+  ])('is the same warning on %s, never placed on a target', (endpoint, entry, position) => {
+    const t = only(endpoint, entry);
+    advisory(t);
+    expect([t.lat, t.lon]).toEqual(position);
   });
 });
 
