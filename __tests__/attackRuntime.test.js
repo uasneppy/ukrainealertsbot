@@ -193,7 +193,10 @@ describe('edits beside the real sender', () => {
     h.sender.sendTo(-100, 'a');
     h.sender.sendTo(-200, 'тривога');
     expect(h.sender.hasReady()).toBe(true);
+    // Back to sleep before the clock moves, or it sends that one first.
+    await settled();
     await h.sirenOn();
+    expect(h.sender.pending()).toBe(2);
     expect(h.edits).toEqual([]);
   });
 });
