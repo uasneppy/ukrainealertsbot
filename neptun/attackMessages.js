@@ -537,6 +537,14 @@ export function createAttackMessages({
     const { attack: current, geo, t } = view;
     let record = chats.get(String(chatId));
     settle(record, t);
+    // The attack had ended and goes on. The ending differs from the running form
+    // in its last line alone, which by itself is no reason to edit: forget what
+    // the message holds, so that it is written over.
+    if (record?.ending || record?.closed) {
+      if (record.closed) record.body = '';
+      record.ending = null;
+      record.closed = null;
+    }
     const key = regions.map((region) => region.cacheKey).sort().join('|');
     const told = record?.told ?? nothingTold();
     const changed = Boolean(record) && record.regions !== key;
@@ -684,6 +692,8 @@ export function createAttackMessages({
     attack.tick(t);
 
     const current = attack.current();
+    // Open again, its second end is judged by what is known then.
+    if (current && !current.ended && ended?.attack === current.id) ended = null;
     if (current?.ended && ended?.attack !== current.id) ended = { attack: current.id, blind: !known };
     const view = {
       t,

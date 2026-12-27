@@ -697,3 +697,55 @@ describe('createBallisticAttack — a stand-down read late', () => {
     expect(attack.running()).toBe(false);
   });
 });
+
+describe('createBallisticAttack — a threat after a quiet end', () => {
+  it.each([
+    ['ballistic_launch', 10],
+    ['ballistic_threat', 60],
+    ['zircon_threat', 60],
+  ])('a %s read %i minutes after it was written starts nothing', (kind, age) => {
+    const late = started();
+    late.post(post(kind, 0), at(age));
+    expect(late.current()).toBeNull();
+
+    const inTime = started();
+    inTime.post(post(kind, 0), at(age - 1));
+    expect(inTime.running()).toBe(true);
+  });
+
+  it('opens the attack that never got past a threat again, the quiet counted from the post', () => {
+    const attack = started();
+    send(attack, 'ballistic_threat', 0);
+    attack.tick(at(60));
+    const { id } = attack.current();
+
+    attack.post(post('ballistic_threat', 79, { origin: 'Крим' }), at(80));
+
+    expect(attack.current()).toMatchObject({ id, step: 'threat', ended: null, origins: ['Крим'], startedAt: at(0) });
+    attack.tick(at(138));
+    expect(attack.running()).toBe(true);
+    attack.tick(at(139));
+    expect(attack.current().ended.reason).toBe('quiet');
+  });
+
+  it('leaves one that had a launch ended', () => {
+    const attack = started();
+    send(attack, 'ballistic_threat', 0);
+    send(attack, 'ballistic_launch', 1);
+    attack.tick(at(11));
+    const before = attack.current();
+    send(attack, 'ballistic_threat', 20);
+    expect(attack.current().ended).toEqual(before.ended);
+    expect(attack.current().id).toBe(before.id);
+  });
+
+  it('a threat half an hour after the end is a new attack', () => {
+    const attack = started();
+    send(attack, 'ballistic_threat', 0);
+    attack.tick(at(60));
+    const { id } = attack.current();
+    send(attack, 'ballistic_threat', 90);
+    expect(attack.running()).toBe(true);
+    expect(attack.current().id).not.toBe(id);
+  });
+});

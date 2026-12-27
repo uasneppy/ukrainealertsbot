@@ -106,7 +106,8 @@ const aimOf = (threat) => `${threat.areaOnly === true}|${threat.locality || `${t
  * @param {number} [options.threatMaxMs]  the same for a bare threat, and for any
  *   attack while Kontur cannot say what is still in the air
  * @param {number} [options.threatRepeatMs]  how long after a quiet end «загроза
- *   триває» is still about that attack
+ *   триває» is still about that attack: it opens one that never got past a
+ *   threat again, and says nothing about one that had a launch
  * @param {number} [options.freshMs]  oldest report that is news on a first read
  * @param {object|null} [options.initialState]  what `state()` returned earlier
  * @param {() => number} [options.now]
@@ -278,13 +279,21 @@ export function createBallisticAttack({
       const byChannel = channel !== 'КОНТУР';
 
       if (!running()) {
+        // Older than the silence that ends an attack: it would be over before
+        // anyone heard of it, and would swallow the threat that follows.
+        if (t - at >= (launch ? gapMs : threatMaxMs)) return;
         const goesOn = !launch && attack?.ended.reason === 'quiet' && t - attack.ended.at < threatRepeatMs;
-        if (goesOn) {
+        if (!goesOn) {
+          start(at, launch ? 'launch' : 'threat');
+        } else if (attack.step === 'threat') {
+          // Open again, or its message would go on saying nothing new has come.
+          // The quiet is counted from this post, below.
+          attack.ended = null;
+        } else {
           // Nothing starts, but a stand-down older than this is not the last word.
           if (byChannel) noteNews(at);
           return;
         }
-        start(at, launch ? 'launch' : 'threat');
       }
       // Its own time, not ours: an alert handed in twice is not news twice.
       quietSince = Math.max(quietSince, at);

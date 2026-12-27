@@ -798,6 +798,71 @@ describe('edits', () => {
   });
 });
 
+describe('a threat that reopens an attack ended by silence', () => {
+  const NOTHING_NEW = 'Нових повідомлень про загрозу немає. Це не відбій: орієнтуйтесь на офіційну тривогу.';
+  const lastLine = (h) => h.edits.at(-1).text.split('\n').at(-1);
+  /** A threat that has ended by silence, and a new one twenty minutes later. */
+  const reopened = async ({ blind = false } = {}) => {
+    const h = setup();
+    h.post('ballistic_threat', 0);
+    await h.at(0);
+    if (blind) h.world.missing = ['ballistic-missiles'];
+    await h.at(61);
+    h.world.missing = [];
+    h.post('ballistic_threat', 80);
+    await h.at(80);
+    return h;
+  };
+
+  it('brings the message back to the running form without a sound', async () => {
+    const h = await reopened();
+    expect(h.sent).toHaveLength(1);
+    expect(h.edits.at(-1)).toMatchObject({ messageId: h.sent[0].id });
+    expect(lastLine(h)).toBe('<i>Оновлено: 03:31</i>');
+    const edits = h.edits.length;
+    await h.at(81);
+    expect(h.edits).toHaveLength(edits);
+  });
+
+  it('ends it a second time with the ending that is true then', async () => {
+    const h = await reopened({ blind: true });
+    await h.at(141);
+    expect(lastLine(h)).toBe(NOTHING_NEW);
+    expect(h.sent).toHaveLength(1);
+  });
+
+  it('writes the ending again even if the running form never got through', async () => {
+    const h = setup();
+    h.post('ballistic_threat', 0);
+    await h.at(0);
+    await h.at(61);
+    h.edit.mockImplementation(async () => { throw new Error('Bad Gateway'); });
+    h.post('ballistic_threat', 80);
+    await h.at(80);
+    h.edit.mockImplementation(async (call) => { h.edits.push(call); });
+    await h.at(141);
+    expect(lastLine(h)).toBe(NOTHING_NEW);
+  });
+
+  it('keeps the first ending off a message the next attack takes over from', async () => {
+    const h = await reopened();
+    // Called off and raised again between two passes.
+    h.post('ballistic_over', 81);
+    h.post('ballistic_threat', 82);
+    await h.at(82);
+    const older = h.edits.filter((e) => e.messageId === h.sent[0].id).at(-1).text;
+    expect(older).toContain('Далі — у новішому повідомленні нижче.');
+    expect(older).not.toContain(NOTHING_NEW);
+  });
+
+  it('rings for a launch that follows', async () => {
+    const h = await reopened();
+    h.post('ballistic_launch', 81);
+    await h.at(81);
+    expect(h.sounds().map((m) => m.meta.step)).toEqual([1, 2]);
+  });
+});
+
 describe('a chat that refuses messages', () => {
   const everyThreeSeconds = async (h, fromSeconds, toSeconds) => {
     for (let s = fromSeconds; s < toSeconds; s += 3) await h.at(s / 60);
