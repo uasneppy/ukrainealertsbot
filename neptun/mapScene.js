@@ -326,6 +326,29 @@ export function nudgeLabels(labels, obstacles, offsets) {
   });
 }
 
+/**
+ * How far to move a box so that all of it is inside `area` and off every one
+ * of `blocks`, taking the shortest way out of each. A chip on the edge is
+ * centred on its spot, so a long name ran off the picture or under a panel.
+ */
+export function keepInside(box, area, blocks) {
+  const w = box.right - box.left;
+  const h = box.bottom - box.top;
+  let x = Math.max(area.left, Math.min(box.left, area.right - w));
+  let y = Math.max(area.top, Math.min(box.top, area.bottom - h));
+  // Bounded: two panels could hand a box back and forth.
+  for (let n = 0; n < 8; n++) {
+    const o = (blocks || []).find((b) => !(x + w <= b.left || x >= b.right || y + h <= b.top || y >= b.bottom));
+    if (!o) break;
+    const ways = [[o.left - w, y], [o.right, y], [x, o.top - h], [x, o.bottom]]
+      .filter(([px, py]) => px >= area.left && px + w <= area.right && py >= area.top && py + h <= area.bottom)
+      .sort((a, b) => Math.abs(a[0] - x) + Math.abs(a[1] - y) - Math.abs(b[0] - x) - Math.abs(b[1] - y));
+    if (!ways.length) break;
+    [x, y] = ways[0];
+  }
+  return { dx: x - box.left, dy: y - box.top };
+}
+
 /** Source text of the helpers above, as the page payload carries them. */
 export const PAGE_HELPERS = Object.freeze({
   edgePoint: edgePoint.toString(),
@@ -333,4 +356,5 @@ export const PAGE_HELPERS = Object.freeze({
   edgeArrowText: edgeArrowText.toString(),
   tallyDrawn: tallyDrawn.toString(),
   nudgeLabels: nudgeLabels.toString(),
+  keepInside: keepInside.toString(),
 });

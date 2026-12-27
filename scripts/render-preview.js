@@ -33,7 +33,7 @@ const MOCK = {
     { id: 'm3', type: 'fpv',      title: 'FPV-дрон',       lat: 49.95, lon: 36.45, locality: 'Чугуїв',   region: 'Харківська область' },
     { id: 'm4', type: 'missile',  title: 'Крилата ракета', lat: 48.55, lon: 31.95, locality: 'Новоукраїнка', region: 'Кіровоградська область', heading: 315 },
     { id: 'm5', type: 'ballistic', title: 'Балістика',     lat: 49.25, lon: 34.10, locality: 'Кобеляки', region: 'Полтавська область', heading: 290 },
-    { id: 'm6', type: 'kab',      title: 'КАБ',            lat: 49.70, lon: 37.60, locality: 'Ізюм',     region: 'Харківська область' },
+    { id: 'm6', type: 'kab',      title: 'КАБ',            lat: 49.70, lon: 37.60, locality: 'Ізюм',     region: 'Харківська область', destination: true },
     { id: 'm7', type: 'recon',    title: 'Розвідник',      lat: 51.30, lon: 33.40, locality: 'Конотоп',  region: 'Сумська область' },
     { id: 'm8', type: 'mig31k',   title: 'МіГ-31К',        lat: 46.10, lon: 33.60 },
     { id: 'm9', type: 'shahed-x', title: 'Новий тип',      lat: 47.60, lon: 34.30 },

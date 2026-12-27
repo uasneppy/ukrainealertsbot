@@ -7,6 +7,7 @@ import {
   edgePoint,
   mergeEdgeArrows,
   edgeArrowText,
+  keepInside,
   tallyDrawn,
   nudgeLabels,
   buildAreaChips,
@@ -350,6 +351,33 @@ describe('buildAreaChips — oblast-wide tracks as one chip per oblast', () => {
   });
 });
 
+describe('keepInside — a chip that would be cut or covered is moved, not shortened', () => {
+  const area = { left: 0, top: 40, right: 1000, bottom: 700 };
+  const box = (left, top, w = 200, h = 20) => ({ left, top, right: left + w, bottom: top + h });
+
+  it('leaves a chip that is already whole', () => {
+    expect(keepInside(box(100, 100), area, [])).toEqual({ dx: 0, dy: 0 });
+  });
+
+  it('pulls a chip back over each side', () => {
+    expect(keepInside(box(-30, 300), area, [])).toEqual({ dx: 30, dy: 0 });
+    expect(keepInside(box(900, 300), area, [])).toEqual({ dx: -100, dy: 0 });
+    expect(keepInside(box(100, 30), area, [])).toEqual({ dx: 0, dy: 10 });
+    expect(keepInside(box(100, 690), area, [])).toEqual({ dx: 0, dy: -10 });
+  });
+
+  it('moves off a panel by the shortest way that stays inside', () => {
+    expect(keepInside(box(500, 50), area, [box(450, 40, 300, 30)])).toEqual({ dx: 0, dy: 20 });
+    expect(keepInside(box(750, 300), area, [box(900, 60, 100, 600)])).toEqual({ dx: -50, dy: 0 });
+  });
+
+  it('clears two panels, one after the other', () => {
+    const moved = keepInside(box(850, 50), area, [box(880, 45, 120, 500), box(600, 45, 270, 30)]);
+    expect(moved.dy).toBeGreaterThanOrEqual(25);
+    expect(850 + moved.dx + 200).toBeLessThanOrEqual(880);
+  });
+});
+
 describe('PAGE_HELPERS — the same functions, as the page receives them', () => {
   // The page gets these as source text and rebuilds them, so each has to work
   // with nothing from this module in scope.
@@ -358,7 +386,7 @@ describe('PAGE_HELPERS — the same functions, as the page receives them', () =>
   );
 
   it('ships every helper the page uses', () => {
-    expect(Object.keys(PAGE_HELPERS).sort()).toEqual(['edgeArrowText', 'edgePoint', 'mergeEdgeArrows', 'nudgeLabels', 'tallyDrawn']);
+    expect(Object.keys(PAGE_HELPERS).sort()).toEqual(['edgeArrowText', 'edgePoint', 'keepInside', 'mergeEdgeArrows', 'nudgeLabels', 'tallyDrawn']);
   });
 
   it('edgePoint survives the trip', () => {

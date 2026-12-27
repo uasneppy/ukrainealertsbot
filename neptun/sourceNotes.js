@@ -48,11 +48,18 @@ export function sirenLine({ statuses = [] } = {}) {
   // places; the count is for one that has no region of its own.
   const places = statuses.filter((s) => s.region.kind !== 'country');
   if (!places.length) return `Офіційна тривога: областей — ${statuses[0].oblastsOnAlert}.`;
-  const lines = places.filter((s) => s.alertActive).map((s) => {
+  const lines = places.flatMap((s) => {
+    if (!s.alertActive) {
+      // Towns under their own siren do not put the oblast under one, but «не
+      // оголошена» would deny theirs. No time: some have been on for months.
+      const [worst] = s.alertedLocal ?? [];
+      if (!worst) return [];
+      return [`${ALERT_LEVEL_EMOJI[worst.level]} Офіційна тривога лише в окремих громадах: ${esc(s.region.name)}`];
+    }
     const since = fmtKyivTime(s.alertSince);
     const part = s.alertScope === 'raions' ? ' (окремі райони)' : '';
     const emoji = ALERT_LEVEL_EMOJI[s.alertLevel] ?? ALERT_LEVEL_EMOJI.red;
-    return `${emoji} Офіційна тривога: ${esc(s.region.name)}${part}${since ? `, з ${since}` : ''}`;
+    return [`${emoji} Офіційна тривога: ${esc(s.region.name)}${part}${since ? `, з ${since}` : ''}`];
   });
   return lines.length ? lines.join('\n') : 'Офіційна тривога у ваших регіонах не оголошена.';
 }

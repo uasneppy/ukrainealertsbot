@@ -266,3 +266,34 @@ describe('the extras never cost the map', () => {
     expect(page.all('tgt')).toHaveLength(2);
   });
 });
+
+describe('edge chips stay whole inside the picture', () => {
+  // A long name on the west edge, where the chip is centred 78 px in, with
+  // others on the remaining sides and the missing-data note up.
+  const threats = [
+    { id: 'w', type: 'uav', title: 'Реактивний БпЛА', lat: 50.45, lon: 29.8, heading: 90 },
+    ...[1, 2, 3, 4, 5, 6].map((n) => ({ id: `w${n}`, type: 'uav', title: 'БпЛА', lat: 50.45, lon: 29.8 - n / 1000, heading: 90 })),
+    { id: 'e', type: 'uav', title: 'Реактивний БпЛА', lat: 50.55, lon: 31.3, heading: 270 },
+    { id: 'n', type: 'missile', title: 'Крилата ракета', lat: 51.3, lon: 30.9, heading: 180 },
+    { id: 's', type: 'missile', title: 'Крилата ракета', lat: 49.4, lon: 30.52, heading: 0 },
+  ];
+  const overlap = (a, b) => !(a.right <= b.left || a.left >= b.right || a.bottom <= b.top || a.top >= b.bottom);
+
+  it('clear of the legend, the bars and the missing note, whatever the text', async () => {
+    const built = await buildMapPayload({
+      threats, alerts, geo, focus: KYIV, dataAt: NOW.getTime(), dataAgeMs: 0, missing: ['ballistic-missiles'], now: NOW,
+    });
+    const page = await runMapPage(_renderOnPage, built.payload);
+    const chips = page.all('edge-arrow');
+    expect(chips.map((c) => c.text).join(' | ')).toContain('та ще 6');
+    const blocks = ['legend', 'topbar', 'footer', 'data-missing'].map((cls) => page.all(cls)[0].getBoundingClientRect());
+    for (const chip of chips) {
+      const box = chip.getBoundingClientRect();
+      expect(box.left, chip.text).toBeGreaterThanOrEqual(0);
+      expect(box.right, chip.text).toBeLessThanOrEqual(1280);
+      for (const block of blocks) expect(overlap(box, block), chip.text).toBe(false);
+    }
+    // Moving a chip does not turn its arrow.
+    expect(page.html).toMatch(/--r:27\ddeg/);
+  });
+});

@@ -230,6 +230,26 @@ describe('where a target is going', () => {
     expect(courseAhead(drone({ type: 'missile', courseTo: far }))).not.toEqual([far.lat, far.lon]);
   });
 
+  it('keeps the silhouette where the point is the destination: the ring already claims no course', async () => {
+    const threats = [
+      { id: 'kab', type: 'kab', title: 'КАБ', lat: 50.45, lon: 30.1, heading: null, destination: true, locality: 'Ірпінь' },
+      { id: 'bal', type: 'ballistic', title: 'Балістика', lat: 50.2, lon: 30.9, heading: null, destination: true, locality: 'Обухів' },
+    ];
+    const { page } = await draw({ threats });
+    expect(page.html.match(/tgt-dest[^>]*><div class="tgt"><div class="tgt-sil"/g)).toHaveLength(2);
+    expect(page.html).not.toContain('class="tgt-nocourse"');
+    expect(page.html).not.toContain('Напрямок невідомий');
+    expect(page.html).toContain('Куди прямує, не де є');
+  });
+
+  it('keeps the «?» of a type it has no icon for: it has no nose', async () => {
+    const threats = [{ id: 'new', type: 'shahed-x', title: 'Новий тип', lat: 50.45, lon: 30.1, heading: null }];
+    const { page } = await draw({ threats });
+    expect(page.html).not.toContain('class="tgt-nocourse"');
+    expect(page.html).not.toContain('Напрямок невідомий');
+    expect(page.html).toMatch(/<div class="tgt"><div class="tgt-sil" style="[^"]*mask-image/);
+  });
+
   it('draws a target with no course without a nose, so it never points north', async () => {
     const there = drone({ lat: makariv.lat + 0.0018, lon: makariv.lon, heading: null });
     for (const focus of [null, resolveRegion('київська область')]) {

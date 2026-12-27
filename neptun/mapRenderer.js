@@ -327,7 +327,7 @@ function buildSkeletonHtml({ js, css, fonts = '' }) {
   .tgt-stale { opacity: 0.55; }
   /* The feed's point is where the target is heading, not where it is: a
      dashed ring around a faint icon — never an object standing over that town. */
-  .tgt-dest .tgt-sil, .tgt-dest .tgt-nocourse { opacity: 0.45; }
+  .tgt-dest .tgt-sil { opacity: 0.45; }
   .tgt-dest .tgt::after {
     content: ''; position: absolute; inset: -7px; border: 1.5px dashed var(--c, #9aa3a0); border-radius: 50%;
   }
@@ -790,8 +790,11 @@ export async function _renderOnPage(payload) {
     if (approxMark) drewApprox = true;
     if (t.dest) drewDest = true;
     // A silhouette with a nose, left upright, says "flying north". With no
-    // course it is a disc in the class colour instead.
-    const noNose = t.noCourse && !NO_NOSE[t.cls];
+    // course it is a disc in the class colour instead — except in the dashed
+    // ring of a destination, which already claims no course: guided bombs and
+    // ballistics only ever come that way, and must keep their shape. The «?»
+    // of a type with no icon has no nose to begin with.
+    const noNose = t.noCourse && !t.dest && hasOwnIcon && !NO_NOSE[t.cls];
     if (noNose) drewNoCourse = true;
     const shape = noNose
       ? '<div class="tgt-nocourse"></div>'
@@ -966,6 +969,23 @@ export async function _renderOnPage(payload) {
   const rectsOverlap = (a, b) =>
     !(a.right <= b.left || a.left >= b.right || a.bottom <= b.top || a.top >= b.bottom);
   const grow = (r, p) => ({ left: r.left - p, top: r.top - p, right: r.right + p, bottom: r.bottom + p });
+
+  // Edge chips before anything is placed around them: each is moved until the
+  // whole of it can be read, and its arrow still shows the bearing.
+  try {
+    if (H.keepInside) {
+      const GAP = 6;
+      const area = { left: GAP, top: TOP + GAP, right: window.innerWidth - GAP, bottom: window.innerHeight - BOTTOM - GAP };
+      const taken = [];
+      document.querySelectorAll('.legend, .data-missing').forEach((el) => taken.push(grow(el.getBoundingClientRect(), GAP)));
+      document.querySelectorAll('.edge-arrow').forEach((el) => {
+        const move = H.keepInside(el.getBoundingClientRect(), area, taken);
+        if (move.dx) el.style.left = (parseFloat(el.style.left) + move.dx) + 'px';
+        if (move.dy) el.style.top = (parseFloat(el.style.top) + move.dy) + 'px';
+        taken.push(grow(el.getBoundingClientRect(), 2));
+      });
+    }
+  } catch (e) { /* chips stay on their spots */ }
 
   // Target labels first: in a raid a dozen of them land on each other and on
   // neighbouring icons. Each moves down a line or two, or above its icon, to

@@ -29,6 +29,26 @@ describe('sirenLine — the official siren said next to a warning', () => {
     expect(line(['київ', 'харків'], { oblasts: [] })).toBe('Офіційна тривога у ваших регіонах не оголошена.');
   });
 
+  const hromada = (key, level) =>
+    entry(key, level, { name: `${key} територіальна громада`, oblast: 'Харківська область', place: 'hromada' });
+  const local = 'Офіційна тривога лише в окремих громадах: Харківська область';
+
+  it('does not deny a siren that is on in a single hromada of the oblast', () => {
+    expect(line(['харківська область'], { cities: [hromada('липецька', 'red')] })).toBe(`🔴 ${local}`);
+  });
+
+  it('takes the colour of the worst of those hromadas', () => {
+    expect(line(['харківська область'], { cities: [hromada('липецька', 'yellow')] })).toBe(`🟡 ${local}`);
+    expect(line(['харківська область'], { cities: [hromada('липецька', 'yellow'), hromada('вовчанська', 'red')] }))
+      .toBe(`🔴 ${local}`);
+  });
+
+  it('keeps that line beside the lines of other regions', () => {
+    const alerts = { oblasts: [entry('м. київ')], cities: [hromada('липецька', 'red')] };
+    expect(line(['київ', 'харківська область'], alerts)).toBe(`🔴 Офіційна тривога: Київ, з 02:11\n🔴 ${local}`);
+    expect(line(['київ', 'харківська область'], { cities: [hromada('липецька', 'red')] })).toBe(`🔴 ${local}`);
+  });
+
   it('says it does not know rather than that none is on', () => {
     expect(line(['київ'], { oblasts: [], raions: [], cities: [], unknown: true })).toBe('Дані про офіційну тривогу недоступні.');
   });
