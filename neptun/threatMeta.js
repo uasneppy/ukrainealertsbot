@@ -267,3 +267,26 @@ export function threatClass(threat) {
   if (type === 'uav' && JET_TITLE_RE.test(`${threat?.title ?? ''} ${threat?.name ?? ''}`)) return 'jet';
   return type;
 }
+
+// Only the subtypes with a drawing of their own, each under the class it is
+// drawn in: a subtype under any other class keeps that class's drawing.
+const SHAPED_SUBTYPES = { uav: ['molniya', 'lancet'], missile: ['banderol', 'kh22'] };
+const KIND_NAMES_UA = {
+  molniya: DRONE_NAMES_UA.molniya,
+  lancet: DRONE_NAMES_UA.lancet,
+  banderol: 'Ракета «Бандероль»',
+  kh22: 'Ракета Х-22',
+};
+
+/**
+ * What a threat is drawn and counted as: its class, unless it has a silhouette
+ * of its own. Colour, urgency and speed stay the class's.
+ */
+export function threatKind(threat) {
+  const cls = threatClass(threat);
+  return SHAPED_SUBTYPES[cls]?.includes(threat?.subtype) ? threat.subtype : cls;
+}
+
+export function threatKindName(kind) {
+  return KIND_NAMES_UA[kind] ?? THREAT_NAMES_UA[kind];
+}

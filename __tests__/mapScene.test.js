@@ -87,6 +87,13 @@ describe('courseAhead — where a target will be in a few minutes', () => {
 });
 
 describe('slimTarget — what the page is told about one target', () => {
+  it('carries the kind only where the drawing differs from the class', () => {
+    const lancet = slimTarget({ type: 'uav', subtype: 'lancet', lat: 50, lon: 30 });
+    expect(lancet).toMatchObject({ cls: 'uav', kind: 'lancet' });
+    expect(slimTarget({ type: 'uav', lat: 50, lon: 30 })).not.toHaveProperty('kind');
+    expect(slimTarget({ type: 'uav', subtype: 'geran5', title: 'Реактивний БпЛА', lat: 50, lon: 30 })).not.toHaveProperty('kind');
+  });
+
   it('carries the course end point next to the heading', () => {
     const e = slimTarget({ type: 'uav', lat: 50, lon: 30, heading: 45 });
     expect(e.heading).toBe(45);
@@ -284,6 +291,10 @@ describe('mergeEdgeArrows — arrows that would sit on top of each other', () =>
 });
 
 describe('tallyDrawn — the legend counts what is on the picture', () => {
+  it('counts a drawn target by its kind where it has one', () => {
+    expect(tallyDrawn([{ cls: 'uav', kind: 'lancet' }, { cls: 'uav' }], []).byCls).toEqual({ lancet: 1, uav: 1 });
+  });
+
   it('adds up objects per class over drawn targets and area chips', () => {
     const tally = tallyDrawn(
       [{ cls: 'uav', count: 5 }, { cls: 'uav' }, { cls: 'missile' }],
@@ -328,6 +339,11 @@ describe('nudgeLabels — target labels that would cover each other', () => {
 });
 
 describe('buildAreaChips — oblast-wide tracks as one chip per oblast', () => {
+  it('tells the legend which kind each chip item stands for', () => {
+    const [chip] = buildAreaChips([area('Черкаська область', { subtype: 'molniya' }), area('Черкаська область')]);
+    expect(chip.items).toEqual([{ cls: 'molniya', count: 1 }, { cls: 'uav', count: 1 }]);
+  });
+
   const area = (region, extra = {}) => ({ type: 'uav', areaOnly: true, lat: 49.0, lon: 32.0, region, ...extra });
 
   it('groups by oblast and words the chip', () => {

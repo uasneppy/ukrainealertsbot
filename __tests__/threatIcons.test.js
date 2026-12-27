@@ -1,16 +1,14 @@
 /**
  * Icons are read from disk on every render so they can be swapped without a
  * restart — which means a bad file in the folder must degrade to the built-in
- * badge rather than break the map.
+ * silhouette rather than break the map.
  */
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import fs from 'fs/promises';
 import path from 'path';
 import os from 'os';
 
-import { loadThreatIcons, getIconsDir } from '../neptun/threatIcons.js';
-import { getDefaultIconDataUrls } from '../neptun/defaultIcons.js';
-import { THREAT_COLORS } from '../neptun/threatMeta.js';
+import { loadThreatIcons, getIconsDir, BUILT_IN_ICONS_DIR } from '../neptun/threatIcons.js';
 
 let dir;
 
@@ -77,32 +75,13 @@ describe('loadThreatIcons', () => {
   });
 });
 
-describe('getDefaultIconDataUrls', () => {
-  it('provides a badge for every known threat type plus unknown', async () => {
-    const icons = getDefaultIconDataUrls(THREAT_COLORS);
+describe('built-in silhouettes', () => {
+  const KINDS = ['uav', 'jet', 'molniya', 'lancet', 'fpv', 'recon', 'missile', 'banderol', 'kh22', 'ballistic', 'kab', 'mig31k', 'unknown'];
+  const decode = (url) => Buffer.from(url.split(',')[1], 'base64').toString();
 
-    for (const type of ['uav', 'fpv', 'missile', 'ballistic', 'kab', 'recon', 'mig31k', 'unknown']) {
-      expect(icons[type]).toMatch(/^data:image\/svg\+xml;base64,/);
-    }
-  });
-
-  it('embeds the threat colour so types stay distinguishable on the map', () => {
-    const icons = getDefaultIconDataUrls(THREAT_COLORS);
-    const svg = Buffer.from(icons.uav.split(',')[1], 'base64').toString();
-
-    expect(svg).toContain(THREAT_COLORS.uav);
-    expect(svg).toContain('<svg');
-  });
-
-  it('uses no text glyphs except the ASCII unknown marker', () => {
-    // Emoji/text in headless Chromium depends on installed fonts; the badges
-    // are inline SVG paths precisely so they never render as tofu.
-    const icons = getDefaultIconDataUrls(THREAT_COLORS);
-    const decode = (u) => Buffer.from(u.split(',')[1], 'base64').toString();
-
-    for (const type of ['uav', 'fpv', 'missile', 'ballistic', 'kab', 'recon', 'mig31k']) {
-      expect(decode(icons[type])).not.toContain('<text');
-    }
-    expect(decode(icons.unknown)).toContain('>?<');
+  it('ships a drawing for every kind, with no text that needs a font', async () => {
+    const icons = await loadThreatIcons(BUILT_IN_ICONS_DIR);
+    expect(Object.keys(icons).sort()).toEqual([...KINDS].sort());
+    for (const url of Object.values(icons)) expect(decode(url)).not.toContain('<text');
   });
 });

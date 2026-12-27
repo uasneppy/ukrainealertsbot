@@ -15,7 +15,7 @@ import { missingNote } from './sourceNotes.js';
 import { projectPoint, typicalSpeedKmh } from './kinematics.js';
 import { threatAgeMs, formatAge } from './threatFreshness.js';
 import {
-  THREAT_NAMES_UA, isAreaOnly, groupSize, threatNature, threatDisplayName, threatClass, normalizeAlertKey,
+  THREAT_NAMES_UA, isAreaOnly, groupSize, threatNature, threatDisplayName, threatClass, threatKind, normalizeAlertKey,
 } from './threatMeta.js';
 import { isAimed } from './salvo.js';
 
@@ -97,6 +97,8 @@ const escapeHtml = (s) => String(s)
  */
 export function slimTarget(t, { focus = false, now = Date.now() } = {}) {
   const entry = { lat: t?.lat, lon: t?.lon, cls: threatClass(t) };
+  const kind = threatKind(t);
+  if (kind !== entry.cls) entry.kind = kind;
   const dest = t?.destination === true;
   if (Number.isFinite(t?.heading) && !dest) {
     entry.heading = t.heading;
@@ -139,7 +141,7 @@ export function slimTarget(t, { focus = false, now = Date.now() } = {}) {
 /**
  * Area-only tracks: one chip per oblast, "БпЛА ×2, Ракета · по області", at
  * the centroid the feed gives — the one thing that point is good for. `items`
- * is what the chip stands for, per class, so the legend can count it.
+ * is what the chip stands for, per kind, so the legend can count it.
  */
 export function buildAreaChips(threats = []) {
   const groups = new Map();
@@ -148,7 +150,7 @@ export function buildAreaChips(threats = []) {
     const key = normalizeAlertKey(t.region) || `${t.lat},${t.lon}`;
     const group = groups.get(key) ?? { lat: t.lat, lon: t.lon, names: new Map(), classes: new Map() };
     const name = threatDisplayName(t);
-    const cls = threatClass(t);
+    const cls = threatKind(t);
     group.names.set(name, (group.names.get(name) ?? 0) + groupSize(t));
     group.classes.set(cls, (group.classes.get(cls) ?? 0) + groupSize(t));
     groups.set(key, group);
@@ -301,7 +303,7 @@ export function edgeArrowText(a) {
 }
 
 /**
- * Objects per class over what is actually on the picture: drawn targets and
+ * Objects per kind over what is actually on the picture: drawn targets and
  * area chips. The legend used to count the region's lists instead, and said
  * "Загрози 3" over a frame that showed one.
  */
@@ -313,7 +315,7 @@ export function tallyDrawn(targets, chips) {
     byCls[cls] = (byCls[cls] || 0) + count;
     total += count;
   };
-  (targets || []).forEach((t) => add(t.cls, t.count));
+  (targets || []).forEach((t) => add(t.kind || t.cls, t.count));
   (chips || []).forEach((chip) => (chip.items || []).forEach((it) => add(it.cls, it.count)));
   return { byCls, total };
 }

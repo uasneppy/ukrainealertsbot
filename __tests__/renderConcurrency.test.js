@@ -6,12 +6,12 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 const { state } = vi.hoisted(() => ({
-  state: { open: 0, peak: 0, closed: 0, failNextNewPage: false },
+  state: { open: 0, peak: 0, closed: 0, failNextNewPage: false, viewport: null },
 }));
 
 vi.mock('../neptun/browser.js', async () => {
   const makePage = () => ({
-    setViewport: async () => {},
+    setViewport: async (viewport) => { state.viewport = viewport; },
     setContent: async () => {},
     evaluate: async () => {},
     waitForFunction: async () => {},
@@ -50,7 +50,7 @@ vi.mock('../neptun/fetchGeo.js', () => ({
     raions: { type: 'FeatureCollection', features: [] },
   }),
 }));
-vi.mock('../neptun/threatIcons.js', () => ({ loadThreatIcons: async () => ({}) }));
+vi.mock('../neptun/threatIcons.js', () => ({ BUILT_IN_ICONS_DIR: '', loadThreatIcons: async () => ({}) }));
 
 describe('render concurrency cap', () => {
   beforeEach(() => {
@@ -75,6 +75,12 @@ describe('render concurrency cap', () => {
     expect(state.open).toBe(0);
     expect(state.closed).toBe(8);
     expect(renderQueueStats()).toMatchObject({ active: 0, queued: 0 });
+  });
+
+  it('shoots the page at twice its CSS size, so Telegram does not have to enlarge it', async () => {
+    const { renderNeptunMap } = await import('../neptun/mapRenderer.js');
+    await renderNeptunMap({ threats: [], alerts: {} });
+    expect(state.viewport).toEqual({ width: 1280, height: 800, deviceScaleFactor: 2 });
   });
 
   it('releases the slot when a render throws after acquiring it', async () => {

@@ -11,13 +11,11 @@ import { createRequire } from 'module';
 
 import { getOrLaunchBrowser } from './browser.js';
 import { getGeoData } from './fetchGeo.js';
-import { loadThreatIcons } from './threatIcons.js';
-import { getDefaultSilhouetteDataUrls } from './defaultIcons.js';
+import { loadThreatIcons, BUILT_IN_ICONS_DIR } from './threatIcons.js';
 import { getMapFontCss, MAP_FONT_SANS, MAP_FONT_MONO } from './mapFonts.js';
 import {
   THREAT_COLORS,
   THREAT_EMOJI,
-  THREAT_NAMES_UA,
   ALERT_LEVEL_EMOJI,
   ALERT_LEVEL_WORDS,
   computeAlertKeySets,
@@ -26,6 +24,8 @@ import {
   normalizeAlertKey,
   isAreaOnly,
   groupSize,
+  threatKind,
+  threatKindName,
   threatClass,
 } from './threatMeta.js';
 import { esc, b, i } from './telegramFormat.js';
@@ -135,6 +135,8 @@ function getLeafletAssets() {
 
 const PAGE_W = 1280;
 const PAGE_H = 800;
+// Telegram keeps a photo up to 2560 px a side, and shows a smaller one enlarged.
+export const RENDER_SCALE = 2;
 
 // ── Street tiles for the city view (optional) ─────────────────────────────────
 // The map is self-contained by default — boundaries only, rendered offline, no
@@ -230,23 +232,25 @@ export function computeCityFrameKm({ threatsIn = [], threatsNear = [] } = {}) {
 }
 
 /**
- * Per-class counts, names, emoji and colours for the legend and captions.
+ * Per-kind counts, names, emoji and colours for the legend and captions.
  * `count` is objects, not markers: a «Група БпЛА (5+)» track adds five.
- * Keyed by threatClass(): a jet drone is its own line, apart from Shaheds.
+ * Keyed by threatKind(): a jet drone or a Lancet is its own line, apart from
+ * Shaheds.
  */
 export function computeTypeMeta(threats = []) {
   const typeMeta = {};
   for (const t of threats) {
-    const type = threatClass(t);
-    if (!typeMeta[type]) {
-      typeMeta[type] = {
+    const kind = threatKind(t);
+    const cls = threatClass(t);
+    if (!typeMeta[kind]) {
+      typeMeta[kind] = {
         count: 0,
-        name: THREAT_NAMES_UA[type] ?? (t?.title || t?.name || type),
-        emoji: THREAT_EMOJI[type] ?? THREAT_EMOJI.unknown,
-        color: THREAT_COLORS[type] ?? THREAT_COLORS.unknown,
+        name: threatKindName(kind) ?? (t?.title || t?.name || kind),
+        emoji: THREAT_EMOJI[cls] ?? THREAT_EMOJI.unknown,
+        color: THREAT_COLORS[cls] ?? THREAT_COLORS.unknown,
       };
     }
-    typeMeta[type].count += groupSize(t);
+    typeMeta[kind].count += groupSize(t);
   }
   return typeMeta;
 }
@@ -506,20 +510,14 @@ export async function _renderOnPage(payload) {
           }
         }
         if (x1 < 0) { resolve(url); return; }
-        const side = Math.max(x1 - x0 + 1, y1 - y0 + 1) * 1.04;
+        const side = Math.max(x1 - x0 + 1, y1 - y0 + 1);
         const cx = (x0 + x1 + 1) / 2;
         const cy = (y0 + y1 + 1) / 2;
-        // Drawn a few times around a small circle: the shape grows by ~1 px
-        // at marker size, so a slim missile still has a body to see.
+        // Drawn once: the drawing's shading is in its alpha, and drawing it
+        // over itself fills the shading in.
         const o = document.createElement('canvas');
-        o.width = 128; o.height = 128;
-        const og = o.getContext('2d');
-        const R = 4;
-        for (let k = 0; k < 12; k++) {
-          const a = (k / 12) * Math.PI * 2;
-          og.drawImage(c, cx - side / 2, cy - side / 2, side, side, 8 + R * Math.cos(a), 8 + R * Math.sin(a), 112, 112);
-        }
-        og.drawImage(c, cx - side / 2, cy - side / 2, side, side, 8, 8, 112, 112);
+        o.width = N; o.height = N;
+        o.getContext('2d').drawImage(c, cx - side / 2, cy - side / 2, side, side, 4, 4, N - 8, N - 8);
         resolve(o.toDataURL('image/png'));
       } catch (e) {
         resolve(url);
@@ -773,7 +771,7 @@ export async function _renderOnPage(payload) {
   // 7. Targets. Fast, dangerous classes on top: a ballistic missile must never
   //    sit under a cluster of drones.
   const SEVERITY = { ballistic: 5, missile: 4, jet: 4, kab: 3, mig31k: 3, uav: 2, fpv: 2, recon: 1 };
-  const silOf = (cls) => icons[cls] || icons.unknown || '';
+  const silOf = (kind) => icons[kind] || icons.unknown || '';
   const silStyle = (url, deg) => (deg ? 'transform:rotate(' + deg + 'deg);' : '')
     + (url ? '-webkit-mask-image:url(' + url + ');mask-image:url(' + url + ')' : '');
   let drewGroup = false;
@@ -782,7 +780,8 @@ export async function _renderOnPage(payload) {
   let drewNoCourse = false;
   visible.forEach((t) => {
     const color = colorOf(t);
-    const hasOwnIcon = !!icons[t.cls];
+    const kind = t.kind || t.cls;
+    const hasOwnIcon = !!icons[kind];
     const deg = typeof t.heading === 'number' && hasOwnIcon && !NO_NOSE[t.cls] ? Math.round(t.heading) : 0;
     const count = t.count > 1 ? '<div class="tgt-n">×' + t.count + '</div>' : '';
     if (count) drewGroup = true;
@@ -799,7 +798,7 @@ export async function _renderOnPage(payload) {
     if (noNose) drewNoCourse = true;
     const shape = noNose
       ? '<div class="tgt-nocourse"></div>'
-      : '<div class="tgt-sil" style="' + silStyle(silOf(t.cls), deg) + '"></div>';
+      : '<div class="tgt-sil" style="' + silStyle(silOf(kind), deg) + '"></div>';
     const body = '<div class="tgt">' + shape + count + approxMark + '</div>';
     const sev = (SEVERITY[t.cls] || 0) * 10 - (t.stale ? 100 : 0);
     const label = t.labelName
@@ -1133,7 +1132,7 @@ export async function buildMapPayload({
     metaSource = [...focusStatus.threatsIn, ...focusStatus.threatsNear, ...(focusStatus.threatsArea ?? [])];
   }
 
-  // Per-type metadata for markers, legend and caption.
+  // Per-kind metadata for markers, legend and caption.
   const typeMeta = computeTypeMeta(metaSource);
 
   // Street tiles only for the city view — pointless at oblast/national zoom, and
@@ -1142,34 +1141,35 @@ export async function buildMapPayload({
 
   // Marker silhouettes. Only the shape of an icon is used — the map fills it
   // with the threat class colour — so the order is: an .svg from the icons/
-  // folder (white, nose up), then the built-in glyph, then any other picture
-  // from icons/ for a type with no glyph. A full-colour picture used as a mask
-  // is a blob (a radar dish becomes a disc), so it never replaces a glyph.
+  // folder (white, nose up), then the built-in drawing, then any other picture
+  // from icons/ for a kind with no drawing. A full-colour picture used as a mask
+  // is a blob (a radar dish becomes a disc), so it never replaces a drawing.
   // Re-read every render, so icons can be swapped live without a restart.
   // Ship only what is on the map (plus `unknown`) to keep the payload lean.
   const userIcons = await loadThreatIcons(undefined, { preferExt: '.svg' });
-  const builtIn = getDefaultSilhouetteDataUrls();
+  const builtIn = await loadThreatIcons(BUILT_IN_ICONS_DIR);
   const allIcons = { ...builtIn };
   for (const [type, url] of Object.entries(userIcons)) {
     if (url.startsWith('data:image/svg+xml') || !builtIn[type]) allIcons[type] = url;
   }
-  // A jet drone has no icon of its own unless one is dropped in: it borrows the
-  // Shahed's shape, in its own colour.
-  if (!userIcons.jet && allIcons.uav) allIcons.jet = allIcons.uav;
   const iconDataUrls = {};
-  // Every class on the map gets its icon and colour, also tracks just outside
+  // Every kind on the map gets its icon and colour, also tracks just outside
   // the focus area that the legend doesn't count.
   const markerColors = {};
-  // …and its name: the legend counts what is drawn, which can include a class
+  // …and its name: the legend counts what is drawn, which can include a kind
   // the focus lists (typeMeta) don't.
   const classNames = {};
   for (const t of threats) {
     const cls = threatClass(t);
-    markerColors[cls] = THREAT_COLORS[cls] ?? THREAT_COLORS.unknown;
-    classNames[cls] ??= THREAT_NAMES_UA[cls] ?? (t?.title || t?.name || cls);
+    const kind = threatKind(t);
+    const color = THREAT_COLORS[cls] ?? THREAT_COLORS.unknown;
+    // Under the class too: edge arrows know a target by its class alone.
+    markerColors[cls] = color;
+    markerColors[kind] = color;
+    classNames[kind] ??= threatKindName(kind) ?? (t?.title || t?.name || kind);
   }
-  for (const cls of new Set([...Object.keys(typeMeta), ...Object.keys(markerColors), 'unknown'])) {
-    if (allIcons[cls]) iconDataUrls[cls] = allIcons[cls];
+  for (const kind of new Set([...Object.keys(typeMeta), ...Object.keys(markerColors), 'unknown'])) {
+    if (allIcons[kind]) iconDataUrls[kind] = allIcons[kind];
   }
 
   // The clock shows when the data was true, not when the picture was drawn
@@ -1267,7 +1267,7 @@ export async function renderNeptunMap({
   let page;
   try {
     page = await browser.newPage();
-    await page.setViewport({ width: PAGE_W, height: PAGE_H, deviceScaleFactor: 1 });
+    await page.setViewport({ width: PAGE_W, height: PAGE_H, deviceScaleFactor: RENDER_SCALE });
     await page.setContent(buildSkeletonHtml({ ...leaflet, fonts }), { waitUntil: 'load', timeout: 20_000 });
 
     await page.evaluate(_renderOnPage, payload);

@@ -145,6 +145,27 @@ describe('national map', () => {
   });
 });
 
+describe('kinds with a shape of their own', () => {
+  const drone = { id: 'a', type: 'uav', title: 'БпЛА', lat: 50.6, lon: 31.2, heading: 250 };
+  const lancet = { id: 'b', type: 'uav', subtype: 'lancet', title: 'Ланцет', lat: 48.9, lon: 33.0, heading: 300 };
+  const masks = (page) => page.layers
+    .filter((l) => l.kind === 'marker' && /tgt-sil/.test(l.args[1].icon.html))
+    .map((l) => /;mask-image:url\(([^)]+)\)/.exec(l.args[1].icon.html)[1]);
+
+  it('gets its own legend row and its own silhouette, turned along its course', async () => {
+    const { page } = await draw({ threats: [drone, lancet] });
+    expect(legendRow(page, 'БпЛА')).toBe('1');
+    expect(legendRow(page, 'Ланцет')).toBe('1');
+    expect(new Set(masks(page)).size).toBe(2);
+    expect(page.html).toMatch(/rotate\(300deg\)/);
+  });
+
+  it('keeps its class colour on an edge arrow, with nothing else of that class in the frame', async () => {
+    const { page } = await draw({ threats: [{ ...lancet, lat: 51.0, lon: 30.55 }], focus: KYIV });
+    expect(page.html).toMatch(/class="edge-arrow" style="[^"]*--c:#ffb224/);
+  });
+});
+
 describe('city frame', () => {
   const threats = [
     { id: 'a', type: 'uav', title: 'БпЛА', lat: 50.50, lon: 30.60, heading: 200, locality: 'Троєщина' },
