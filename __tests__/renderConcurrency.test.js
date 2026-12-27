@@ -6,12 +6,12 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 const { state } = vi.hoisted(() => ({
-  state: { open: 0, peak: 0, closed: 0, failNextNewPage: false },
+  state: { open: 0, peak: 0, closed: 0, failNextNewPage: false, viewport: null },
 }));
 
 vi.mock('../neptun/browser.js', async () => {
   const makePage = () => ({
-    setViewport: async () => {},
+    setViewport: async (viewport) => { state.viewport = viewport; },
     setContent: async () => {},
     evaluate: async () => {},
     waitForFunction: async () => {},
@@ -50,7 +50,7 @@ vi.mock('../neptun/fetchGeo.js', () => ({
     raions: { type: 'FeatureCollection', features: [] },
   }),
 }));
-vi.mock('../neptun/threatIcons.js', () => ({ loadThreatIcons: async () => ({}) }));
+vi.mock('../neptun/threatIcons.js', () => ({ BUILT_IN_ICONS_DIR: '', loadThreatIcons: async () => ({}) }));
 
 describe('render concurrency cap', () => {
   beforeEach(() => {
@@ -75,6 +75,23 @@ describe('render concurrency cap', () => {
     expect(state.open).toBe(0);
     expect(state.closed).toBe(8);
     expect(renderQueueStats()).toMatchObject({ active: 0, queued: 0 });
+  });
+
+  it('says an active ballistic alert under a map with no targets, and no ✅', async () => {
+    const { renderNeptunMap } = await import('../neptun/mapRenderer.js');
+    const since = '2026-12-27T18:14:00Z';
+    const { caption } = await renderNeptunMap({
+      threats: [], alerts: {}, dataAt: Date.parse(since), dataAgeMs: 0,
+      facts: [{ id: 'b1', kind: 'ballistic_threat', at: since, since, place: 'Крим', count: null }],
+    });
+    expect(caption).toContain('⚠️ <b>Загроза балістики</b> з боку: Крим · з 20:14');
+    expect(caption).not.toContain('✅');
+  });
+
+  it('shoots the page at twice its CSS size, so Telegram does not have to enlarge it', async () => {
+    const { renderNeptunMap } = await import('../neptun/mapRenderer.js');
+    await renderNeptunMap({ threats: [], alerts: {} });
+    expect(state.viewport).toEqual({ width: 1280, height: 800, deviceScaleFactor: 2 });
   });
 
   it('releases the slot when a render throws after acquiring it', async () => {

@@ -10,6 +10,7 @@ import { createKonturPoller } from '../sources/konturPoller.js';
 import { createAlertsUaPoller } from '../sources/alertsUaPoller.js';
 import { createLiveSnapshot } from '../sources/liveSnapshot.js';
 import { SourceError } from '../sources/sourceError.js';
+import { describeActive, activeLines } from '../neptun/activeFacts.js';
 
 const quiet = { warn() {}, error: vi.fn() };
 const SECOND = 1_000;
@@ -388,5 +389,22 @@ describe('createLiveSnapshot changes', () => {
     await tick(10 * SECOND);
     expect((await live.get()).alerts.oblasts).toEqual([]);
     expect(heard).toEqual([]);
+  });
+});
+
+describe('a MiG-31K Kontur still lists', () => {
+  it('is still said after its entry has aged out of the threats', async () => {
+    const mig = {
+      threat_id: 'mig1', threat_type: 'Mig31K',
+      timestamp: new Date(Date.now() - 45 * MINUTE).toISOString(),
+      location: { name: 'Міг-31К', lat: 53.1, lon: 37.7 },
+    };
+    await started({
+      kontur: (endpoint) => ({ threats: endpoint === 'ballistic-alerts' ? [mig] : [], generatedAt: Date.now() }),
+    });
+    const { threats, facts, missing } = await live.get();
+    expect(threats).toEqual([]);
+    expect(activeLines(describeActive({ facts, missing }), { esc: String, b: String, i: String }))
+      .toEqual([expect.stringContaining('Зліт МіГ-31К · з ')]);
   });
 });

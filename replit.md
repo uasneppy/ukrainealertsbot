@@ -86,7 +86,7 @@ docker run -d --name alerts-bot --restart unless-stopped \
 Notes:
 - The bot is a **polling worker** — it exposes no inbound port.
 - Boundaries ship with the bot (`neptun/boundaries/`). The one volume, `subscriptions` (`/app/data`), holds user data: never delete it.
-- **Custom threat icons:** `./icons` is bind-mounted read-only into the container — drop `uav.png` (etc.) into the folder on the host and the next render picks it up, no rebuild or restart needed (naming: `icons/README.md`).
+- **Custom threat icons:** `./icons` is bind-mounted read-only into the container — drop `uav.svg` (etc.) into the folder on the host and the next render uses it instead of the built-in marker, no rebuild or restart needed (naming: `icons/README.md`).
 - Secrets are never baked into the image (`.env` is excluded via `.dockerignore`); pass them at runtime.
 - **Portable lockfile** — `package-lock.json` resolves every package from public npm (`registry.npmjs.org`), so `npm ci` works on any host. Heads-up: running `npm install` **inside Replit** re-pins the `resolved` URLs to Replit's internal `package-firewall.replit.local` proxy, which a VPS can't reach — rewrite them back before deploying: `sed -i 's|http://package-firewall.replit.local/npm/|https://registry.npmjs.org/|g' package-lock.json`.
 

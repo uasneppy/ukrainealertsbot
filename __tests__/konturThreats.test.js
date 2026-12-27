@@ -51,11 +51,11 @@ const only = (endpoint, entry) => mapOne(endpoint, [entry]).threats[0];
 describe('types', () => {
   it.each([
     ['Drone', 'uav', undefined, 'uav'],
-    ['StrikeUav', 'uav', undefined, 'uav'],
+    ['StrikeUav', 'uav', 'molniya', 'uav'],
     ['JetUav', 'uav', undefined, 'jet'],
-    ['Geran5', 'uav', undefined, 'jet'],
+    ['Geran5', 'uav', 'geran5', 'jet'],
     ['ReconUav', 'recon', undefined, 'recon'],
-    ['Lancet', 'uav', undefined, 'uav'],
+    ['Lancet', 'uav', 'lancet', 'uav'],
     ['Fpv', 'fpv', undefined, 'fpv'],
     ['Banderol', 'missile', 'banderol', 'missile'],
     ['Missile', 'missile', undefined, 'missile'],
@@ -309,10 +309,10 @@ describe('facts', () => {
     expect(threats).toEqual([]);
     const at = new Date(ISO).toISOString();
     expect(facts).toEqual([
-      { id: 'l1', kind: 'uav_launch', at, place: 'Приморськ-Ахтарськ', count: 8 },
-      { id: 'l2', kind: 'uav_launch', at, place: 'Приморськ-Ахтарськ', count: null },
-      { id: 'b1', kind: 'ballistic_threat', at, place: 'Крим', count: null },
-      { id: 'b2', kind: 'ballistic_threat', at, place: '', count: null },
+      { id: 'l1', kind: 'uav_launch', at, since: at, place: 'Приморськ-Ахтарськ', count: 8 },
+      { id: 'l2', kind: 'uav_launch', at, since: at, place: 'Приморськ-Ахтарськ', count: null },
+      { id: 'b1', kind: 'ballistic_threat', at, since: at, place: 'Крим', count: null },
+      { id: 'b2', kind: 'ballistic_threat', at, since: at, place: '', count: null },
     ]);
   });
 
@@ -327,6 +327,22 @@ describe('facts', () => {
     mapper.observe('ballistic-alerts', [{ ...alert, timestamp: null }], T0);
     mapper.observe('ballistic-alerts', [{ ...alert, timestamp: null }], T0 + 60_000);
     expect(mapper.view({ geo }).facts[0].at).toBe(new Date(T0).toISOString());
+  });
+
+  it.each([['drone-launches', 'Launch'], ['ballistic-alerts', 'BallisticAlert']])(
+    'takes a count of 1 on %s as not stated', (endpoint, type) => {
+      const entry = { threat_id: 'n', threat_type: type, timestamp: ISO };
+      const countOf = (count) => mapOne(endpoint, [{ ...entry, count }]).facts[0].count;
+      expect([countOf(1), countOf(2)]).toEqual([null, 2]);
+    });
+
+  it('keeps the earliest report time of an alert whose timestamp moves on', () => {
+    const mapper = createKonturMapper();
+    const first = '2026-12-27T18:14:00.000Z';
+    const later = '2026-12-27T18:30:00.000Z';
+    mapper.observe('ballistic-alerts', [{ ...alert, timestamp: first }], Date.parse(first));
+    mapper.observe('ballistic-alerts', [{ ...alert, timestamp: later }], Date.parse(later));
+    expect(mapper.view({ geo }).facts[0]).toMatchObject({ at: later, since: first });
   });
 });
 
@@ -359,7 +375,22 @@ describe('MiG-31K take-off', () => {
       id: mig.threat_id, endpoint: 'ballistic-alerts', updatedAt: mig.timestamp,
       lat: 53.136237, lon: 37.71694, region: null,
     });
-    expect(facts.map((f) => [f.id, f.kind, f.place])).toEqual([[alert.threat_id, 'ballistic_threat', 'Крим']]);
+    expect(facts.map((f) => [f.id, f.kind, f.place])).toEqual([
+      [alert.threat_id, 'ballistic_threat', 'Крим'],
+      // The carrier is a fact too, with no place: its base is not one.
+      [mig.threat_id, 'mig31k_takeoff', ''],
+    ]);
+  });
+
+  it('gives a fact whose time does not creep, with no place and no count', () => {
+    const mapper = createKonturMapper();
+    const first = '2026-12-27T18:14:00.000Z';
+    const later = '2026-12-27T18:30:00.000Z';
+    mapper.observe('ballistic-alerts', [{ ...mig, timestamp: first, count: 2 }], Date.parse(first));
+    mapper.observe('ballistic-alerts', [{ ...mig, timestamp: later, count: 2 }], Date.parse(later));
+    expect(mapper.view({ geo }).facts).toEqual([
+      { id: mig.threat_id, kind: 'mig31k_takeoff', at: later, since: first, place: '', count: null },
+    ]);
   });
 
   it('keeps a type nobody has seen there as a ballistic threat', () => {

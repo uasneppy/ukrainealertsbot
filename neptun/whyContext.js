@@ -14,6 +14,7 @@ import { esc, b, i } from './telegramFormat.js';
 import {
   THREAT_NAMES_UA,
   computeAlertLevels,
+  droneName,
   entryAlertLevel,
   groupSize,
   isAreaOnly,
@@ -22,7 +23,9 @@ import { relevantRegionKeys, messageConcerns } from './regionMentions.js';
 import { fmtKyivTime } from './regionContext.js';
 import { formatAge } from './threatFreshness.js';
 import { missingNote } from './sourceNotes.js';
+import { describeActive, activeLines, ballisticsOpen } from './activeFacts.js';
 import { isAimed } from './salvo.js';
+import { isNationwide } from './mapScene.js';
 
 /** Posts older than this are history, not the reason for an alert now. */
 export const WHY_WINDOW_MS = 45 * 60_000;
@@ -93,7 +96,7 @@ export function formatPostLines(posts = [], now = Date.now()) {
  * What a source did not answer is said as unknown, or the model reads the gap
  * as quiet.
  */
-export function describeNationalSituation({ threats = [], alerts = {}, missing = [], now = Date.now() } = {}) {
+export function describeNationalSituation({ threats = [], alerts = {}, missing = [], facts = [], now = Date.now() } = {}) {
   const lines = [];
   const { levelsKnown } = computeAlertLevels(alerts);
   const oblasts = (alerts?.oblasts ?? []).filter(Boolean);
@@ -116,9 +119,13 @@ export function describeNationalSituation({ threats = [], alerts = {}, missing =
     lines.push('Повітряних тривог зараз немає.');
   }
 
+  const active = describeActive({ facts, missing });
   const byType = new Map();
   for (const t of threats) {
-    const type = String(t?.type ?? 'unknown').toLowerCase();
+    // Said once: a MiG-31K with a line of its own is not also a target.
+    if (active.carriers.length && isNationwide(t)) continue;
+    // A named drone is its own row: its name stands where the type would.
+    const type = droneName(t) ?? String(t?.type ?? 'unknown').toLowerCase();
     const row = byType.get(type) ?? { count: 0, stale: 0, area: 0, places: new Set(), aimedAt: new Set() };
     row.count += groupSize(t);
     if (t.stale) row.stale += groupSize(t);
@@ -142,8 +149,11 @@ export function describeNationalSituation({ threats = [], alerts = {}, missing =
       lines.push(`• ${name} ×${row.count}${notes.length ? ` (${notes.join('; ')})` : ''}`);
     }
   } else if (!note) {
-    lines.push('Активних загроз за даними КОНТУР немає.');
+    lines.push(active.launches.length || ballisticsOpen(active)
+      ? 'Цілей у повітрі за даними КОНТУР немає.'
+      : 'Активних загроз за даними КОНТУР немає.');
   }
+  lines.push(...activeLines(active, { esc: String, b: String, i: String }, { max: 10 }));
   return lines.join('\n');
 }
 

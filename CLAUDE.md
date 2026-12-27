@@ -29,6 +29,9 @@ node scripts/render-preview.js live /tmp/kyiv.png "київ"  # render live regi
 
 `render-preview.js` is the fastest feedback loop for anything touching the
 renderer — it needs no Telegram token and writes a PNG you can open.
+`live` spends the same per-key Kontur limit as a deployed bot, and going over
+blocks the key for both: one run a minute at most, and never the pollers or a
+second bot on a key that is in use.
 
 ## Layout
 
@@ -47,6 +50,7 @@ renaming the directory would touch every import and bury whatever else changed.
 | `neptun/feedClock.js` | Kontur's clock against ours, learnt from `generated_at`; ages are measured by the feed's clock |
 | `neptun/boundaries/`, `neptun/fetchGeo.js` | Country, oblast and raion outlines shipped with the bot (its README has the source and licence) |
 | `neptun/sourceNotes.js` | The words about the data itself: the credit, what is missing, the official siren's line next to a target |
+| `neptun/activeFacts.js` | Pure: Kontur's active drone launches, ballistic alerts and MiG-31K take-offs → the lines every answer shows, and whether a «✅» may be said next to them. They reach an answer inside what `describeDataTime` returns |
 | `neptun/salvo.js` | A salvo on one city as one target, for what is shown only |
 | `neptun/frameCache.js` | Fingerprint-gated reuse and coalescing of rendered frames |
 | `neptun/mapRenderer.js` | Puppeteer + Leaflet render, legend, captions, render concurrency cap, label placement. `buildMapPayload` prepares everything without a browser; `_renderOnPage` is the function serialised into the page |
@@ -77,8 +81,8 @@ renaming the directory would touch every import and bury whatever else changed.
 | `neptun/eventWatcher.js` | Reads the channels, Kontur's facts (launches, ballistic alerts) and the MiG-31K entry; decides what is news and for whom (`scope`: everyone, or the regions named); hands ballistic posts to the attack; `recent()` is what is in the air by the channels |
 | `neptun/eventFanout.js` | One event → each chat's message: nationwide or by region, the chat's own city first; shared with the replay |
 | `neptun/eventState.js` | What the event watcher has read and announced, persisted, so a restart neither repeats nor skips a launch |
-| `neptun/nightLog.js` | The bot's memory of the night: every target (with trail and swarm size) and every channel post (with mentioned regions), persisted to the data volume |
-| `neptun/nightDigest.js` | Facts for a region's night from the log (track tallies by geometry, launch waves, relevant posts), the caption line, the AI prompt body and the no-AI fallback |
+| `neptun/nightLog.js` | The bot's memory of the night: every target (with trail and swarm size), every drone launch Kontur listed and every channel post (with mentioned regions), persisted to the data volume |
+| `neptun/nightDigest.js` | Facts for a region's night from the log (track tallies by geometry, launch waves where the larger of Kontur's and the channels' number counts, relevant posts), the caption line, the AI prompt body and the no-AI fallback |
 | `neptun/regionMentions.js` | Which regions a channel post mentions, via the resolver; computed once at record time |
 | `neptun/chatSettings.js` | Persisted per-chat notification categories (incl. «Тихо вночі»; `drones` is off unless switched on) and the chat mode (calm / standard / max); `/settings`; the forum topic a chat subscribed from |
 | `neptun/chatNotifier.js` | Last filter before fan-out: category settings + per-chat dedupe of the same warning arriving by two routes; optional per-chat text (`render`) |
@@ -89,7 +93,7 @@ renaming the directory would touch every import and bury whatever else changed.
 | `neptun/messageRouter.js` | Pure: message text → which reply it asks for |
 | `neptun/keyboards.js` | Inline buttons and their 64-byte callback payloads |
 | `neptun/statusReport.js` | /status — makes the deliberately-silent degradations visible (each source's last good answer, and why not) |
-| `neptun/threatIcons.js`, `defaultIcons.js`, `threatMeta.js` | Marker icons and per-type metadata; `threatNature` tells an advisory from a tracked object; alert levels (`entryAlertLevel`), `isAreaOnly`, `groupSize` |
+| `neptun/threatIcons.js`, `neptun/silhouettes/`, `threatMeta.js` | Marker icons (the built-in set, and `icons/` for an operator's own over it) and per-type metadata; `droneName` and `threatKind` turn a `subtype` into a name and into a drawing with a legend row of its own; `threatNature` tells an advisory from a tracked object; alert levels (`entryAlertLevel`), `isAreaOnly`, `groupSize` |
 | `neptun/telegramFormat.js` | HTML escaping/wrapping for every outbound message; `sanitizeAiHtml` for AI output |
 | `fetchWithTimeout.js` | Every outbound HTTP call goes through this |
 | `telegramSender.js` | Queue for unprompted fan-out: a lane per chat (a 429 holds only that chat), most urgent first, room kept in a group's 20 a minute (`takeRoom`), TTL for live targets, send timeout, group→supergroup migration, snapshot/restore for the outbox |
@@ -138,7 +142,8 @@ position and is only *aimed* at an oblast keeps the position and has no course.
 `mig31k` entry means "it took off", a threat post means something *may* be
 launched. Read as an object, an advisory became "балістика наближається, ~40
 км" for a missile nobody had launched. `threatNature()` in `threatMeta.js`
-makes the call once; MiG-31K is a nationwide event, never a per-region target.
+makes the call once; MiG-31K is a nationwide event, never a per-region target:
+answers say it in a line of its own ("A launch is not a target either").
 `destination: true` means the point is where a target is *heading*, so it reads
 "курсом на", not "над", and a target aimed outside a region is not approaching
 it. Nationwide events come from text (`eventDetector.js`) and are judged
@@ -151,6 +156,18 @@ with a live report and is announced as one. After that sentence a ballistic
 mention is a launch only with its own verb, course, target or direction, or as
 the one-word shout «Балістика!»; any other bare mention there is an inventory
 line to the keywords.
+
+**A launch is not a target either.** Kontur's active drone launches, ballistic
+alerts and MiG-31K take-offs stand in every answer as lines of their own, for as
+long as Kontur lists them: not counted, no distance, no arrival. Kontur's place
+for an alert is where it was detected, so it reads «з боку», never as the place
+at risk. While an alert or a MiG-31K is up, or their list is unavailable, no
+answer says «✅»: a city once read «загроз не зафіксовано» during a take-off,
+because the carrier is in no region. A list that is down is named
+(`missingFactsNote`). The time is the first one reported for that id, or none.
+`count: 1` may mean "not stated", so `×N` is written from two up and the night
+total says «щонайменше» rather than count it as one. The AI's «чому» answer gets
+these lines from the bot, not from the model.
 
 **A fast missile without a course is not "approaching".** This holds for those
 that have a position (Х-22): one with a heading toward the city is announced
@@ -222,7 +239,12 @@ never knew was coming, so a swallowed 429 is a lost warning.
 matters: the threat *class* (`THREAT_COLORS`, keyed by `threatClass()`) and the
 two alert levels. A target is its silhouette filled in its class colour, nose
 along its course: icons are used as a CSS mask, cropped to their shape in the
-page, so any `icons/*.svg` (white, nose up) works. Solid line = trail, white
+page, so any picture on a transparent background (nose up) works, and its alpha
+is its shading: a wing at 64 % reads apart from the body. Never draw a mask over
+itself to thicken it, which fills the shading in. The class decides colour,
+urgency and speed; `threatKind` only which drawing and which legend row. Maps
+are rendered at `RENDER_SCALE` 2, 2560×1600: Telegram keeps no more, and shows a
+smaller picture enlarged. Solid line = trail, white
 dashed line = probable course, dimmed = stale, ×N = group. Names drawn on the
 map use a dark halo; target labels sit on chips. City names are repositioned
 after render to dodge markers and panels — Leaflet has no label collision, and

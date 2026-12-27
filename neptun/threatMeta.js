@@ -225,6 +225,15 @@ export function threatNature(threat) {
   return 'tracked';
 }
 
+/**
+ * A MiG-31K warning is about the whole country, and its point, when it has one,
+ * is the carrier's base: never a marker, never something to point at, and in no
+ * region's lists.
+ */
+export function isNationwide(threat) {
+  return threatClass(threat) === 'mig31k' && threatNature(threat) === 'advisory';
+}
+
 /** Ukrainian label for an advisory of a given type — "Загроза балістики", not "Балістика". */
 export const ADVISORY_LABELS_UA = {
   ballistic: 'Загроза балістики',
@@ -240,11 +249,19 @@ export function advisoryLabel(type) {
   return ADVISORY_LABELS_UA[key] ?? `Загроза: ${THREAT_NAMES_UA[key] ?? key}`;
 }
 
+const DRONE_NAMES_UA = { geran5: 'Герань-5', molniya: 'Молнія', lancet: 'Ланцет' };
+
+/** What a drone is called when the feed says more than «БпЛА»; null when it does not. */
+export function droneName(threat) {
+  if (String(threat?.type ?? '').toLowerCase() !== 'uav') return null;
+  return DRONE_NAMES_UA[threat.subtype] ?? (threatClass(threat) === 'jet' ? THREAT_NAMES_UA.jet : null);
+}
+
 /** Display name that already says whether this is a warning or a tracked object. */
 export function threatDisplayName(threat) {
   const type = String(threat?.type ?? 'unknown').toLowerCase();
   if (threatNature(threat) === 'advisory') return advisoryLabel(type);
-  return THREAT_NAMES_UA[type] ?? (threat?.title || type);
+  return droneName(threat) ?? THREAT_NAMES_UA[type] ?? (threat?.title || type);
 }
 
 const JET_TITLE_RE = /реактивн/iu;
@@ -258,4 +275,27 @@ export function threatClass(threat) {
   const type = String(threat?.type ?? 'unknown').toLowerCase();
   if (type === 'uav' && JET_TITLE_RE.test(`${threat?.title ?? ''} ${threat?.name ?? ''}`)) return 'jet';
   return type;
+}
+
+// Only the subtypes with a drawing of their own, each under the class it is
+// drawn in: a subtype under any other class keeps that class's drawing.
+const SHAPED_SUBTYPES = { uav: ['molniya', 'lancet'], missile: ['banderol', 'kh22'] };
+const KIND_NAMES_UA = {
+  molniya: DRONE_NAMES_UA.molniya,
+  lancet: DRONE_NAMES_UA.lancet,
+  banderol: 'Ракета «Бандероль»',
+  kh22: 'Ракета Х-22',
+};
+
+/**
+ * What a threat is drawn and counted as: its class, unless it has a silhouette
+ * of its own. Colour, urgency and speed stay the class's.
+ */
+export function threatKind(threat) {
+  const cls = threatClass(threat);
+  return SHAPED_SUBTYPES[cls]?.includes(threat?.subtype) ? threat.subtype : cls;
+}
+
+export function threatKindName(kind) {
+  return KIND_NAMES_UA[kind] ?? THREAT_NAMES_UA[kind];
 }

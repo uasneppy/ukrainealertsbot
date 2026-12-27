@@ -11,13 +11,11 @@ import { createRequire } from 'module';
 
 import { getOrLaunchBrowser } from './browser.js';
 import { getGeoData } from './fetchGeo.js';
-import { loadThreatIcons } from './threatIcons.js';
-import { getDefaultSilhouetteDataUrls } from './defaultIcons.js';
+import { loadThreatIcons, BUILT_IN_ICONS_DIR } from './threatIcons.js';
 import { getMapFontCss, MAP_FONT_SANS, MAP_FONT_MONO } from './mapFonts.js';
 import {
   THREAT_COLORS,
   THREAT_EMOJI,
-  THREAT_NAMES_UA,
   ALERT_LEVEL_EMOJI,
   ALERT_LEVEL_WORDS,
   computeAlertKeySets,
@@ -26,10 +24,13 @@ import {
   normalizeAlertKey,
   isAreaOnly,
   groupSize,
+  threatKind,
+  threatKindName,
   threatClass,
 } from './threatMeta.js';
 import { esc, b, i } from './telegramFormat.js';
 import { DATA_CREDIT, missingNote } from './sourceNotes.js';
+import { activeLines, ballisticsOpen } from './activeFacts.js';
 import { buildRegionStatus, buildFocusCaption, footerLine } from './regionContext.js';
 import {
   describeDataTime, slimTarget, buildAreaChips, offFrameTargets, isNationwide, PAGE_HELPERS, COURSE_AHEAD_MIN,
@@ -135,6 +136,8 @@ function getLeafletAssets() {
 
 const PAGE_W = 1280;
 const PAGE_H = 800;
+// Telegram keeps a photo up to 2560 px a side, and shows a smaller one enlarged.
+export const RENDER_SCALE = 2;
 
 // ── Street tiles for the city view (optional) ─────────────────────────────────
 // The map is self-contained by default — boundaries only, rendered offline, no
@@ -230,23 +233,25 @@ export function computeCityFrameKm({ threatsIn = [], threatsNear = [] } = {}) {
 }
 
 /**
- * Per-class counts, names, emoji and colours for the legend and captions.
+ * Per-kind counts, names, emoji and colours for the legend and captions.
  * `count` is objects, not markers: a «Група БпЛА (5+)» track adds five.
- * Keyed by threatClass(): a jet drone is its own line, apart from Shaheds.
+ * Keyed by threatKind(): a jet drone or a Lancet is its own line, apart from
+ * Shaheds.
  */
 export function computeTypeMeta(threats = []) {
   const typeMeta = {};
   for (const t of threats) {
-    const type = threatClass(t);
-    if (!typeMeta[type]) {
-      typeMeta[type] = {
+    const kind = threatKind(t);
+    const cls = threatClass(t);
+    if (!typeMeta[kind]) {
+      typeMeta[kind] = {
         count: 0,
-        name: THREAT_NAMES_UA[type] ?? (t?.title || t?.name || type),
-        emoji: THREAT_EMOJI[type] ?? THREAT_EMOJI.unknown,
-        color: THREAT_COLORS[type] ?? THREAT_COLORS.unknown,
+        name: threatKindName(kind) ?? (t?.title || t?.name || kind),
+        emoji: THREAT_EMOJI[cls] ?? THREAT_EMOJI.unknown,
+        color: THREAT_COLORS[cls] ?? THREAT_COLORS.unknown,
       };
     }
-    typeMeta[type].count += groupSize(t);
+    typeMeta[kind].count += groupSize(t);
   }
   return typeMeta;
 }
@@ -257,8 +262,15 @@ export function computeTypeMeta(threats = []) {
  * available to draw them.
  */
 export function buildNationalReport({ threats = [], alerts = {}, date = new Date(), data = null } = {}) {
-  return buildCaption(computeTypeMeta(threats), alerts, date, data);
+  return buildCaption(computeTypeMeta(listedInCaption(threats, data)), alerts, date, data);
 }
+
+/**
+ * The targets the national text lists: a MiG-31K with a line of its own is not
+ * listed a second time. Without that line it stays, or nothing would say it.
+ */
+const listedInCaption = (threats, data) =>
+  (data?.active?.carriers.length ? threats.filter((t) => !isNationwide(t)) : threats);
 
 function buildSkeletonHtml({ js, css, fonts = '' }) {
   const C = MAP_COLORS;
@@ -506,20 +518,14 @@ export async function _renderOnPage(payload) {
           }
         }
         if (x1 < 0) { resolve(url); return; }
-        const side = Math.max(x1 - x0 + 1, y1 - y0 + 1) * 1.04;
+        const side = Math.max(x1 - x0 + 1, y1 - y0 + 1);
         const cx = (x0 + x1 + 1) / 2;
         const cy = (y0 + y1 + 1) / 2;
-        // Drawn a few times around a small circle: the shape grows by ~1 px
-        // at marker size, so a slim missile still has a body to see.
+        // Drawn once: the drawing's shading is in its alpha, and drawing it
+        // over itself fills the shading in.
         const o = document.createElement('canvas');
-        o.width = 128; o.height = 128;
-        const og = o.getContext('2d');
-        const R = 4;
-        for (let k = 0; k < 12; k++) {
-          const a = (k / 12) * Math.PI * 2;
-          og.drawImage(c, cx - side / 2, cy - side / 2, side, side, 8 + R * Math.cos(a), 8 + R * Math.sin(a), 112, 112);
-        }
-        og.drawImage(c, cx - side / 2, cy - side / 2, side, side, 8, 8, 112, 112);
+        o.width = N; o.height = N;
+        o.getContext('2d').drawImage(c, cx - side / 2, cy - side / 2, side, side, 4, 4, N - 8, N - 8);
         resolve(o.toDataURL('image/png'));
       } catch (e) {
         resolve(url);
@@ -575,9 +581,12 @@ export async function _renderOnPage(payload) {
 
   let baseTiles = null;
   if (hasTiles) {
+    // `detectRetina` must stay off. At RENDER_SCALE 2 it asks one zoom deeper
+    // and draws that at half size: street names shrink to half, and three times
+    // the tiles must load within the deadline. `{r}` in the URL alone gives
+    // sharp tiles at the right zoom.
     baseTiles = L.tileLayer(tiles.url, {
       maxZoom: tiles.maxZoom || 19,
-      detectRetina: true,
       crossOrigin: true,
       keepBuffer: 0,
     }).addTo(map);
@@ -773,7 +782,7 @@ export async function _renderOnPage(payload) {
   // 7. Targets. Fast, dangerous classes on top: a ballistic missile must never
   //    sit under a cluster of drones.
   const SEVERITY = { ballistic: 5, missile: 4, jet: 4, kab: 3, mig31k: 3, uav: 2, fpv: 2, recon: 1 };
-  const silOf = (cls) => icons[cls] || icons.unknown || '';
+  const silOf = (kind) => icons[kind] || icons.unknown || '';
   const silStyle = (url, deg) => (deg ? 'transform:rotate(' + deg + 'deg);' : '')
     + (url ? '-webkit-mask-image:url(' + url + ');mask-image:url(' + url + ')' : '');
   let drewGroup = false;
@@ -782,7 +791,8 @@ export async function _renderOnPage(payload) {
   let drewNoCourse = false;
   visible.forEach((t) => {
     const color = colorOf(t);
-    const hasOwnIcon = !!icons[t.cls];
+    const kind = t.kind || t.cls;
+    const hasOwnIcon = !!icons[kind];
     const deg = typeof t.heading === 'number' && hasOwnIcon && !NO_NOSE[t.cls] ? Math.round(t.heading) : 0;
     const count = t.count > 1 ? '<div class="tgt-n">×' + t.count + '</div>' : '';
     if (count) drewGroup = true;
@@ -799,7 +809,7 @@ export async function _renderOnPage(payload) {
     if (noNose) drewNoCourse = true;
     const shape = noNose
       ? '<div class="tgt-nocourse"></div>'
-      : '<div class="tgt-sil" style="' + silStyle(silOf(t.cls), deg) + '"></div>';
+      : '<div class="tgt-sil" style="' + silStyle(silOf(kind), deg) + '"></div>';
     const body = '<div class="tgt">' + shape + count + approxMark + '</div>';
     const sev = (SEVERITY[t.cls] || 0) * 10 - (t.stale ? 100 : 0);
     const label = t.labelName
@@ -1092,7 +1102,7 @@ export async function _renderOnPage(payload) {
  * @returns {Promise<{ payload: object, typeMeta: object, focusStatus: object|null, dataTime: object, tiles: object|null }>}
  */
 export async function buildMapPayload({
-  threats = [], alerts = {}, geo: geoData, focus = null, dataAt, dataAgeMs, missing = [], now = new Date(),
+  threats = [], alerts = {}, geo: geoData, focus = null, dataAt, dataAgeMs, missing = [], facts = [], now = new Date(),
 } = {}) {
   const { ukraine, oblasts, raions } = geoData;
 
@@ -1133,7 +1143,7 @@ export async function buildMapPayload({
     metaSource = [...focusStatus.threatsIn, ...focusStatus.threatsNear, ...(focusStatus.threatsArea ?? [])];
   }
 
-  // Per-type metadata for markers, legend and caption.
+  // Per-kind metadata for markers, legend and caption.
   const typeMeta = computeTypeMeta(metaSource);
 
   // Street tiles only for the city view — pointless at oblast/national zoom, and
@@ -1141,41 +1151,39 @@ export async function buildMapPayload({
   const tiles = focus && focus.kind === 'city' ? resolveCityTiles() : null;
 
   // Marker silhouettes. Only the shape of an icon is used — the map fills it
-  // with the threat class colour — so the order is: an .svg from the icons/
-  // folder (white, nose up), then the built-in glyph, then any other picture
-  // from icons/ for a type with no glyph. A full-colour picture used as a mask
-  // is a blob (a radar dish becomes a disc), so it never replaces a glyph.
+  // with the threat class colour. The operator's file in icons/ replaces the
+  // built-in drawing of its name; of two such files the .svg wins.
   // Re-read every render, so icons can be swapped live without a restart.
   // Ship only what is on the map (plus `unknown`) to keep the payload lean.
-  const userIcons = await loadThreatIcons(undefined, { preferExt: '.svg' });
-  const builtIn = getDefaultSilhouetteDataUrls();
-  const allIcons = { ...builtIn };
-  for (const [type, url] of Object.entries(userIcons)) {
-    if (url.startsWith('data:image/svg+xml') || !builtIn[type]) allIcons[type] = url;
-  }
-  // A jet drone has no icon of its own unless one is dropped in: it borrows the
-  // Shahed's shape, in its own colour.
-  if (!userIcons.jet && allIcons.uav) allIcons.jet = allIcons.uav;
+  const [builtIn, own] = await Promise.all([
+    loadThreatIcons(BUILT_IN_ICONS_DIR),
+    loadThreatIcons(undefined, { preferExt: '.svg' }),
+  ]);
+  const allIcons = { ...builtIn, ...own };
   const iconDataUrls = {};
-  // Every class on the map gets its icon and colour, also tracks just outside
+  // Every kind on the map gets its icon and colour, also tracks just outside
   // the focus area that the legend doesn't count.
   const markerColors = {};
-  // …and its name: the legend counts what is drawn, which can include a class
+  // …and its name: the legend counts what is drawn, which can include a kind
   // the focus lists (typeMeta) don't.
   const classNames = {};
   for (const t of threats) {
     const cls = threatClass(t);
-    markerColors[cls] = THREAT_COLORS[cls] ?? THREAT_COLORS.unknown;
-    classNames[cls] ??= THREAT_NAMES_UA[cls] ?? (t?.title || t?.name || cls);
+    const kind = threatKind(t);
+    const color = THREAT_COLORS[cls] ?? THREAT_COLORS.unknown;
+    // Under the class too: edge arrows know a target by its class alone.
+    markerColors[cls] = color;
+    markerColors[kind] = color;
+    classNames[kind] ??= threatKindName(kind) ?? (t?.title || t?.name || kind);
   }
-  for (const cls of new Set([...Object.keys(typeMeta), ...Object.keys(markerColors), 'unknown'])) {
-    if (allIcons[cls]) iconDataUrls[cls] = allIcons[cls];
+  for (const kind of new Set([...Object.keys(typeMeta), ...Object.keys(markerColors), 'unknown'])) {
+    if (allIcons[kind]) iconDataUrls[kind] = allIcons[kind];
   }
 
   // The clock shows when the data was true, not when the picture was drawn
   // (the render clock over minute-old data read as "now"). Without a data
   // time — a caller that has none — it is the render time, as before.
-  const dataTime = describeDataTime({ dataAt, dataAgeMs, missing, now: now.getTime() });
+  const dataTime = describeDataTime({ dataAt, dataAgeMs, missing, facts, now: now.getTime() });
   const clock = {
     time: dataTime.known ? dataTime.clock : dataTime.time,
     known: dataTime.known,
@@ -1250,15 +1258,17 @@ export async function buildMapPayload({
  * @param {number} [opts.dataAgeMs]  How old the data was when fetched
  * @param {string[]} [opts.missing]  endpoints that did not answer; said on the map
  *                               and in the caption
+ * @param {object[]} [opts.facts]    drone launches and ballistic alerts that are on,
+ *                               said in the caption
  * @returns {Promise<{ buffer: Buffer, caption: string }>}
  */
 export async function renderNeptunMap({
-  threats = [], alerts = {}, geo, focus = null, captionExtra = '', dataAt, dataAgeMs, missing = [],
+  threats = [], alerts = {}, geo, focus = null, captionExtra = '', dataAt, dataAgeMs, missing = [], facts = [],
 } = {}) {
   const geoData = geo ?? (await getGeoData());
   const now = new Date();
   const { payload, typeMeta, focusStatus, dataTime, tiles } = await buildMapPayload({
-    threats, alerts, geo: geoData, focus, dataAt, dataAgeMs, missing, now,
+    threats, alerts, geo: geoData, focus, dataAt, dataAgeMs, missing, facts, now,
   });
 
   const [browser, leaflet, fonts] = await Promise.all([getOrLaunchBrowser(), getLeafletAssets(), getMapFontCss()]);
@@ -1267,7 +1277,7 @@ export async function renderNeptunMap({
   let page;
   try {
     page = await browser.newPage();
-    await page.setViewport({ width: PAGE_W, height: PAGE_H, deviceScaleFactor: 1 });
+    await page.setViewport({ width: PAGE_W, height: PAGE_H, deviceScaleFactor: RENDER_SCALE });
     await page.setContent(buildSkeletonHtml({ ...leaflet, fonts }), { waitUntil: 'load', timeout: 20_000 });
 
     await page.evaluate(_renderOnPage, payload);
@@ -1279,7 +1289,7 @@ export async function renderNeptunMap({
     const buffer = await page.screenshot({ type: 'png', fullPage: false });
     const caption = focusStatus
       ? buildFocusCaption(focusStatus, now, { extra: captionExtra, data: dataTime })
-      : buildCaption(typeMeta, alerts, now, dataTime);
+      : buildCaption(computeTypeMeta(listedInCaption(threats, dataTime)), alerts, now, dataTime);
 
     return { buffer, caption };
   } finally {
@@ -1288,7 +1298,7 @@ export async function renderNeptunMap({
   }
 }
 
-function buildCaption(typeMeta, alerts, date, data = null) {
+function buildCaption(typeMeta, alerts, date, data = null, maxActive = 3) {
   // Blocks joined by a blank line — one comma-joined blob of threat types was
   // the hard-to-scan part. One type per line reads at a glance.
   // Telegram HTML: the caption is only ever read there. `meta.name` can be a
@@ -1305,8 +1315,13 @@ function buildCaption(typeMeta, alerts, date, data = null) {
     }
     blocks.push(lines.join('\n'));
   } else if (!data?.missing) {
-    blocks.push(`✅ ${b('Активних загроз не виявлено')}`);
+    blocks.push(data?.active?.launches.length || ballisticsOpen(data?.active)
+      ? 'Цілей у повітрі в даних зараз немає'
+      : `✅ ${b('Активних загроз не виявлено')}`);
   }
+
+  const active = activeLines(data?.active, { esc, b, i }, { max: maxActive });
+  if (active.length) blocks.push(active.join('\n'));
 
   // One line per level, red first. Without any level in the feed it stays
   // the single "Тривога" line — no colour the feed didn't state.
@@ -1328,5 +1343,7 @@ function buildCaption(typeMeta, alerts, date, data = null) {
 
   blocks.push(footerLine(date, { esc, b, i }, data));
 
-  return blocks.join('\n\n');
+  const caption = blocks.join('\n\n');
+  // Telegram refuses a photo caption over 1024 characters.
+  return caption.length > 1000 && maxActive > 1 ? buildCaption(typeMeta, alerts, date, data, 1) : caption;
 }

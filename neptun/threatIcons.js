@@ -1,5 +1,6 @@
 /**
- * Loads user-supplied threat icons from the bot's `icons/` folder.
+ * Loads threat icons: the user's from the bot's `icons/` folder, the built-in
+ * silhouettes from `silhouettes/` beside this file.
  *
  * Drop a file named `<type>.<ext>` into `icons/` to override the marker for
  * that threat type, e.g. `icons/uav.png`, `icons/fpv.webp`, `icons/missile.svg`.
@@ -7,7 +8,7 @@
  *
  * The folder is re-read on every render, so icons can be swapped while the
  * bot is running — no restart needed. Missing folder / no files → the renderer
- * falls back to built-in emoji markers.
+ * uses the built-in silhouettes.
  */
 
 import fs from 'fs/promises';
@@ -16,6 +17,7 @@ import { fileURLToPath } from 'url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_DIR = path.resolve(__dirname, '..', 'icons');
+export const BUILT_IN_ICONS_DIR = path.resolve(__dirname, 'silhouettes');
 
 const MIME_BY_EXT = {
   '.png': 'image/png',
@@ -51,7 +53,7 @@ export async function loadThreatIcons(dir = getIconsDir(), { preferExt = null } 
   try {
     entries = await fs.readdir(dir, { withFileTypes: true });
   } catch {
-    return icons; // folder absent — use built-in markers
+    return icons; // folder absent — use built-in silhouettes
   }
 
   // Sort for deterministic precedence when a type has several files

@@ -79,14 +79,14 @@ describe('«що летить» — the whole country', () => {
 
   it('a warning is not a missile in the air', () => {
     const text = show([{ id: 'w', type: 'ballistic', title: 'Балістична загроза', lat: KYIV.lat, lon: KYIV.lon, locality: 'Київ', ...fresh }]);
-    expect(text).toContain('Ракет і балістики в даних зараз немає');
+    expect(text).toContain('У повітрі ракет і балістики за даними зараз немає');
     expect(text).toContain('Загроза балістики');
     expect(text).not.toMatch(/\d+ хв/u);
   });
 
   it('nothing in the data is not an all-clear, and it says so', () => {
     const text = show([]);
-    expect(text).toContain('Ракет і балістики в даних зараз немає');
+    expect(text).toContain('У повітрі ракет і балістики за даними зараз немає');
     expect(text).toContain('Це не відбій');
   });
 

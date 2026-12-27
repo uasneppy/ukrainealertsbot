@@ -42,6 +42,12 @@ const MOCK = {
     // A jet drone: drawn as its own class (red), apart from Shaheds.
     { id: 'j1', type: 'uav', title: 'Реактивний БпЛА', lat: 50.70, lon: 33.20, locality: 'Ромни', region: 'Сумська область', heading: 235,
       trail: [{ lat: 51.15, lon: 34.10 }, { lat: 50.98, lon: 33.75 }, { lat: 50.84, lon: 33.47 }] },
+    // One of each kind with a silhouette of its own.
+    { id: 'v1', type: 'uav', subtype: 'molniya', title: 'БпЛА', lat: 47.55, lon: 35.90, locality: 'Оріхів', region: 'Запорізька область', heading: 20 },
+    { id: 'v2', type: 'uav', subtype: 'lancet', title: 'Ланцет', lat: 46.75, lon: 33.10, locality: 'Берислав', region: 'Херсонська область', heading: 310 },
+    { id: 'v3', type: 'uav', subtype: 'geran5', title: 'Реактивний БпЛА', lat: 49.55, lon: 25.60, locality: 'Тернопіль', region: 'Тернопільська область', heading: 275 },
+    { id: 'v4', type: 'missile', subtype: 'banderol', title: 'Ракета', lat: 47.10, lon: 30.60, locality: 'Березівка', region: 'Одеська область', heading: 250 },
+    { id: 'v5', type: 'missile', subtype: 'kh22', title: 'Ракета', lat: 50.95, lon: 26.00, locality: 'Сарни', region: 'Рівненська область', heading: 225 },
     // Quiet for a while (threatFreshness.js flags it): drawn faded, with its age.
     { id: 's1', type: 'missile',  title: 'Крилата ракета', lat: 50.20, lon: 27.20, locality: 'Шепетівка', region: 'Хмельницька область', heading: 60,
       stale: true, updatedAt: new Date(Date.now() - 11 * 60_000).toISOString() },
@@ -119,6 +125,16 @@ const MOCK = {
   },
 };
 
+const minutesAgo = (n) => new Date(Date.now() - n * 60_000).toISOString();
+const FACTS = [
+  { id: 'l1', kind: 'uav_launch', at: minutesAgo(7), place: 'Орел', count: 3 },
+  { id: 'l2', kind: 'uav_launch', at: minutesAgo(4), place: 'Брянськ', count: 1 },
+  { id: 'b1', kind: 'ballistic_threat', at: minutesAgo(2), place: 'Крим', count: null },
+  // The fact of the MiG-31K among the threats above.
+  { id: 'm8', kind: 'mig31k_takeoff', at: minutesAgo(9), place: '', count: null },
+].map((fact) => ({ since: fact.at, ...fact }));
+const FACT_ENDPOINTS = { uav_launch: 'drone-launches', ballistic_threat: 'ballistic-alerts', mig31k_takeoff: 'ballistic-alerts' };
+
 const ENDPOINT_TYPES = {
   drones: ['uav', 'fpv', 'recon'],
   'cruise-missiles': ['missile'],
@@ -165,6 +181,7 @@ if (mode === 'live') {
   data = {
     threats: MOCK.threats.filter((t) => !gone.has(t.type)),
     alerts: process.env.PREVIEW_ALERTS === 'unknown' ? { oblasts: [], raions: [], cities: [], unknown: true } : MOCK.alerts,
+    facts: FACTS.filter((fact) => !missing.includes(FACT_ENDPOINTS[fact.kind])),
     missing,
     dataAt: Date.now() - ageMs,
     dataAgeMs: ageMs,

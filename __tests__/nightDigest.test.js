@@ -7,6 +7,7 @@ import { describe, it, expect } from 'vitest';
 
 import {
   classifyTrack, buildNightFacts, formatNightLine, describeNightFacts, formatNightFallback, nightFactsFingerprint,
+  launchTotalText,
 } from '../neptun/nightDigest.js';
 import { resolveRegion } from '../neptun/regionResolver.js';
 import { buildNightPrompt } from '../aiAnalysis.js';
@@ -19,7 +20,8 @@ const at = (h, m = 0) => Date.parse(`2026-09-04T${String(h).padStart(2, '0')}:${
 const track = (id, type, samples, extra = {}) => ({
   id, type, title: '', count: 1, firstAt: samples[0][2], lastAt: samples[samples.length - 1][2], samples, localities: [], advisory: false, ...extra,
 });
-const fakeLog = ({ tracks = [], messages = [] } = {}) => ({
+const fakeLog = ({ tracks = [], messages = [], launches = [] } = {}) => ({
+  launchesSince: (s) => launches.filter((l) => l.at >= s).sort((a, b) => b.at - a.at),
   tracksSince: (s) => tracks.filter((t) => t.lastAt >= s),
   messagesSince: (s) => messages.filter((m) => m.at >= s).sort((a, b) => b.at - a.at),
 });
@@ -117,12 +119,114 @@ describe('buildNightFacts', () => {
   });
 });
 
+describe('Kontur launches', () => {
+  // UTC here is three hours behind the Kyiv times the text shows.
+  const launch = (id, time, place, count) => ({ id, at: time, place, count });
+  const launches = [launch('o', at(17, 10), 'Орел', 3), launch('b', at(17, 15), 'Брянськ', 5)];
+  const post = (text) => ({ channel: '@kpszsu', text, at: at(17, 12), regions: [] });
+  const factsFor = (contents) => buildNightFacts({ region: KYIV, log: fakeLog(contents), geo: {}, now: NOW });
+
+  it('adds up the sites of one wave', () => {
+    expect(factsFor({ launches }).uavLaunched).toBe(8);
+  });
+
+  it('takes the larger of the two sources in a wave, never their sum', () => {
+    expect(factsFor({ launches, messages: [post('Пуски 6 шахедів з Орла')] }).uavLaunched).toBe(8);
+    expect(factsFor({ launches, messages: [post('Пуск ~20 шахедів з Курська')] }).uavLaunched).toBe(20);
+  });
+
+  it('adds separate waves', () => {
+    expect(factsFor({ launches: [launches[0], launch('later', at(20), 'Орел', 4)] }).uavLaunched).toBe(7);
+  });
+
+  it('lists the launches for the digest, oldest first, before the posts, with the total', () => {
+    const text = describeNightFacts(factsFor({
+      launches: [launches[0], { ...launches[1], count: 1 }, launch('k', at(17, 20), 'Курськ', 4)],
+      messages: [{ channel: '@rozvidkaneba', text: 'Київщина: БпЛА курсом на Бровари', at: at(18), regions: ['o:київська'] }],
+    }));
+    expect(text).toContain([
+      'Пуски БпЛА за даними КОНТУР (ті самі пуски могли описати й канали):',
+      '• 20:10 Орел ×3',
+      '• 20:15 Брянськ',
+      '• 20:20 Курськ ×4',
+      'Разом пусків БпЛА: щонайменше 7',
+      '',
+      'Повідомлення каналів, що згадують регіон',
+    ].join('\n'));
+  });
+
+  const said = (contents) => {
+    const facts = factsFor(contents);
+    return {
+      facts,
+      line: stripHtml(formatNightLine(facts)),
+      fallback: stripHtml(formatNightFallback(facts)),
+      text: describeNightFacts(facts),
+      total: launchTotalText(facts),
+    };
+  };
+  const sites = (...counts) => counts.map((count, n) => launch(`s${n}`, at(17, 10 + n), `Пункт ${n}`, count));
+
+  it.each([[[1, 1, 1]], [[null, null, null]]])('says the number is not stated for launches counted %j', (counts) => {
+    const { facts, line, fallback, text, total } = said({ launches: sites(...counts) });
+    expect([facts.uavLaunched, facts.uavLaunchedAtLeast, total]).toEqual([0, true, 'кількість не вказана']);
+    expect(line).toContain('пуски БпЛА (кількість не вказана)');
+    expect(fallback).toContain('пуски ударних БпЛА: кількість не вказана');
+    expect(text).toContain('Разом пусків БпЛА: кількість не вказана');
+    expect(`${line}\n${fallback}\n${text}`).not.toContain('≈');
+  });
+
+  it('gives a lower bound when a site states no number', () => {
+    const { facts, line, fallback, text } = said({ launches: sites(3, 1) });
+    expect([facts.uavLaunched, facts.uavLaunchedAtLeast]).toEqual([3, true]);
+    expect(line).toContain('пуски БпЛА (щонайменше 3)');
+    expect(fallback).toContain('пуски ударних БпЛА: щонайменше 3');
+    expect(text).toContain('Разом пусків БпЛА: щонайменше 3');
+  });
+
+  it('takes a post that says more than the stated sites', () => {
+    const { facts, total } = said({ launches: sites(3, 1), messages: [post('Пуск ~20 шахедів з Курська')] });
+    expect([facts.uavLaunched, facts.uavLaunchedAtLeast, total]).toEqual([20, false, '≈20']);
+  });
+
+  it('keeps the bound of one wave in the night total', () => {
+    expect(said({ launches: [...sites(null), launch('later', at(20), 'Орел', 4)] }).total).toBe('щонайменше 4');
+  });
+
+  it('says nothing of launches when there were none', () => {
+    const { total, line, fallback } = said({});
+    expect(total).toBe('');
+    expect(`${line}${fallback}`).not.toContain('пуски');
+  });
+
+  it('changes the fingerprint when an unstated launch comes in, or gets its number', () => {
+    const print = (list) => nightFactsFingerprint(factsFor({ launches: list }));
+    expect(print(sites(null))).not.toBe(print([]));
+    expect(print(sites(null))).not.toBe(print(sites(5)));
+  });
+
+  it('lists only the last 25 launches', () => {
+    const many = Array.from({ length: 30 }, (_, n) => launch(`m${n}`, at(17, n), `Пункт ${n}.`, 1));
+    const text = describeNightFacts(factsFor({ launches: many }));
+    expect(text).not.toContain('Пункт 4.');
+    expect(text).toContain('Пункт 5.');
+    expect(text).toContain('Пункт 29.');
+  });
+
+  it('changes the fingerprint when a launch comes in or grows', () => {
+    const print = (list) => nightFactsFingerprint(factsFor({ launches: list, messages: [post('Пуск ~20 шахедів з Курська')] }));
+    expect(print(launches)).not.toBe(print([launches[0]]));
+    expect(print([launches[0], { ...launches[1], count: 6 }])).not.toBe(print(launches));
+  });
+});
+
 describe('buildNightPrompt', () => {
   it('embeds the facts and the no-invention rules', () => {
     const prompt = buildNightPrompt({ regionName: 'Київ', factsText: 'над регіоном: БпЛА 6' });
     expect(prompt).toContain('«Київ»');
     expect(prompt).toContain('над регіоном: БпЛА 6');
     expect(prompt).toContain('ТІЛЬКИ на наведені дані');
+    expect(prompt).toContain('Кількості цілей з КОНТУР — це треки, не підтверджені цілі; пуски — повідомлення про запуск; кількості з каналів — «за повідомленнями». Так і пиши.');
     expect(prompt).toContain('жодного markdown');
     expect(prompt).toContain('<b>Київ — за ніч</b>');
   });

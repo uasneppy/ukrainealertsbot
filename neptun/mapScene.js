@@ -12,12 +12,16 @@
 
 import { haversineKm, bearingDeg, nextPlace } from './regionContext.js';
 import { missingNote } from './sourceNotes.js';
+import { describeActive } from './activeFacts.js';
 import { projectPoint, typicalSpeedKmh } from './kinematics.js';
 import { threatAgeMs, formatAge } from './threatFreshness.js';
 import {
-  THREAT_NAMES_UA, isAreaOnly, groupSize, threatNature, threatDisplayName, threatClass, normalizeAlertKey,
+  isAreaOnly, groupSize, threatNature, threatDisplayName, threatClass, threatKind, threatKindName, normalizeAlertKey,
+  isNationwide,
 } from './threatMeta.js';
 import { isAimed } from './salvo.js';
+
+export { isNationwide };
 
 // ── The time on the map ───────────────────────────────────────────────────────
 
@@ -36,10 +40,11 @@ const kyiv = (ms, withSeconds) => new Date(ms).toLocaleTimeString('uk-UA', {
  * "12 с тому": a picture sits in a chat for hours, and a relative age baked
  * into it would be wrong from the moment it is sent.
  *
- * @returns {{ at: number, time: string, clock: string, lag: string, known: boolean, missing: string }}
+ * @returns {{ at: number, time: string, clock: string, lag: string, known: boolean, missing: string,
+ *   active: ReturnType<typeof describeActive> }}
  *   `missing` is the note to show about targets that are not in the data.
  */
-export function describeDataTime({ dataAt, dataAgeMs, missing = [], now = Date.now() } = {}) {
+export function describeDataTime({ dataAt, dataAgeMs, missing = [], facts = [], now = Date.now() } = {}) {
   const known = Number.isFinite(dataAt);
   const at = known ? dataAt : now;
   const age = !known ? 0 : Number.isFinite(dataAgeMs) ? dataAgeMs : Math.max(0, now - dataAt);
@@ -54,6 +59,7 @@ export function describeDataTime({ dataAt, dataAgeMs, missing = [], now = Date.n
     lag,
     known,
     missing: missingNote(missing),
+    active: describeActive({ facts, missing }),
   };
 }
 
@@ -97,6 +103,8 @@ const escapeHtml = (s) => String(s)
  */
 export function slimTarget(t, { focus = false, now = Date.now() } = {}) {
   const entry = { lat: t?.lat, lon: t?.lon, cls: threatClass(t) };
+  const kind = threatKind(t);
+  if (kind !== entry.cls) entry.kind = kind;
   const dest = t?.destination === true;
   if (Number.isFinite(t?.heading) && !dest) {
     entry.heading = t.heading;
@@ -123,7 +131,7 @@ export function slimTarget(t, { focus = false, now = Date.now() } = {}) {
     // the label is read as "what is over my city". The group size is on
     // the badge, the age of a stale track after the place.
     const age = t?.stale === true ? threatAgeMs(t, now) : null;
-    const name = entry.cls === 'jet' ? THREAT_NAMES_UA.jet : threatDisplayName(t);
+    const name = threatDisplayName(t);
     // Several on one spot: the badge alone is easy to read past, and the label
     // of what is aimed at a city must say how many.
     if (name) entry.labelName = escapeHtml(dest && size > 1 ? `${name} ×${size}` : name);
@@ -139,7 +147,7 @@ export function slimTarget(t, { focus = false, now = Date.now() } = {}) {
 /**
  * Area-only tracks: one chip per oblast, "БпЛА ×2, Ракета · по області", at
  * the centroid the feed gives — the one thing that point is good for. `items`
- * is what the chip stands for, per class, so the legend can count it.
+ * is what the chip stands for, per kind, so the legend can count it.
  */
 export function buildAreaChips(threats = []) {
   const groups = new Map();
@@ -148,7 +156,7 @@ export function buildAreaChips(threats = []) {
     const key = normalizeAlertKey(t.region) || `${t.lat},${t.lon}`;
     const group = groups.get(key) ?? { lat: t.lat, lon: t.lon, names: new Map(), classes: new Map() };
     const name = threatDisplayName(t);
-    const cls = threatClass(t);
+    const cls = threatKind(t);
     group.names.set(name, (group.names.get(name) ?? 0) + groupSize(t));
     group.classes.set(cls, (group.classes.get(cls) ?? 0) + groupSize(t));
     groups.set(key, group);
@@ -159,16 +167,6 @@ export function buildAreaChips(threats = []) {
     label: escapeHtml(`${[...g.names].map(([n, c]) => (c > 1 ? `${n} ×${c}` : n)).join(', ')} · по області`),
     items: [...g.classes].map(([cls, count]) => ({ cls, count })),
   }));
-}
-
-// ── Nationwide warnings ───────────────────────────────────────────────────────
-
-/**
- * A MiG-31K warning is about the whole country, and its point, when it has one,
- * is the carrier's base in Russia: never a marker, never something to point at.
- */
-export function isNationwide(threat) {
-  return threatClass(threat) === 'mig31k' && threatNature(threat) === 'advisory';
 }
 
 // ── Beyond the frame ──────────────────────────────────────────────────────────
@@ -204,7 +202,9 @@ export function offFrameTargets({ centre, frameKm, threats = [] } = {}) {
       count: groupSize(t),
       km: Math.round(km),
       bearing: bearingDeg(centre.lat, centre.lon, t.lat, t.lon),
-      label: escapeHtml(THREAT_NAMES_UA[cls] ?? threatDisplayName(t)),
+      // The kind's name, as the caption beside the arrow has it; colour and
+      // severity stay the class's.
+      label: escapeHtml(threatKindName(threatKind(t)) ?? threatDisplayName(t)),
       sev: EDGE_SEVERITY[cls] ?? 0,
       // `km` is then how far the place is, which no arrow may give as the
       // target's distance: it names the place instead.
@@ -249,11 +249,16 @@ export function edgePoint(cx, cy, bearing, rect) {
  */
 export function mergeEdgeArrows(items, minGap, limit) {
   const kept = [];
-  // `by` counts objects per kind behind one arrow, so the arrow can say "one
+  // `by` counts objects per name behind one arrow, so the arrow can say "one
   // missile and three more" instead of putting the missile's name on a total
-  // that is mostly drones. What is aimed elsewhere is another kind here: the
-  // arrow names one place and must not send the rest to it.
-  const kindOf = (item) => (item.aimed ? item.cls + '>' + item.to : item.cls);
+  // that is mostly drones. By the name it shows, not the class: a class holds
+  // several kinds, and one «Ланцет» beside five other drones is not six of it.
+  // What is aimed elsewhere is another kind here: the arrow names one place and
+  // must not send the rest to it.
+  const kindOf = (item) => {
+    const name = item.label || item.cls;
+    return item.aimed ? name + '>' + item.to : name;
+  };
   const fold = (into, item) => {
     const n = item.count || 1;
     into.count += n;
@@ -301,7 +306,7 @@ export function edgeArrowText(a) {
 }
 
 /**
- * Objects per class over what is actually on the picture: drawn targets and
+ * Objects per kind over what is actually on the picture: drawn targets and
  * area chips. The legend used to count the region's lists instead, and said
  * "Загрози 3" over a frame that showed one.
  */
@@ -313,7 +318,7 @@ export function tallyDrawn(targets, chips) {
     byCls[cls] = (byCls[cls] || 0) + count;
     total += count;
   };
-  (targets || []).forEach((t) => add(t.cls, t.count));
+  (targets || []).forEach((t) => add(t.kind || t.cls, t.count));
   (chips || []).forEach((chip) => (chip.items || []).forEach((it) => add(it.cls, it.count)));
   return { byCls, total };
 }

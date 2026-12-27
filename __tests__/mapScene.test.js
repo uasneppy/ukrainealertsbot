@@ -87,6 +87,13 @@ describe('courseAhead — where a target will be in a few minutes', () => {
 });
 
 describe('slimTarget — what the page is told about one target', () => {
+  it('carries the kind only where the drawing differs from the class', () => {
+    const lancet = slimTarget({ type: 'uav', subtype: 'lancet', lat: 50, lon: 30 });
+    expect(lancet).toMatchObject({ cls: 'uav', kind: 'lancet' });
+    expect(slimTarget({ type: 'uav', lat: 50, lon: 30 })).not.toHaveProperty('kind');
+    expect(slimTarget({ type: 'uav', subtype: 'geran5', title: 'Реактивний БпЛА', lat: 50, lon: 30 })).not.toHaveProperty('kind');
+  });
+
   it('carries the course end point next to the heading', () => {
     const e = slimTarget({ type: 'uav', lat: 50, lon: 30, heading: 45 });
     expect(e.heading).toBe(45);
@@ -159,6 +166,17 @@ describe('offFrameTargets — what a city frame leaves out', () => {
     expect(offFrameTargets({
       centre: KYIV, frameKm: 40, threats: [uav('a', 51.0, 30.52, { areaOnly: true })],
     })).toEqual([]);
+  });
+
+  it.each([
+    [{ type: 'uav', subtype: 'lancet' }, 'Ланцет'],
+    [{ type: 'uav', subtype: 'molniya' }, 'Молнія'],
+    [{ type: 'missile', subtype: 'banderol' }, 'Ракета «Бандероль»'],
+    [{ type: 'missile', subtype: 'kh22' }, 'Ракета Х-22'],
+  ])('names the kind of %j on its arrow, and keeps the class for colour', (what, label) => {
+    const [t] = offFrameTargets({ centre: KYIV, frameKm: 40, threats: [{ id: 'k', lat: 51.0, lon: 30.52, ...what }] });
+    expect(t.label).toBe(label);
+    expect(t.cls).toBe(what.type);
   });
 
   it('carries the group size', () => {
@@ -275,6 +293,28 @@ describe('mergeEdgeArrows — arrows that would sit on top of each other', () =>
     expect(out[0]).toMatchObject({ own: 7, count: 7, mixed: false });
   });
 
+  // The arrow says a kind's name, and a class holds several kinds: counted by
+  // class, one «Ланцет» beside five Shaheds read as six «Ланцет».
+  const arrowText = (threats) => {
+    const items = offFrameTargets({ centre: KYIV, frameKm: 40, threats }).map((t) => ({ ...t, x: 0, y: 0 }));
+    const arrows = mergeEdgeArrows(items, 80, 8);
+    expect(arrows).toHaveLength(1);
+    return edgeArrowText(arrows[0]);
+  };
+  const north = (id, km, extra) => ({ id, lat: KYIV.lat + km / 111.195, lon: KYIV.lon, ...extra });
+
+  it.each([
+    ['uav', 'lancet', 5, 'Ланцет та ще 5 · 50 км'],
+    ['missile', 'kh22', 3, 'Ракета Х-22 та ще 3 · 50 км'],
+  ])('puts the name of a %s of its own kind (%s) on that kind’s count only', (type, subtype, others, text) => {
+    expect(arrowText([north('a', 50, { type, subtype }), north('b', 52, { type, count: others })])).toBe(text);
+  });
+
+  it('counts two of one kind together', () => {
+    const lancet = { type: 'uav', subtype: 'lancet' };
+    expect(arrowText([north('a', 50, lancet), north('b', 52, lancet)])).toBe('Ланцет ×2 · 50 км');
+  });
+
   it('never drops a target: past the limit the rest fold into the nearest arrow', () => {
     const items = Array.from({ length: 5 }, (_, k) => ({ x: k * 200, y: 0, km: 50 + k, count: 1, cls: 'uav', label: 'БпЛА' }));
     const out = mergeEdgeArrows(items, 80, 3);
@@ -284,6 +324,10 @@ describe('mergeEdgeArrows — arrows that would sit on top of each other', () =>
 });
 
 describe('tallyDrawn — the legend counts what is on the picture', () => {
+  it('counts a drawn target by its kind where it has one', () => {
+    expect(tallyDrawn([{ cls: 'uav', kind: 'lancet' }, { cls: 'uav' }], []).byCls).toEqual({ lancet: 1, uav: 1 });
+  });
+
   it('adds up objects per class over drawn targets and area chips', () => {
     const tally = tallyDrawn(
       [{ cls: 'uav', count: 5 }, { cls: 'uav' }, { cls: 'missile' }],
@@ -328,6 +372,11 @@ describe('nudgeLabels — target labels that would cover each other', () => {
 });
 
 describe('buildAreaChips — oblast-wide tracks as one chip per oblast', () => {
+  it('tells the legend which kind each chip item stands for', () => {
+    const [chip] = buildAreaChips([area('Черкаська область', { subtype: 'molniya' }), area('Черкаська область')]);
+    expect(chip.items).toEqual([{ cls: 'molniya', count: 1 }, { cls: 'uav', count: 1 }]);
+  });
+
   const area = (region, extra = {}) => ({ type: 'uav', areaOnly: true, lat: 49.0, lon: 32.0, region, ...extra });
 
   it('groups by oblast and words the chip', () => {

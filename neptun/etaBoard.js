@@ -18,10 +18,11 @@ import { ETA_CITIES } from './regionResolver.js';
 import {
   buildRegionStatus, haversineKm, bearingToWord, formatDistance, fmtKyivTime, findOblastFeature, nextPlace,
 } from './regionContext.js';
+import { activeLines } from './activeFacts.js';
 import { typicalSpeedKmh, estimatePosition, etaToPoint, etaToFeature, formatEta, formatEtaTo } from './kinematics.js';
 import { lastSeenAt } from './threatFreshness.js';
 import { identifyWeapon } from './weapons.js';
-import { groupSize, isAreaOnly, threatClass, threatDisplayName, threatNature, THREAT_EMOJI } from './threatMeta.js';
+import { droneName, groupSize, isAreaOnly, threatClass, threatDisplayName, threatNature, THREAT_EMOJI } from './threatMeta.js';
 import { relevantRegionKeys } from './regionMentions.js';
 import { joinSalvos } from './salvo.js';
 import { b, i, esc } from './telegramFormat.js';
@@ -132,7 +133,8 @@ function regionArrivals(missiles, region, geo, now) {
  */
 export function buildEtaBoard({ threats = [], geo = {}, now = Date.now(), region = null, own = [], cities = ETA_CITIES }) {
   const list = threats.map((t) => ({ ...t, type: String(t?.type ?? '').toLowerCase() }));
-  const warnings = list.filter((t) => (isMissile(t) || t.type === 'mig31k') && threatNature(t) === 'advisory');
+  // A MiG-31K is not among them: its line comes with the launches and alerts.
+  const warnings = list.filter((t) => isMissile(t) && threatNature(t) === 'advisory');
   const missiles = list.filter((t) => isMissile(t) && threatNature(t) !== 'advisory');
   const drones = list.filter((t) => isDrone(t) && threatNature(t) !== 'advisory');
   const board = {
@@ -140,7 +142,7 @@ export function buildEtaBoard({ threats = [], geo = {}, now = Date.now(), region
     missiles: count(missiles),
     drones: { total: count(drones), jets: count(drones.filter((t) => threatClass(t) === 'jet')) },
     warnings: [...new Set(warnings.map((t) => {
-      const place = t.type === 'mig31k' ? '' : t.locality || t.region || '';
+      const place = t.locality || t.region || '';
       return `${THREAT_EMOJI[t.type]} ${threatDisplayName(t)}${place ? ` — ${place}` : ''}`;
     }))],
   };
@@ -249,7 +251,8 @@ export function formatEtaBoard(board, { alertLine = '', data = null, recent = []
       const away = region.kind === 'city' && drone.distanceKm < 5
         ? 'менш як 5 км від центру'
         : `${formatDistance(drone.distanceKm, drone.uncertaintyKm)}${drone.direction ? ` на ${drone.direction}` : ''}`;
-      blocks.push(`${THREAT_EMOJI.fpv} Найближчий БпЛА: ${away}`);
+      const kind = droneName(drone);
+      blocks.push(`${THREAT_EMOJI.fpv} Найближчий БпЛА: ${kind ? `${kind} · ` : ''}${away}`);
     } else if (board.dronesIn) {
       blocks.push(`${THREAT_EMOJI.fpv} БпЛА в регіоні: ${board.dronesIn}`);
     }
@@ -257,7 +260,7 @@ export function formatEtaBoard(board, { alertLine = '', data = null, recent = []
     blocks.push([`🛰 ${b('Що летить зараз')}`, ...warning].join('\n'));
     const own = board.own.filter(({ items }) => items.length || !missing);
     if (own.length) blocks.push(own.map(ownLine).join('\n'));
-    if (!board.missiles && !missing) blocks.push('Ракет і балістики в даних зараз немає.');
+    if (!board.missiles && !missing) blocks.push('У повітрі ракет і балістики за даними зараз немає.');
     const flights = board.flights.map((f) => {
       const head = `${f.emoji} ${b(times(f.name, f.count))}, курс на ${bearingToWord(f.heading)}`;
       const cities = f.arrivals.slice(0, MAX_CITIES).map(({ city, minutes }) => `${esc(city)} ${formatEta(minutes)}`);
@@ -273,6 +276,9 @@ export function formatEtaBoard(board, { alertLine = '', data = null, recent = []
   }
 
   if (board.warnings.length) blocks.push(`⚠️ Попередження: ${capped(board.warnings.map(esc), 4).join('; ')}`);
+
+  const active = activeLines(data?.active, { esc, b, i });
+  if (active.length) blocks.push(active.join('\n'));
 
   if (recent.length) {
     const lines = recent.slice(0, MAX_POSTS).map((post) => {

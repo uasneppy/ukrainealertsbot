@@ -145,6 +145,27 @@ describe('national map', () => {
   });
 });
 
+describe('kinds with a shape of their own', () => {
+  const drone = { id: 'a', type: 'uav', title: 'БпЛА', lat: 50.6, lon: 31.2, heading: 250 };
+  const lancet = { id: 'b', type: 'uav', subtype: 'lancet', title: 'Ланцет', lat: 48.9, lon: 33.0, heading: 300 };
+  const masks = (page) => page.layers
+    .filter((l) => l.kind === 'marker' && /tgt-sil/.test(l.args[1].icon.html))
+    .map((l) => /;mask-image:url\(([^)]+)\)/.exec(l.args[1].icon.html)[1]);
+
+  it('gets its own legend row and its own silhouette, turned along its course', async () => {
+    const { page } = await draw({ threats: [drone, lancet] });
+    expect(legendRow(page, 'БпЛА')).toBe('1');
+    expect(legendRow(page, 'Ланцет')).toBe('1');
+    expect(new Set(masks(page)).size).toBe(2);
+    expect(page.html).toMatch(/rotate\(300deg\)/);
+  });
+
+  it('keeps its class colour on an edge arrow, with nothing else of that class in the frame', async () => {
+    const { page } = await draw({ threats: [{ ...lancet, lat: 51.0, lon: 30.55 }], focus: KYIV });
+    expect(page.html).toMatch(/class="edge-arrow" style="[^"]*--c:#ffb224/);
+  });
+});
+
 describe('city frame', () => {
   const threats = [
     { id: 'a', type: 'uav', title: 'БпЛА', lat: 50.50, lon: 30.60, heading: 200, locality: 'Троєщина' },
@@ -345,5 +366,27 @@ describe('a salvo on one city', () => {
     const { page } = await draw({ threats: [bomb, missile], focus: KYIV });
 
     expect(page.all('edge-arrow').map((el) => el.text)).toEqual(['Ракета та ще 1 · 106 км']);
+  });
+});
+
+describe('street tiles', () => {
+  // With detectRetina, Leaflet asks a zoom deeper at RENDER_SCALE 2 and draws
+  // it at half size; `{r}` in the URL is what makes them sharp.
+  it('are asked for at the map’s own zoom', async () => {
+    const { page } = await draw({
+      threats: [], focus: KYIV,
+      tweak: (payload) => { payload.tiles = { url: 'https://tiles.example/{z}/{x}/{y}{r}.png', maxZoom: 19 }; },
+    });
+    const [layer] = page.layers.filter((l) => l.kind === 'tile');
+    expect(layer.args[0]).toContain('{r}');
+    expect(layer.args[1]).not.toHaveProperty('detectRetina');
+  });
+});
+
+describe('launches and alerts on the way to the caption', () => {
+  it('are in the data time the payload is built with', async () => {
+    const facts = [{ id: 'b1', kind: 'ballistic_threat', at: NOW.toISOString(), since: NOW.toISOString(), place: 'Крим', count: null }];
+    const { dataTime } = await buildMapPayload({ threats: [], alerts, geo, dataAt: NOW.getTime(), dataAgeMs: 0, facts, now: NOW });
+    expect(dataTime.active.alerts).toEqual([{ place: 'Крим', time: '02:14' }]);
   });
 });

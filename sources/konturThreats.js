@@ -13,8 +13,10 @@ import { THREAT_NAMES_UA } from '../neptun/threatMeta.js';
 
 /**
  * The take-off warning. Kontur lists it among the ballistic alerts, but it is
- * not one: read as a fact it would be announced as a ballistic threat, and the
- * take-off never.
+ * not one: read as a ballistic fact it would be announced as a ballistic threat,
+ * and the take-off never. It is a threat, which the take-off is announced from,
+ * and a fact of its own kind, which the answers say it from: a threat belongs to
+ * no region and ages out after half an hour, while Kontur still lists it.
  */
 const MIG = 'mig31k';
 const JET = { type: 'uav', title: 'Реактивний БпЛА' };
@@ -22,11 +24,11 @@ const JET = { type: 'uav', title: 'Реактивний БпЛА' };
 /** Keys are Kontur's `threat_type`, lower-cased. */
 const TYPES = new Map(Object.entries({
   drone: { type: 'uav' },
-  strikeuav: { type: 'uav' },
+  strikeuav: { type: 'uav', subtype: 'molniya' },
   jetuav: JET,
-  geran5: JET,
+  geran5: { ...JET, subtype: 'geran5' },
   reconuav: { type: 'recon' },
-  lancet: { type: 'uav', title: 'Ланцет' },
+  lancet: { type: 'uav', subtype: 'lancet', title: 'Ланцет' },
   fpv: { type: 'fpv' },
   banderol: { type: 'missile', subtype: 'banderol' },
   missile: { type: 'missile' },
@@ -198,12 +200,18 @@ function toThreat(endpoint, entry, typeName, memory, at) {
 
 function toFact(entry, kind, memory) {
   const reported = Date.parse(entry.timestamp);
+  // Kontur does not say whether `timestamp` is the first report or the latest.
+  // If it is refreshed, a «з 20:14» read from it would creep forward.
+  if (Number.isFinite(reported)) memory.since = Math.min(memory.since ?? reported, reported);
   return {
     id: entry.threat_id,
     kind,
     at: new Date(Number.isFinite(reported) ? reported : memory.firstAt).toISOString(),
+    ...(memory.since != null ? { since: new Date(memory.since).toISOString() } : {}),
     place: readName((entry.launch_site ?? entry.location)?.name).name,
-    count: positive(entry.count),
+    // Kontur's 1 may mean «not stated». Settled here, or a reader that adds
+    // counts up makes three such entries into three drones nobody counted.
+    count: entry.count > 1 ? positive(entry.count) : null,
   };
 }
 
@@ -245,6 +253,11 @@ export function createKonturMapper({ now = () => Date.now() } = {}) {
         }
         const threat = toThreat(endpoint, entry, typeName, memory, at);
         if (threat) threats.push(threat);
+        // No place: the label is not a locality, and the carrier's base is not
+        // the place at risk.
+        if (typeName === MIG) {
+          facts.push({ ...toFact(entry, 'mig31k_takeoff', memory), place: '', count: null });
+        }
       }
       latest.set(endpoint, { threats, facts });
       for (const [id, memory] of memories) {

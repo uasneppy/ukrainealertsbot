@@ -6,6 +6,7 @@
 import { describe, it, expect, vi } from 'vitest';
 
 import { createEventWatcher } from '../neptun/eventWatcher.js';
+import { createKonturMapper } from '../sources/konturThreats.js';
 import { formatEventNotification } from '../neptun/eventDetector.js';
 import { stripHtml } from '../neptun/telegramFormat.js';
 
@@ -411,5 +412,66 @@ describe('the channels', () => {
     const h = run({ channels: ['all', 'Повітряні Сили ЗСУ'], log: { warn, error() {} } });
     expect(warn).toHaveBeenCalled();
     expect(h.watcher.stats().channels.map((c) => c.channel)).toEqual(['@kpszsu', '@monitorwarr', '@war_monitor']);
+  });
+});
+
+describe('a MiG-31K, which the snapshot lists as a threat and as a fact', () => {
+  const fact = (id, min) => ({ id, kind: 'mig31k_takeoff', at: iso(min), since: iso(min), place: '', count: null });
+
+  it.each([['no attack', {}], ['an attack running', { attack: true, running: () => true }]])(
+    'is announced once and never enters the attack (%s)', async (_, options) => {
+      const h = await running(options);
+      await h.facts(1, [fact('m', 1)], { threats: [mig('m')] });
+      await h.facts(2, [fact('m', 1)], { threats: [mig('m')] });
+      expect(h.kinds()).toEqual(['mig31k_takeoff']);
+      expect(h.heard).not.toHaveBeenCalled();
+    });
+
+  it('is not announced again when only the fact is left', async () => {
+    const h = await running();
+    await h.facts(1, [fact('m', 1)], { threats: [mig('m')] });
+    await h.facts(40, [fact('m', 1)]);
+    expect(h.kinds()).toEqual(['mig31k_takeoff']);
+  });
+});
+
+describe('a count Kontur did not state', () => {
+  /** The notification for launches as Kontur lists them, `[site, count]` each. */
+  async function push(...sites) {
+    const h = await running();
+    const mapper = createKonturMapper();
+    mapper.observe('drone-launches', sites.map(([name, count], n) => ({
+      threat_id: `l${n}`, threat_type: 'Launch', timestamp: iso(1), count, launch_site: { name },
+    })), T0 + MIN);
+    await h.facts(1, mapper.view({}).facts);
+    const [event] = h.sent();
+    return { event, text: stripHtml(formatEventNotification(event)) };
+  }
+
+  it('is not added up into a number', async () => {
+    const { event, text } = await push(['Орел', 1], ['Брянськ', 1], ['Курськ', 1]);
+    expect(event.count).toBeNull();
+    expect(event.quote).toBe('Орел, Брянськ, Курськ');
+    expect(text).not.toContain('≈');
+    expect(text).not.toContain('×1');
+  });
+
+  it('keeps a total that would read as exact out of the headline', async () => {
+    const { event, text } = await push(['Орел', 3], ['Брянськ', 1]);
+    expect(event.count).toBeNull();
+    expect(event.quote).toBe('Орел ×3, Брянськ');
+    expect(text).not.toContain('≈');
+  });
+
+  it('gives no number to a site where one of its launches has none', async () => {
+    const { event } = await push(['Орел', 3], ['Орел', 1], ['Курськ', 4]);
+    expect(event.quote).toBe('Орел, Курськ ×4');
+    expect(event.count).toBeNull();
+  });
+
+  it('gives the total when every launch states one', async () => {
+    const { event, text } = await push(['Орел', 3], ['Брянськ', 5]);
+    expect(event.count).toBe(8);
+    expect(text).toContain('≈8');
   });
 });
