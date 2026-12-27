@@ -578,6 +578,194 @@ describe('edits', () => {
   });
 });
 
+describe('a chat that refuses messages', () => {
+  const everyThreeSeconds = async (h, fromSeconds, toSeconds) => {
+    for (let s = fromSeconds; s < toSeconds; s += 3) await h.at(s / 60);
+  };
+
+  it('is tried again once a minute, and at once for a higher step', async () => {
+    const h = setup();
+    h.world.outcome = () => 'failed';
+    h.post('ballistic_threat', 0);
+    await everyThreeSeconds(h, 0, 300);
+    expect(h.sent).toHaveLength(5);
+    h.post('ballistic_launch', 4.98);
+    await h.at(4.98);
+    expect(h.sent).toHaveLength(6);
+    expect(h.sent[5].meta.step).toBe(2);
+    await h.at(5);
+    expect(h.sent).toHaveLength(6);
+  });
+
+  it('waits as long as retryMs says', async () => {
+    const h = setup({ retryMs: 120_000 });
+    h.world.outcome = () => 'failed';
+    h.post('ballistic_threat', 0);
+    await everyThreeSeconds(h, 0, 300);
+    expect(h.sent).toHaveLength(3);
+  });
+
+  it('is written to at once for a region in another oblast', async () => {
+    const h = setup({ chats: { 1: ['київ', 'харків'] } });
+    h.world.outcome = () => 'failed';
+    h.world.threats = [h.missile('a', 'Київ', 0)];
+    await h.at(0);
+    h.world.threats.push(h.missile('b', 'Харків', 0.1));
+    await h.at(0.1);
+    await h.at(0.2);
+    expect(h.sent).toHaveLength(2);
+  });
+
+  it('is written to at once for a new wave', async () => {
+    const h = setup({ gapMs: 30_000 });
+    h.world.outcome = () => 'failed';
+    h.world.threats = [h.missile('a', 'Київ', 0)];
+    await h.at(0);
+    await h.at(0.3);
+    expect(h.sent).toHaveLength(1);
+    h.world.threats.push(h.missile('b', 'Київ', 0.7));
+    await h.at(0.7);
+    expect(h.sent).toHaveLength(2);
+  });
+
+  it('is not sent the stand-down every check either', async () => {
+    const h = setup();
+    h.world.threats = [h.missile('a', 'Київ', 0)];
+    await h.at(0);
+    h.world.outcome = () => 'failed';
+    h.post('ballistic_over', 1);
+    await everyThreeSeconds(h, 60, 240);
+    expect(h.quiet()).toHaveLength(3);
+  });
+});
+
+describe('a message still queued at a restart', () => {
+  const queued = async ({ delivered = false } = {}) => {
+    const first = setup();
+    if (delivered) {
+      first.post('ballistic_threat', 0);
+      await first.at(0);
+    }
+    first.world.outcome = () => new Promise(() => {});
+    first.world.threats = [first.missile('a', 'Київ', 0)];
+    await first.at(0);
+    const h = setup({
+      initialState: JSON.parse(JSON.stringify(first.msgs.state())),
+      attackState: JSON.parse(JSON.stringify(first.attack.state())),
+    });
+    h.world.threats = first.world.threats;
+    return { first, h, message: first.sent.at(-1) };
+  };
+
+  it('is not sent twice when it arrives in time', async () => {
+    const { h, message } = await queued();
+    await h.at(0.5);
+    h.msgs.onSent({ chatId: '1', text: message.text, meta: message.meta }, { message_id: 7 });
+    // Delivered: it is edited from here on, not after the wait.
+    h.world.alerts.oblasts = [siren('м. київ')];
+    await h.at(0.75);
+    expect(h.edits.at(-1)).toMatchObject({ messageId: 7 });
+    await h.at(2);
+    h.world.threats = [...h.world.threats, h.missile('b', 'Київ', 3)];
+    await h.at(3);
+    expect(h.sent).toHaveLength(0);
+    expect(h.edits.at(-1)).toMatchObject({ messageId: 7 });
+  });
+
+  it('is written anew from what is true then when it never arrives', async () => {
+    const { h } = await queued();
+    await h.at(0.5);
+    await h.at(1.45);
+    expect(h.sent).toHaveLength(0);
+    h.world.threats = [...h.world.threats, h.missile('b', 'Київ', 1.5)];
+    await h.at(1.6);
+    expect(h.sounds()).toHaveLength(1);
+    expect(h.sent[0].text).toContain('2 ракети');
+  });
+
+  it('leaves the earlier message alone while it waits', async () => {
+    const { h } = await queued({ delivered: true });
+    h.world.alerts.oblasts = [siren('м. київ')];
+    await h.at(1);
+    expect(h.edit).not.toHaveBeenCalled();
+    expect(h.sent).toHaveLength(0);
+    await h.at(1.6);
+    expect(h.sounds()).toHaveLength(1);
+    expect(h.sent[0].meta.step).toBe(3);
+  });
+
+  it('is not written again once the attack has ended', async () => {
+    const { h } = await queued();
+    h.post('ballistic_over', 0.5);
+    await h.at(0.5);
+    await h.at(2);
+    expect(h.sent).toHaveLength(0);
+  });
+});
+
+describe('what an ending and an older message claim', () => {
+  const NOTHING_NEW = 'Нових повідомлень про загрозу немає. Це не відбій: орієнтуйтесь на офіційну тривогу.';
+  const lastLine = (h) => h.edits.at(-1).text.split('\n').at(-1);
+
+  it.each([[true], [false]])('a bare threat that ends by silence (targets watched: %s)', async (watchTargets) => {
+    const h = setup({ watchTargets });
+    h.post('ballistic_threat', 0);
+    await h.at(0);
+    await h.at(61);
+    expect(lastLine(h)).toBe(NOTHING_NEW);
+  });
+
+  it('a bare threat that ends while the list is missing', async () => {
+    const h = setup();
+    h.post('ballistic_threat', 0);
+    await h.at(0);
+    h.world.missing = ['ballistic-missiles'];
+    await h.at(61);
+    expect(lastLine(h)).toBe('Дані про балістику недоступні. Це не відбій: орієнтуйтесь на офіційну тривогу.');
+  });
+
+  it('a count from posts alone says nothing of what is in the data now', async () => {
+    const h = setup();
+    h.post('ballistic_launch', 0, { count: 2 });
+    await h.at(0);
+    expect(h.sent[0].text).toContain('2 ракети.');
+    expect(h.sent[0].text).not.toContain('зараз у даних');
+  });
+
+  it('keeps «зараз у даних 0» once Kontur listed some', async () => {
+    const h = setup();
+    h.world.threats = [h.missile('a', 'Київ', 0)];
+    await h.at(0);
+    h.world.threats = [];
+    await h.at(1);
+    expect(h.lastText()).toContain('1 ракета, з них зараз у даних 0.');
+  });
+
+  it('an older message keeps the total and nothing about now', async () => {
+    const h = setup({ chats: { 1: ['київ', 'харків'] } });
+    h.world.threats = [h.missile('a', 'Київ', 0)];
+    await h.at(0);
+    h.world.missing = ['ballistic-missiles'];
+    await h.at(1);
+    expect(h.lastText()).toContain('Дані про балістику недоступні.');
+    h.world.missing = [];
+    await h.at(2);
+    h.world.threats.push(h.missile('b', 'Харків', 3));
+    await h.at(3);
+    const older = () => h.edits.filter((e) => e.text.includes('нижче')).at(-1).text;
+    expect(older()).toContain('1 ракета.');
+    expect(older()).not.toContain('зараз у даних');
+
+    h.world.missing = ['ballistic-missiles'];
+    h.world.chats.set('2', [region('київ')]);
+    await h.at(4);
+    h.world.threats = [];
+    h.post('ballistic_launch', 20, { regions: ['c:київ'] });
+    await h.at(20);
+    expect(older()).not.toContain('Дані про балістику недоступні.');
+  });
+});
+
 describe('settings and failures', () => {
   it('respects «Балістика» off', async () => {
     const h = setup();
@@ -706,7 +894,7 @@ describe('the texts', () => {
     post.post({ kind: 'ballistic_launch', regions: ['o:київська'], count: 2, at: T0 }, T0);
     expect(text(post.current())).toBe(
       '💥 <b>Балістика: напрямок — Київська область</b>\n\n'
-      + 'За даними моніторингу з 02:11: 2 ракети, з них зараз у даних 0.\n'
+      + 'За даними моніторингу з 02:11: 2 ракети.\n'
       + 'Офіційна тривога у ваших регіонах не оголошена.\n'
       + '<i>Оновлено: 02:14</i>'
     );

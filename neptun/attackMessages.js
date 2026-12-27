@@ -14,7 +14,9 @@
  *
  * Everything else (more missiles, other places, the siren, the end) is an edit.
  * A step counts as told when its message is queued, so that two checks do not
- * send it twice, and is taken back if the message never arrives.
+ * send it twice, and is taken back if the message never arrives. A chat that
+ * refuses it is left alone for `retryMs`: asking every check takes the send
+ * budget from chats that can still be warned.
  *
  * The rules that keep edits harmless are liveMessages.js's: none while warnings
  * wait, a cap across all chats, a stop when Telegram asks for one, and "no
@@ -48,6 +50,10 @@ const OLDER = 'Далі — у новішому повідомленні ниж�
 const NO_LONGER_LISTED = 'Ракет більше немає в даних моніторингу. Це не відбій: орієнтуйтесь на офіційну тривогу.';
 const LIST_MISSING = 'Дані про балістику недоступні.';
 const BLIND_END = `${LIST_MISSING} Це не відбій: орієнтуйтесь на офіційну тривогу.`;
+/** A bare threat had no missiles to stop being listed. */
+const THREAT_QUIET = 'Нових повідомлень про загрозу немає. Це не відбій: орієнтуйтесь на офіційну тривогу.';
+/** What a message says about this minute, not about the attack so far. */
+const LISTED_NOW_RE = /, з них зараз у даних \d+(?=\.)/;
 
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const unique = (list) => [...new Set(list)];
@@ -199,7 +205,8 @@ function compose({ attack, summary, regions, statuses, final, unknown, watched, 
   const facts = [];
   if (summary.total !== null) {
     const since = Number.isFinite(summary.since) ? summary.since : attack.startedAt;
-    const listed = unknown || !watched ? '' : `, з них зараз у даних ${summary.listed}`;
+    // Missiles Kontur never listed are not missiles that have left its data.
+    const listed = unknown || !watched || !summary.places.length ? '' : `, з них зараз у даних ${summary.listed}`;
     facts.push(`За даними моніторингу з ${fmtKyivTime(new Date(since).toISOString())}: `
       + `${summary.total} ${missilesWord(summary.total)}${listed}.`);
     if (lines.length) facts.unshift('');
@@ -209,6 +216,7 @@ function compose({ attack, summary, regions, statuses, final, unknown, watched, 
 
   let footer = i(`Оновлено: ${fmtKyivTime(new Date(now).toISOString())}`);
   if (final && attack.ended.reason === 'over') footer = standDownLine(attack.ended);
+  else if (final && threat) footer = unknown ? BLIND_END : THREAT_QUIET;
   else if (final) footer = unknown || !watched ? BLIND_END : NO_LONGER_LISTED;
 
   return {
@@ -283,6 +291,9 @@ function newRecord(chatId, attack, regions) {
     closed: null, // the ending the message carries: 'quiet' | 'over'
     ending: null, // the ending it should carry, in case a new attack starts first
     over: null, // the stand-down of its own: 'due' | 'done'
+    failed: null, // { at, told }: the message the chat last refused
+    overFailedAt: null,
+    waitUntil: null, // until then, a message queued before a restart may still arrive
   };
 }
 
@@ -314,7 +325,19 @@ const sirenOn = (statuses) => statuses.some((status) => !status.alertUnknown
 /** The text without its last line, which is the time or the ending. */
 const withoutFooter = (text) => text.slice(0, text.lastIndexOf('\n'));
 
-const retired = (chatId, messageId, stem) => ({ chatId, messageId, text: `${stem}\n${OLDER}`, tries: 0 });
+/** Nothing edits an older message again, so it keeps no word about this minute. */
+const retired = (chatId, messageId, stem) => {
+  const lasting = stem.replace(LISTED_NOW_RE, '').replace(`\n${LIST_MISSING}`, '');
+  return { chatId, messageId, text: `${lasting}\n${OLDER}`, tries: 0 };
+};
+
+/** Whether something newly aimed came after `gapMs` with nothing newly aimed. */
+function waveAfter(items, lastAimed, gapMs) {
+  const fresh = lastAimed === null ? [] : items.filter((item) => item.at > lastAimed);
+  return fresh.length > 0 && Math.min(...fresh.map((item) => item.at)) - lastAimed > gapMs
+    ? Math.min(...fresh.map((item) => item.from))
+    : null;
+}
 
 /**
  * @param {object} deps
@@ -327,6 +350,7 @@ const retired = (chatId, messageId, stem) => ({ chatId, messageId, text: `${stem
  * @param {() => boolean} [deps.busy]  true while warnings are waiting to be sent
  * @param {boolean} [deps.watchTargets]  false: the attack is told from posts only
  * @param {number} [deps.gapMs]  quiet time after which something new at a chat rings again
+ * @param {number} [deps.retryMs]  how long a chat that refused a message is not sent the same again
  * @param {(state: object) => void} [deps.onState]  what to persist, when it changed
  */
 export function createAttackMessages({
@@ -340,6 +364,7 @@ export function createAttackMessages({
   busy = () => false,
   watchTargets = true,
   gapMs = 600_000,
+  retryMs = 60_000,
   minEditMs = 5_000,
   intervalMs = 3_000,
   initialState = null,
@@ -352,6 +377,8 @@ export function createAttackMessages({
   const chats = new Map(Object.entries(isObject(saved.chats) ? saved.chats : {})
     .map(([id, record]) => [id, restoredRecord(record, id)])
     .filter(([, record]) => record));
+  // The queue may have kept the message, or dropped it without a word.
+  for (const record of chats.values()) if (record.n > record.msgN) record.waitUntil = now() + TTL_MS;
   /** Older messages still to be pointed at their successor. */
   let retiring = (Array.isArray(saved.retiring) ? saved.retiring : [])
     .filter((item) => Number.isFinite(item?.messageId) && typeof item.text === 'string');
@@ -411,7 +438,7 @@ export function createAttackMessages({
       settled();
       if (result === 'dropped') forget(record.chatId);
       else if (result === 'expired' || result === 'failed') {
-        undo();
+        undo(result);
         save();
       }
     });
@@ -419,6 +446,7 @@ export function createAttackMessages({
 
   function announce(record, next, composed, silent) {
     record.told = next;
+    record.waitUntil = null;
     record.n += 1;
     const { n } = record;
     pending.add(record);
@@ -431,7 +459,11 @@ export function createAttackMessages({
         priority: silent ? PRIORITY.advisory : PRIORITY.target,
         meta: { kind: 'attack', attack: record.attack, step: next.step, n, stem: composed.stem, told: next },
       },
-      () => { if (latest()) record.told = { ...record.confirmed }; },
+      (result) => {
+        if (!latest()) return;
+        record.told = { ...record.confirmed };
+        record.failed = result === 'failed' ? { at: now(), told: next } : null;
+      },
       () => { if (latest()) pending.delete(record); },
     );
   }
@@ -451,7 +483,9 @@ export function createAttackMessages({
       if (record.messageId !== null && record.messageId !== messageId) {
         retiring.push(retired(record.chatId, record.messageId, record.stem));
       }
+      if (meta.n >= record.n) record.waitUntil = null;
       Object.assign(record, {
+        failed: null,
         messageId,
         msgN: meta.n,
         stem: meta.stem,
@@ -480,10 +514,18 @@ export function createAttackMessages({
     now: view.t,
   });
 
+  /** Gives up on a message from before a restart: what it told was not told. */
+  function settle(record, t) {
+    if (!record || record.waitUntil === null || t < record.waitUntil) return;
+    record.told = { ...record.confirmed };
+    record.waitUntil = null;
+  }
+
   /** The running attack: ring or not, and what the message should now say. */
   function follow({ chatId, regions }, view) {
     const { attack: current, geo, t } = view;
     let record = chats.get(String(chatId));
+    settle(record, t);
     const key = regions.map((region) => region.cacheKey).sort().join('|');
     const told = record?.told ?? nothingTold();
     const changed = Boolean(record) && record.regions !== key;
@@ -495,11 +537,9 @@ export function createAttackMessages({
     let newWave = false;
     if (changed) since = items.length ? waveStart(items, gapMs) : null;
     else if (items.length) {
-      const fresh = told.step === RANK.yours && told.lastAimed !== null
-        ? items.filter((item) => item.at > told.lastAimed)
-        : [];
-      newWave = fresh.length > 0 && Math.min(...fresh.map((item) => item.at)) - told.lastAimed > gapMs;
-      if (newWave) since = Math.min(...fresh.map((item) => item.from));
+      const wave = told.step === RANK.yours ? waveAfter(items, told.lastAimed, gapMs) : null;
+      newWave = wave !== null;
+      if (newWave) since = wave;
       else if (told.step < RANK.yours || since === null) since = waveStart(items, gapMs);
     }
 
@@ -515,7 +555,8 @@ export function createAttackMessages({
         lastAimed: lastAimed ?? told.lastAimed,
         oblasts: unique([...told.oblasts, ...oblasts]),
       };
-      record.confirmed = { ...record.told };
+      // A message still waited for has not confirmed any of it.
+      if (record.waitUntil === null) record.confirmed = { ...record.told };
     }
     const before = record?.told ?? told;
 
@@ -530,7 +571,13 @@ export function createAttackMessages({
       lastAimed: lastAimed === null ? before.lastAimed : Math.max(lastAimed, before.lastAimed ?? lastAimed),
       oblasts: newWave ? oblasts : unique([...before.oblasts, ...oblasts]),
     };
-    const announces = rings && getSettings(chatId)?.ballistic !== false;
+    // What the chat has just refused waits; anything more than that does not.
+    const refused = record?.failed;
+    const held = Boolean(refused) && t - refused.at < retryMs
+      && next.step <= refused.told.step
+      && waveAfter(items, refused.told.lastAimed, gapMs) === null
+      && oblasts.every((oblast) => refused.told.oblasts.includes(oblast));
+    const announces = rings && !held && getSettings(chatId)?.ballistic !== false;
     if (!record && !announces) return;
 
     const statuses = statusesFor(regions, view);
@@ -547,7 +594,7 @@ export function createAttackMessages({
     if (!rings && record.told.step === RANK.yours && step === 'yours') {
       record.told = { ...record.told, since, lastAimed: next.lastAimed };
     }
-    if (record.messageId === null || pending.has(record)) return;
+    if (record.messageId === null || pending.has(record) || record.waitUntil !== null) return;
     const composed = composeFor(record, regions, statuses, view, false);
     const body = withoutFooter(join(composed));
     if (body === record.body || t - record.editedAt < minEditMs) return;
@@ -557,6 +604,7 @@ export function createAttackMessages({
   /** The attack is over: the last edit, and a stand-down of its own where due. */
   function close({ chatId, regions }, view) {
     const record = chats.get(String(chatId));
+    settle(record, view.t);
     if (!record || (record.told.step === 0 && record.messageId === null)) return;
     const { reason } = view.attack.ended;
     const statuses = statusesFor(regions, view);
@@ -565,7 +613,7 @@ export function createAttackMessages({
       const composed = composeFor(record, regions, statuses, view, true);
       record.ending = join(composed);
       const waits = record.failedAt !== null && view.t - record.failedAt < minEditMs;
-      if (record.messageId !== null && !pending.has(record) && !waits) {
+      if (record.messageId !== null && !pending.has(record) && record.waitUntil === null && !waits) {
         view.jobs.push({
           record, messageId: record.messageId, text: record.ending,
           body: withoutFooter(record.ending), stem: composed.stem, closed: reason,
@@ -574,6 +622,9 @@ export function createAttackMessages({
     }
 
     if (reason !== 'over' || record.over === 'done' || record.told.step === 0) return;
+    // Whether this chat was told anything is not known yet.
+    if (record.waitUntil !== null) return;
+    if (record.overFailedAt !== null && view.t - record.overFailedAt < retryMs) return;
     // Decided once: a siren that stops later brings its own all-clear.
     const due = record.over === 'due' || getSettings(chatId)?.ballistic !== false;
     record.over = 'done';
@@ -586,7 +637,10 @@ export function createAttackMessages({
         priority: PRIORITY.event,
         meta: { kind: 'attack', attack: record.attack, step: record.told.step, over: true },
       },
-      () => { record.over = 'due'; },
+      (result) => {
+        record.over = 'due';
+        record.overFailedAt = result === 'failed' ? now() : null;
+      },
     );
   }
 
