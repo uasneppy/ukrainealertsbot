@@ -10,9 +10,9 @@
  *
  * Rules that keep this a notifier and not a firehose:
  *
- *  1. Never announce from stale data. If the stream isn't fresh the tick is
- *     skipped entirely — an "відбій" or a phantom missile from a dead socket is
- *     worse than silence, because people act on it.
+ *  1. Never announce from stale data. Without a snapshot to trust the tick is
+ *     skipped entirely — an "відбій" or a phantom missile from a source that has
+ *     stopped answering is worse than silence, because people act on it.
  *  2. Edge-triggered, and the first observation only seeds state. A restart must
  *     not re-blast "тривога" — or "ракета летить" — for things already in the
  *     sky when the bot came up.
@@ -39,7 +39,7 @@
  *     is missing neither removes what it held nor, coming back for the first
  *     time, makes it news.
  *
- * Dependencies are injected so the whole thing is testable without a socket.
+ * Dependencies are injected so the whole thing is testable without the network.
  */
 
 import { buildRegionStatus, fmtKyivTime, formatDistance, findOblastFeature } from './regionContext.js';
@@ -65,16 +65,16 @@ export const DEFAULT_CONFIRM_ON_MS = 0;
  */
 export const DEFAULT_CONFIRM_OFF_MS = 30_000;
 /**
- * Safety-net poll. The fast path is wake() — the stream nudges the watcher the
- * moment a threat changes — so this only has to catch changes the stream can't
- * signal (e.g. an alert flip the API shows but the socket missed). Kept short so
- * even that path is timely.
+ * Safety-net poll. The fast path is wake() — a poller that reads something new
+ * nudges the watcher — so this only has to catch what no new answer brings: a
+ * held all-clear coming due, a source gone missing. Kept short so even that is
+ * timely.
  */
 export const DEFAULT_INTERVAL_MS = 8_000;
 /**
  * wake() coalesces bursts: at most one triggered tick this often. Kept short
- * because a stream-backed tick is cheap (no network) — the point is only to
- * fold a flurry of upserts into one check.
+ * because a tick is cheap (the snapshot is read from memory) — the point is
+ * only to fold several answers arriving together into one check.
  */
 export const DEFAULT_MIN_TICK_GAP_MS = 1_500;
 
@@ -88,9 +88,9 @@ export const DEFAULT_MIN_TICK_GAP_MS = 1_500;
 export const DEFAULT_STALE_STATE_MS = 6 * 60 * 60 * 1000;
 
 /**
- * How long a vanished target id is remembered. NEPTUN answers alternate
- * between the stream and REST, and a track drops out of one read and back into
- * the next; a missile that wobbles out of the approach cone comes back into
+ * How long a vanished target id is remembered. A source can leave a track out
+ * of one answer and list it again in the next, and a missile that wobbles out
+ * of the approach cone comes back into
  * it. Forgetting the id at once made each of those a second "ракета
  * наближається" for the same missile.
  */
@@ -700,7 +700,7 @@ export function createAlertWatcher({
     } else if (LEVEL_RANK[seeded] < LEVEL_RANK[rememberedLevel]) {
       // Відбій (or red → yellow) while we were down. Even here it must
       // survive the confirmOffMs hold: the first read after boot is exactly
-      // when a flapping feed or a half-warm stream is most likely, and a
+      // when a flapping feed or a half-warm source is most likely, and a
       // premature all-clear is the costly mistake. Seed the old confirmed
       // state and let the normal hold logic announce it.
       state.confirmedLevel = rememberedLevel;
@@ -892,9 +892,9 @@ export function createAlertWatcher({
   }
 
   /**
-   * Nudge the watcher to check soon — called when the stream reports changed
-   * state. Coalesced to at most one triggered tick per minTickGapMs so a burst
-   * of upserts during a raid doesn't become a burst of REST fetches.
+   * Nudge the watcher to check soon — called when a source has something new.
+   * Coalesced to at most one triggered tick per minTickGapMs, so seven answers
+   * arriving together are one check and not seven.
    */
   function wake() {
     if (wakeTimer) return; // one already scheduled — it'll pick up the latest

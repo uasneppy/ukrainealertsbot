@@ -58,6 +58,10 @@ services:
       # `:?` makes `docker compose up` fail fast with a clear message if the
       # token is missing, instead of starting a container that crash-loops.
       - BOT_TOKEN=${BOT_TOKEN:?BOT_TOKEN is required — set it in .env or your shell}
+      # The two data sources. Without one the bot starts and says that data is
+      # unavailable (see .env.example for where to ask for them).
+      - KONTUR_API_KEY=${KONTUR_API_KEY:-}
+      - ALERTS_IN_UA_TOKEN=${ALERTS_IN_UA_TOKEN:-}
       - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-}
       - ANTHROPIC_MODEL=${ANTHROPIC_MODEL:-}
       - AI_CLASSIFY=${AI_CLASSIFY:-}
@@ -76,14 +80,11 @@ services:
       - TARGET_TTL_MS=${TARGET_TTL_MS:-}
       - QUIET_HOURS=${QUIET_HOURS:-}
       - OUTBOX_MAX_AGE_MS=${OUTBOX_MAX_AGE_MS:-}
-      # Nationwide events from the monitoring-channel feed (see .env.example).
+      # Nationwide events from the monitoring channels (see .env.example).
       - EVENT_CHANNELS=${EVENT_CHANNELS:-}
       - EVENT_POLL_MS=${EVENT_POLL_MS:-}
       - EVENT_COOLDOWN_MS=${EVENT_COOLDOWN_MS:-}
       - EVENT_UAV_COOLDOWN_MS=${EVENT_UAV_COOLDOWN_MS:-}
-      # Extra t.me channels for the night digest (see .env.example).
-      - EXTRA_CHANNELS=${EXTRA_CHANNELS:-}
-      - EXTRA_CHANNELS_POLL_MS=${EXTRA_CHANNELS_POLL_MS:-}
       # Optional watcher tuning — every env knob the code reads must be listed
       # here, or setting it in .env silently does nothing inside the container.
       - WATCHER_INTERVAL_MS=${WATCHER_INTERVAL_MS:-}
@@ -92,6 +93,7 @@ services:
       - DATA_LOST_MS=${DATA_LOST_MS:-}
       - BALLISTIC_ALERT_KM=${BALLISTIC_ALERT_KM:-}
       - BALLISTIC_NO_COURSE_KM=${BALLISTIC_NO_COURSE_KM:-}
+      - BALLISTIC_WAVE_GAP_MS=${BALLISTIC_WAVE_GAP_MS:-}
       - DRONE_ALERT_KM=${DRONE_ALERT_KM:-}
       - DRONE_QUIET_MS=${DRONE_QUIET_MS:-}
       # Off unless set (see .env.example): linking a target that changed id,
@@ -100,6 +102,21 @@ services:
       - LIVE_MESSAGES=${LIVE_MESSAGES:-}
       - RECORD_FILE=${RECORD_FILE:-}
       - RECORD_MAX_BYTES=${RECORD_MAX_BYTES:-}
+      # Rarely needed (see .env.example). PUPPETEER_EXECUTABLE_PATH is not here:
+      # an empty value would replace the one the image sets.
+      - CHROME_EXECUTABLE_PATH=${CHROME_EXECUTABLE_PATH:-}
+      - MAX_CONCURRENT_RENDERS=${MAX_CONCURRENT_RENDERS:-}
+      - THREAT_ICONS_DIR=${THREAT_ICONS_DIR:-}
+      - CITY_TILES_MAX_ZOOM=${CITY_TILES_MAX_ZOOM:-}
+      # Where state is kept; empty means /app/data, the volume below.
+      - SUBSCRIPTIONS_FILE=${SUBSCRIPTIONS_FILE:-}
+      - CHAT_SETTINGS_FILE=${CHAT_SETTINGS_FILE:-}
+      - ALERT_STATE_FILE=${ALERT_STATE_FILE:-}
+      - ATTACK_STATE_FILE=${ATTACK_STATE_FILE:-}
+      - EVENT_STATE_FILE=${EVENT_STATE_FILE:-}
+      - NIGHT_LOG_FILE=${NIGHT_LOG_FILE:-}
+      - HEARTBEAT_FILE=${HEARTBEAT_FILE:-}
+      - OUTBOX_FILE=${OUTBOX_FILE:-}
 
     volumes:
       # Region subscriptions. This one is not just an optimisation: without it

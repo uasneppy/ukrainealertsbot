@@ -114,6 +114,10 @@ describe('chat settings', () => {
 });
 
 describe('chat mode', () => {
+  it('promises «Максимальний» only what is still sent', () => {
+    expect(CHAT_MODES.find((m) => m.key === 'max').hint).toBe('те саме й цілі на курсі, що ще далеко');
+  });
+
   it('is standard unless the chat chose otherwise', () => {
     expect(DEFAULT_CHAT_MODE).toBe('standard');
     expect(CHAT_MODES.map((m) => m.key)).toEqual(['calm', 'standard', 'max']);

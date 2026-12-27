@@ -2,16 +2,15 @@
 // lets the sender withhold a warning, so it is answered as cautiously as the
 // data allows.
 //
-// The watcher reads two sources: the socket, first with the news, and the REST
-// snapshot, authoritative and a few seconds behind. Either can lack a target
-// the other has: the socket when it missed an upsert (its heartbeats keep it
-// looking fresh), REST while it lags. So absence from one of them proves
-// nothing. A target counts as gone only when an authoritative read lacks it,
-// that read came well after any source last listed it and after the warning
-// was queued, and nothing has listed it since.
+// Each read of the live snapshot lists what the sources had at that moment, and
+// can lack a target that is still coming: a source leaves a track out of one
+// answer and lists it again in the next, or an endpoint is missing altogether.
+// So one absence proves nothing. A target counts as gone only when an
+// authoritative read lacks it, that read came well after it was last listed and
+// after the warning was queued, and nothing has listed it since.
 //
-// The live snapshot is authoritative one list at a time: a read without an
-// endpoint says nothing about the targets that come from it.
+// A read is authoritative one list at a time: a read without an endpoint says
+// nothing about the targets that come from it.
 
 const DEFAULT_SETTLE_MS = 10_000;
 const DEFAULT_FORGET_MS = 10 * 60_000;
@@ -19,7 +18,8 @@ const DEFAULT_FORGET_MS = 10 * 60_000;
 /**
  * @param {object} [options]
  * @param {number} [options.settleMs]  how much later than the last listing an
- *   authoritative read must be before its silence counts (covers REST lag)
+ *   authoritative read must be before its silence counts (covers a track that
+ *   drops out of one answer and returns)
  * @param {number} [options.forgetMs]  how long an unlisted target is remembered
  * @param {() => number} [options.now]
  */
@@ -34,7 +34,7 @@ export function createTargetPresence({
   let missingThen = [];
 
   /**
-   * One read of a source: the ids it lists, whether it can prove an absence,
+   * One read of the sources: the ids it lists, whether it can prove an absence,
    * and if so which endpoints it could not read. `endpoints` goes with `ids`.
    */
   function observe({ ids = [], endpoints = [], at = now(), authoritative = false, missing = [] } = {}) {

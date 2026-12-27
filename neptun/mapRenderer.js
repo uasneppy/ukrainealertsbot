@@ -910,7 +910,7 @@ export async function _renderOnPage(payload) {
     + (drewApprox ? keyRow('<div class="key-q">≈</div>', 'Місце приблизне') : '')
     + (drewDest ? keyRow('<div class="key-ring"></div>', 'Куди прямує, не де є') : '')
     + (drewNoCourse ? keyRow('<div class="key-disc"></div>', 'Напрямок невідомий') : '')
-    + (drewGroup ? keyRow('<div class="key-n">×3</div>', 'Кілька цілей поруч') : '')
+    + (drewGroup ? keyRow('<div class="key-n">×3</div>', 'Кілька цілей') : '')
     + (visible.some((t) => t.stale) ? keyRow('<div class="key-dim"></div>', 'Давно без оновлень') : '');
 
   const section = (title, rows) => (rows ? '<div class="legend-sec"><div class="legend-sec-title mono">' + title + '</div>' + rows + '</div>' : '');

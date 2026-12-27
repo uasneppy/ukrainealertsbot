@@ -1,11 +1,11 @@
 /**
- * What the bot saw tonight. NEPTUN has no history — its threat feed is "what
- * is in the air now" and its channel feed holds ten minutes — so a question
+ * What the bot saw tonight. The sources keep no history — Kontur lists what is
+ * in the air now and a channel preview holds one page of posts — so a question
  * like "what flew over Kyiv tonight, and how many" can only be answered from
  * what the bot itself remembered as it went past.
  *
  * Two things are kept:
- *   • tracks — every NEPTUN track id with its type, the largest `count` the
+ *   • tracks — every target id with its type, the largest `count` the
  *     feed gave it, and a thinned trail of positions, so a region can later
  *     ask "did this ever pass over me";
  *   • messages — every monitoring-channel post, with the regions it mentions
@@ -13,7 +13,7 @@
  *     would be the expensive part).
  *
  * Persisted to the data volume, debounced: a restart at 03:00 must not forget
- * the night, but rewriting a few megabytes on every upsert would be silly.
+ * the night, but rewriting a few megabytes on every change would be silly.
  */
 
 import fs from 'fs/promises';
@@ -139,7 +139,7 @@ export function createNightLog({
   }
 
   return {
-    /** Records the current NEPTUN threat list; safe to call on every upsert. */
+    /** Records the current threat list; safe to call on every change. */
     recordThreats(threats = [], at = now()) {
       let changed = false;
       for (const t of threats) {

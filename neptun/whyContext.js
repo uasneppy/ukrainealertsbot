@@ -159,10 +159,10 @@ export function postsFingerprint(posts = []) {
 /**
  * Without the model the same facts still answer the question: the live-data
  * block the caller already has, then the fresh posts with their times —
- * never undated ones. `neptunHtml` must already be Telegram HTML.
+ * never undated ones. `liveHtml` must already be Telegram HTML.
  */
-export function formatWhyFallback({ neptunHtml, posts = [], now = Date.now(), maxPosts = 6 }) {
-  const parts = [neptunHtml];
+export function formatWhyFallback({ liveHtml, posts = [], now = Date.now(), maxPosts = 6 }) {
+  const parts = [liveHtml];
   if (posts.length) {
     const lines = posts.slice(0, maxPosts).map((p) => {
       const text = p.text.replace(/\s+/g, ' ').trim();

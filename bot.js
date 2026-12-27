@@ -241,7 +241,7 @@ const mapFrames = createFrameCache({
   reuseMs: MAP_REUSE_MS,
 });
 
-async function getLiveNeptunMap() {
+async function getLiveMap() {
   const [snap, geo] = await Promise.all([getMapData(), getGeoData()]);
   const { threats, alerts } = snap;
   const fp = dataFingerprint(snap);
@@ -312,7 +312,7 @@ async function getLiveAnalysis() {
 /** The same facts without the model: the summary, then the fresh posts. */
 async function buildWhyFallbackText() {
   const { threats, alerts, posts, now, data } = await getWhyInputs();
-  return `${formatWhyFallback({ neptunHtml: buildNationalReport({ threats, alerts, data }), posts, now })}\n\n${i('⚠️ AI-аналіз тимчасово недоступний — вище живі дані КОНТУР і свіжі повідомлення.')}`;
+  return `${formatWhyFallback({ liveHtml: buildNationalReport({ threats, alerts, data }), posts, now })}\n\n${i('⚠️ AI-аналіз тимчасово недоступний — вище живі дані КОНТУР і свіжі повідомлення.')}`;
 }
 
 // ── Region-scoped queries ─────────────────────────────────────────────────────
@@ -501,7 +501,7 @@ async function sendRegionWhy(botInstance, chatId, region, userQuery) {
     // No ANTHROPIC_API_KEY or an API error — the live report and the fresh
     // posts still answer the question factually.
     console.error('Region AI analysis failed, sending the live report:', error?.message ?? error);
-    text = `${formatWhyFallback({ neptunHtml: formatRegionReport(status, { html: true, data }), posts, now })}\n\n${i('⚠️ AI-аналіз тимчасово недоступний — вище живі дані КОНТУР і свіжі повідомлення.')}`;
+    text = `${formatWhyFallback({ liveHtml: formatRegionReport(status, { html: true, data }), posts, now })}\n\n${i('⚠️ AI-аналіз тимчасово недоступний — вище живі дані КОНТУР і свіжі повідомлення.')}`;
   }
   setCacheEntry(regionWhyCache, region.cacheKey, { text, fp, takenAt: Date.now() });
   await botInstance.sendMessage(chatId, text, htmlOpts());
@@ -1145,7 +1145,7 @@ if (token && !isTestEnv) {
       eventWatcher.tick().catch((err) => console.error('[startup] Event seed failed:', err?.message ?? err));
     },
     warmUp: () => {
-      getLiveNeptunMap().catch((err) =>
+      getLiveMap().catch((err) =>
         console.error('[startup] Map warm-up failed:', err?.message ?? err)
       );
       getLiveAnalysis().catch((err) =>
@@ -1310,7 +1310,7 @@ if (token && !isTestEnv) {
     if (kind === 'national-map') {
       out.sendChatAction(chatId, 'upload_photo').catch(() => {});
       try {
-        const { buffer, caption } = await getLiveNeptunMap();
+        const { buffer, caption } = await getLiveMap();
         if (buffer) {
           await out.sendPhoto(chatId, buffer, {
             caption: caption ?? undefined,
@@ -1702,7 +1702,7 @@ if (token && !isTestEnv) {
           const fp = dataFingerprint(snap);
           ({ buffer, caption } = await renderRegionFrame(region, { threats, alerts, geo, fp, stamp: dataStamp(snap) }));
         } else {
-          ({ buffer, caption } = await getLiveNeptunMap());
+          ({ buffer, caption } = await getLiveMap());
         }
         const markup = region ? regionMarkup(chatId, region) : mapKeyboard({});
 

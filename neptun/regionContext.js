@@ -738,7 +738,7 @@ const statusBlocks = (status, { maxIn = 8, maxNear = 5, maxArea = 3, short = fal
  */
 export const footerLine = (date, f = PLAIN, data = null) => {
   if (data?.known) {
-    return f.i([`${data.lag ? '⚠️' : '🕐'} Дані на ${data.time} за Києвом`, data.lag, DATA_CREDIT].filter(Boolean).join(' · '));
+    return f.i([`${data.lag ? '⚠️' : '🕐'} Станом на ${data.time} за Києвом`, data.lag, DATA_CREDIT].filter(Boolean).join(' · '));
   }
   const timeStr = date.toLocaleTimeString('uk-UA', {
     hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Kyiv',

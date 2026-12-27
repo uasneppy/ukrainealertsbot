@@ -55,6 +55,11 @@ const legendRow = (page, name) => (new RegExp(`<span>${name}</span><span class="
 const legendTotal = (page) => (/<span>Загрози<\/span><span>(\d+)<\/span>/.exec(page.html) || [])[1];
 
 describe('national map', () => {
+  it('explains the group badge without claiming the targets are near each other', async () => {
+    const { page } = await draw({ threats: [{ id: 'g', type: 'uav', title: 'БпЛА', lat: 50.6, lon: 31.2, count: 5 }] });
+    expect(page.html).toMatch(/<span>Кілька цілей<\/span>/);
+  });
+
   const threats = [
     { id: 'a', type: 'uav', title: 'БпЛА', lat: 50.6, lon: 31.2, heading: 250, count: 5, trail: [{ lat: 50.7, lon: 31.6 }] },
     { id: 'b', type: 'missile', title: 'Крилата ракета', lat: 49.0, lon: 33.0, heading: 300, uncertaintyKm: 40 },

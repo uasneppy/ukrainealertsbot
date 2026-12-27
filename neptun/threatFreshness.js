@@ -1,33 +1,29 @@
 /**
  * How old a threat may be and still be shown as "now".
  *
- * NEPTUN keeps a track in its /threats list until its sources go quiet for a
- * while, and its own map handles that on the client: the SDK fades a track
- * whose `updatedAt` is older than STALE_AFTER_SECONDS (7 min) and only flies it
- * forward for a type-dependent horizon (a ballistic for 1.5 min, a Shahed for
- * 12). The bot used to take the list as-is, so a ballistic missile that hit
- * or was shot down twenty minutes ago still sat on the map, still counted as
- * "у регіоні", still filled the caption — "it shows threats that are no
- * longer there".
+ * A source can go on listing a target long after anything was last said of it:
+ * Kontur moves one by its own estimate while the time of the report stays the
+ * same. Taken as it is, the list keeps a missile that hit or was shot down
+ * twenty minutes ago on the map, in "у регіоні" and in the caption — "it shows
+ * threats that are no longer there".
  *
- * So every live read goes through here (sources/liveSnapshot.js): a track NEPTUN marks
+ * So every live read goes through here (sources/liveSnapshot.js): a track marked
  * resolved, or one silent for longer than its type can plausibly stay in the
  * air unreported, is dropped; one that is merely quiet is kept but flagged
  * `stale`, which the map draws faded and the text marks with its age.
  *
  * The windows are per type because the physics are: a ballistic missile is in
- * the air for minutes, a Shahed for hours, and channels report the slow ones
- * far less often. They are deliberately longer than NEPTUN's fly horizon —
- * hiding a threat that is still inbound is a far worse failure than showing
- * one a few minutes too long.
+ * the air for minutes, a Shahed for hours, and the slow ones are reported far
+ * less often. They are deliberately generous — hiding a threat that is still
+ * inbound is a far worse failure than showing one a few minutes too long.
  */
 
 const MIN = 60_000;
 
 /**
  * staleMs — quiet for this long: still shown, but faded and with its age.
- * dropMs  — quiet for this long: gone. Past this NEPTUN's own map no longer
- *           moves it either, and no source has said anything about it.
+ * dropMs  — quiet for this long: gone. No source has said anything about it,
+ *           and nothing of its type stays up that long unreported.
  */
 export const FRESHNESS_BY_TYPE = {
   ballistic: { staleMs: 3 * MIN, dropMs: 8 * MIN },
@@ -82,7 +78,7 @@ export function threatFreshness(threat, now = Date.now(), seenAtMs) {
  * A clock for tracks that carry none.
  *
  * A track without `updatedAt`/`confirmedAt` could not be aged, so it was live
- * until NEPTUN itself removed it — the one kind of target the "already gone"
+ * until its source removed it — the one kind of target the "already gone"
  * rule above never reached. It is aged instead from the moment the bot first
  * saw it *as it is now*: any change to it (position, course, status, count,
  * wording) is a source saying something, and starts the clock again. So a

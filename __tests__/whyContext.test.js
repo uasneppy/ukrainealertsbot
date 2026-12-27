@@ -86,13 +86,13 @@ describe('describeNationalSituation', () => {
 
 describe('formatWhyFallback', () => {
   it('adds fresh posts with times and escapes them', () => {
-    const html = formatWhyFallback({ neptunHtml: '<b>NEPTUN</b>', posts: [post(3, 'БпЛА <на> Київ')], now: NOW });
-    expect(html).toContain('<b>NEPTUN</b>');
+    const html = formatWhyFallback({ liveHtml: '<b>Зараз</b>', posts: [post(3, 'БпЛА <на> Київ')], now: NOW });
+    expect(html).toContain('<b>Зараз</b>');
     expect(html).toContain('<b>22:57</b> БпЛА &lt;на&gt; Київ');
   });
 
   it('says there were no fresh posts rather than showing old ones', () => {
-    const html = formatWhyFallback({ neptunHtml: 'x', posts: [], now: NOW });
+    const html = formatWhyFallback({ liveHtml: 'x', posts: [], now: NOW });
     expect(html).toContain('Нових повідомлень Повітряних сил за останні 45 хв немає.');
   });
 });

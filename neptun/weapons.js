@@ -1,7 +1,7 @@
 /**
  * Which missile a track is, when the feed or its sources say so.
  *
- * NEPTUN has one type for everything with wings and an engine: a subsonic
+ * `missile` is one type for everything with wings and an engine: a subsonic
  * Х-101 and a «Циркон» nine times faster are both `missile`. At one speed for
  * all of them a «Циркон» three minutes out was «підліт ≈ 24 хв» — an invitation
  * to finish the tea. The name settles it, and people want the name anyway.
@@ -12,7 +12,7 @@
 /**
  * Speeds in km/h over the ground, rounded; the faster end where a missile
  * speeds up on the way in — a time that is too short is the safe mistake.
- * `subtype` values are NEPTUN's own; the pattern reads titles and post text.
+ * `subtype` values are the ones sources/konturThreats.js sets; the pattern reads titles and post text.
  */
 const WEAPONS = [
   { key: 'kh101', name: 'Х-101', speedKmh: 800, re: /х-?101/u },

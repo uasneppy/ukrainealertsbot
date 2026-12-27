@@ -443,7 +443,7 @@ describe('national caption — time of the data', () => {
       date: new Date('2026-12-18T00:20:00Z'),
       data: { known: true, time: '02:14', lag: 'затримка 3 хв' },
     }));
-    expect(text).toContain('⚠️ Дані на 02:14 за Києвом · затримка 3 хв · Дані: КОНТУР · alerts.in.ua');
+    expect(text).toContain('⚠️ Станом на 02:14 за Києвом · затримка 3 хв · Дані: КОНТУР · alerts.in.ua');
     expect(text).not.toContain('02:20');
   });
 

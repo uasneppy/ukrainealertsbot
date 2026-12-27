@@ -2,9 +2,9 @@
  * Turns a monitoring-channel message into nationwide threat events.
  *
  * "Strategic aviation took off", "Kalibr carriers put to sea", "MiG-31K in the
- * air" and "≈30 Shaheds launched" are not on the NEPTUN threat map — they are
- * sentences in the Air Force channel and the intelligence channels NEPTUN
- * aggregates (/api/v1/messages). This module is the only place that reads
+ * air" and "≈30 Shaheds launched" are not targets on a map — they are
+ * sentences in the Air Force channel and the monitoring channels the bot reads
+ * (sources/channelFeed.js). This module is the only place that reads
  * those sentences, and it is pure so every phrasing that ever fooled it can be
  * pinned in a test.
  *

@@ -106,9 +106,9 @@ export function createEventFanout({
       if (!reached.has(String(chatId))) continue;
       for (const key of toldKeys(chatId, event.kind, ownRegions(event, regions))) told.set(key, t);
     }
-    // What was called off is news when it comes back, also from the map: a
-    // NEPTUN risk over the city twelve minutes later used to find the old
-    // warning still "just said" and stay silent.
+    // What was called off is news when it comes back, also by another route: a
+    // risk over the city twelve minutes later used to find the old warning
+    // still "just said" and stay silent.
     if (CLOSES[event.kind]) chatNotifier.reset(CLOSES[event.kind]);
   }
 

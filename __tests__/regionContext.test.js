@@ -324,13 +324,13 @@ describe('data time in reports and captions (D1, D2)', () => {
 
   it('gives the caption the time of the data, not of the render', () => {
     const caption = buildFocusCaption(calm(), new Date('2026-12-18T00:20:00Z'), { data: fresh });
-    expect(caption).toContain('🕐 Дані на 02:14 за Києвом · Дані: КОНТУР · alerts.in.ua');
+    expect(caption).toContain('🕐 Станом на 02:14 за Києвом · Дані: КОНТУР · alerts.in.ua');
     expect(caption).not.toContain('02:20');
   });
 
   it('warns in the caption when the data is late', () => {
     const caption = buildFocusCaption(calm(), new Date('2026-12-18T00:20:00Z'), { data: late });
-    expect(caption).toContain('⚠️ Дані на 02:14 за Києвом · затримка 3 хв · Дані: КОНТУР · alerts.in.ua');
+    expect(caption).toContain('⚠️ Станом на 02:14 за Києвом · затримка 3 хв · Дані: КОНТУР · alerts.in.ua');
   });
 
   it('a late "nothing seen" says how late right on the line people act on', () => {

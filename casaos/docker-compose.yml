@@ -49,13 +49,63 @@ services:
     environment:
       # REQUIRED — the bot exits immediately without it. Get one from @BotFather.
       - BOT_TOKEN=
+      # NEEDED — targets and launches. Ask at https://kontur.systems/api; its
+      # page allows public bots only on a paid plan. Without it the bot says the
+      # data about targets is unavailable.
+      - KONTUR_API_KEY=
+      # NEEDED — the sirens. Ask at https://alerts.in.ua. Without it the bot says
+      # the alert state is unknown.
+      - ALERTS_IN_UA_TOKEN=
       # OPTIONAL — enables the "чому тривога" AI analysis. Leave blank to run
-      # without it; the bot still answers with live NEPTUN data.
+      # without it; the bot still answers with the live data.
       - ANTHROPIC_API_KEY=
       # OPTIONAL — a free Stadia Maps key adds streets under the markers on the
       # city map. Leave blank for the self-contained boundary map.
       - STADIA_API_KEY=
       - TZ=Europe/Kyiv
+      # OPTIONAL tuning, described in .env.example in the repository. Leave blank
+      # for the defaults.
+      - ANTHROPIC_MODEL=
+      - AI_CLASSIFY=
+      - AI_CLASSIFY_MODEL=
+      - AI_CLASSIFY_TIMEOUT_MS=
+      - CITY_TILES_URL=
+      - CITY_TILES_ATTRIBUTION=
+      - CITY_TILES_MAX_ZOOM=
+      - LIVE_ALERT_TYPES=
+      - LIVE_ALERT_KM=
+      - BALLISTIC_ALERT_KM=
+      - BALLISTIC_NO_COURSE_KM=
+      - BALLISTIC_WAVE_GAP_MS=
+      - DRONE_ALERT_KM=
+      - DRONE_QUIET_MS=
+      - KAB_OBLAST_QUIET_MS=
+      - TARGET_TTL_MS=
+      - QUIET_HOURS=
+      - WATCHER_INTERVAL_MS=
+      - CONFIRM_OFF_MS=
+      - CONFIRM_OFF_THREAT_MS=
+      - DATA_LOST_MS=
+      - OUTBOX_MAX_AGE_MS=
+      - TRACK_LINKING=
+      - LIVE_MESSAGES=
+      - RECORD_FILE=
+      - RECORD_MAX_BYTES=
+      - EVENT_CHANNELS=
+      - EVENT_POLL_MS=
+      - EVENT_COOLDOWN_MS=
+      - EVENT_UAV_COOLDOWN_MS=
+      - CHROME_EXECUTABLE_PATH=
+      - MAX_CONCURRENT_RENDERS=
+      - THREAT_ICONS_DIR=
+      - SUBSCRIPTIONS_FILE=
+      - CHAT_SETTINGS_FILE=
+      - ALERT_STATE_FILE=
+      - ATTACK_STATE_FILE=
+      - EVENT_STATE_FILE=
+      - NIGHT_LOG_FILE=
+      - HEARTBEAT_FILE=
+      - OUTBOX_FILE=
 
     volumes:
       - subscriptions:/app/data
@@ -66,6 +116,14 @@ services:
           description:
             en_us: "Telegram bot token from @BotFather. Required — the bot won't start without it."
             uk_ua: "Токен Telegram-бота від @BotFather. Обов'язковий — без нього бот не запуститься."
+        - container: KONTUR_API_KEY
+          description:
+            en_us: "Kontur API key (kontur.systems/api). Needed for targets; public bots need a paid plan."
+            uk_ua: "Ключ API КОНТУР (kontur.systems/api). Потрібен для цілей; публічним ботам — лише платний доступ."
+        - container: ALERTS_IN_UA_TOKEN
+          description:
+            en_us: "alerts.in.ua API token. Needed for the air-raid sirens."
+            uk_ua: "Токен API alerts.in.ua. Потрібен для тривог і відбоїв."
         - container: ANTHROPIC_API_KEY
           description:
             en_us: "Anthropic (Claude) API key. Optional — enables AI explanations; leave blank to run without."
@@ -102,13 +160,13 @@ x-casaos:
     uk_ua: Живі карти й сповіщення про повітряні тривоги в Україні, у Telegram.
   description:
     en_us: >-
-      A Telegram bot that renders live air-raid threat maps for Ukraine from the
-      NEPTUN feed, answers region-scoped questions ("тривога в києві"), and
-      pushes alert / all-clear notifications to subscribed chats. This is a
+      A Telegram bot that renders live air-raid threat maps for Ukraine from
+      Kontur and alerts.in.ua, answers region-scoped questions ("тривога в
+      києві"), and pushes alert / all-clear notifications to subscribed chats. This is a
       polling worker — it exposes no web UI and no inbound port.
     uk_ua: >-
       Telegram-бот, що будує живі карти повітряних загроз в Україні з даних
-      NEPTUN, відповідає на запити по регіонах («тривога в києві») і надсилає
+      КОНТУР та alerts.in.ua, відповідає на запити по регіонах («тривога в києві») і надсилає
       сповіщення про тривогу та відбій у підписані чати. Це polling-воркер —
       без веб-інтерфейсу та без вхідного порту.
   # 256×256 PNG. Add casaos/icon.png to the repo (see casaos/README.md) — until
