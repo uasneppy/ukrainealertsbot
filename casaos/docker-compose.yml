@@ -58,7 +58,6 @@ services:
       - TZ=Europe/Kyiv
 
     volumes:
-      - geo-cache:/app/neptun/geo
       - subscriptions:/app/data
 
     x-casaos:
@@ -84,13 +83,8 @@ services:
           description:
             en_us: "User subscriptions and alert state. Do NOT delete — losing it silently drops everyone's subscriptions."
             uk_ua: "Підписки користувачів і стан тривог. НЕ видаляйте — втрата тихо скидає всі підписки."
-        - container: /app/neptun/geo
-          description:
-            en_us: "Cached map boundaries. Safe to delete; re-downloaded on next start."
-            uk_ua: "Кеш меж карти. Можна видаляти; завантажиться знову при старті."
 
 volumes:
-  geo-cache:
   subscriptions:
 
 x-casaos:

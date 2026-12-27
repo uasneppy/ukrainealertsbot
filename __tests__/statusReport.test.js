@@ -14,7 +14,6 @@ const base = {
   streamAgeMs: 4_000,
   apiOk: true,
   apiLatencyMs: 280,
-  geoAgeMs: 3_600_000,
   ai: { configured: true, lastOkAt: NOW - 60_000, lastFailAt: 0, failures: 0, calls: 5 },
   renderQueue: { active: 0, queued: 0, limit: 2 },
   subscriptions: 2,
@@ -42,14 +41,6 @@ describe('formatStatusReport', () => {
 
     expect(text).toContain('🔴 NEPTUN API');
     expect(text).toContain('ECONNREFUSED');
-  });
-
-  it('reports missing boundary files instead of "Infinity год тому"', () => {
-    // geoCacheAgeMs() returns Infinity when any file is absent.
-    const text = formatStatusReport({ ...base, geoAgeMs: Infinity });
-
-    expect(text).toContain('🔴 Кеш меж: файли відсутні');
-    expect(text).not.toContain('Infinity');
   });
 
   it('says plainly when the AI has never once succeeded', () => {

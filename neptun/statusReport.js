@@ -32,7 +32,6 @@ const ago = (timestamp, now) => {
  * @param {boolean} [facts.streamAwaitingSnapshot] reconnected, full snapshot not in yet
  * @param {number|null} [facts.clockSkewMs] our clock minus NEPTUN's (feedClock.js)
  * @param {number|null} [facts.apiDataAgeMs] age of the API snapshot by its serverTime
- * @param {number}  facts.geoAgeMs
  * @param {object}  facts.ai            from getAiHealth()
  * @param {object}  facts.renderQueue   from renderQueueStats()
  * @param {number}  facts.subscriptions subscriptions for the asking chat
@@ -132,13 +131,6 @@ export function formatStatusReport(facts = {}) {
 
   const q = facts.renderQueue ?? {};
   lines.push(`🖼 Рендер: ${q.active ?? 0}/${q.limit ?? '?'} активних, у черзі ${q.queued ?? 0}`);
-  // geoCacheAgeMs() reports Infinity when any boundary file is missing —
-  // "оновлено Infinity год тому" is not a status line.
-  lines.push(
-    Number.isFinite(facts.geoAgeMs)
-      ? `🗺 Кеш меж: оновлено ${ago(now - facts.geoAgeMs, now)}`
-      : '🔴 Кеш меж: файли відсутні'
-  );
   // The event feed fails the same silent way as everything else: a dead
   // endpoint just means no take-offs are ever announced.
   if (facts.eventFeed === null) {

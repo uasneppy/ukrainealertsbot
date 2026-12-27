@@ -36,7 +36,7 @@ import { describeDataTime } from './neptun/mapScene.js';
 import { fetchSnapshot, fetchChannelMessages, fetchChannelSources } from './neptun/neptunApi.js';
 import { createChannelDirectory } from './neptun/channelIdentity.js';
 import { startStream, stopStream, getState, hasSnapshot, awaitingSnapshot, streamAgeMs, onUpdate as onStreamUpdate } from './neptun/neptunStream.js';
-import { getGeoData, geoCacheAgeMs } from './neptun/fetchGeo.js';
+import { getGeoData } from './neptun/fetchGeo.js';
 import {
   loadSubscriptions,
   flushSubscriptions,
@@ -1503,7 +1503,6 @@ if (token && !isTestEnv) {
         apiLatencyMs,
         apiDataAgeMs,
         apiError,
-        geoAgeMs: await geoCacheAgeMs(),
         ai: getAiHealth(),
         renderQueue: renderQueueStats(),
         subscriptions: listSubscriptions(chatId).length,

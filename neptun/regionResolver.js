@@ -97,7 +97,9 @@ const CITY_DEFS = [
   { name: 'Кривий Ріг', lat: 47.9105, lon: 33.3918, radiusKm: 45, oblastGeoKey: 'дніпропетровська', raionKey: 'криворізький', prefixes: ['кривий ріг', 'кривому роз', 'кривого рог', 'криворіж', 'кривой рог'] },
   { name: 'Кременчук', lat: 49.067, lon: 33.4204, radiusKm: 45, oblastGeoKey: 'полтавська', raionKey: 'кременчуцький', prefixes: ['кременчук', 'кременчуц', 'кременчуг'] },
   { name: 'Біла Церква', lat: 49.7956, lon: 30.131, radiusKm: 45, oblastGeoKey: 'київська', raionKey: 'білоцерківський', prefixes: ['біла церк', 'білій церк', 'білоцерків', 'белая церк'] },
-  { name: 'Севастополь', minor: true, lat: 44.6166, lon: 33.5254, radiusKm: 45, oblastGeoKey: 'севастополь', raionKey: null, alertKey: 'севастополь', prefixes: ['севастопол'] },
+  // Ushakov square rather than the quay: a point on the shore falls into the bay
+  // once the coastline is simplified.
+  { name: 'Севастополь', minor: true, lat: 44.6054, lon: 33.5221, radiusKm: 45, oblastGeoKey: 'севастополь', raionKey: null, alertKey: 'севастополь', prefixes: ['севастопол'] },
   { name: 'Сімферополь', minor: true, lat: 44.9521, lon: 34.1024, radiusKm: 45, oblastGeoKey: 'автономна республіка крим', raionKey: 'сімферопольський', prefixes: ['сімферопол', 'симферопол'] },
   // ── Not oblast centres ──
   // Prefixes here are longer than they need to be where a shorter one would
@@ -141,8 +143,7 @@ const CITY_DEFS = [
   { name: 'Ковель', minor: true, lat: 51.2152, lon: 24.7085, radiusKm: 40, oblastGeoKey: 'волинська', raionKey: 'ковельський', prefixes: ['ковел', 'ковельськ'] },
   { name: 'Коростень', minor: true, lat: 50.95, lon: 28.6386, radiusKm: 40, oblastGeoKey: 'житомирська', raionKey: 'коростенський', prefixes: ['коростен', 'коростенськ'] },
   { name: 'Бердичів', minor: true, lat: 49.8992, lon: 28.6024, radiusKm: 35, oblastGeoKey: 'житомирська', raionKey: 'бердичівський', prefixes: ['бердич', 'бердичівськ'] },
-  // The feed still calls the raion by the city's old name.
-  { name: 'Звягель', minor: true, lat: 50.5833, lon: 27.6333, radiusKm: 40, oblastGeoKey: 'житомирська', raionKey: 'новоград-волинський', prefixes: ['звягел', 'звягельськ', 'новоград-волинськ'] },
+  { name: 'Звягель', minor: true, lat: 50.5833, lon: 27.6333, radiusKm: 40, oblastGeoKey: 'житомирська', raionKey: 'звягельський', prefixes: ['звягел', 'звягельськ', 'новоград-волинськ'] },
   { name: 'Вознесенськ', minor: true, lat: 47.5679, lon: 31.3336, radiusKm: 35, oblastGeoKey: 'миколаївська', raionKey: 'вознесенський', prefixes: ['вознесенськ'] },
   { name: 'Первомайськ', minor: true, lat: 48.0443, lon: 30.8507, radiusKm: 35, oblastGeoKey: 'миколаївська', raionKey: 'первомайський', prefixes: ['первомайськ'] },
   { name: 'Південноукраїнськ', minor: true, lat: 47.8217, lon: 31.175, radiusKm: 35, oblastGeoKey: 'миколаївська', raionKey: 'вознесенський', prefixes: ['південноукраїнськ', 'южноукраїнськ'] },

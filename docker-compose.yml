@@ -103,8 +103,6 @@ services:
       - RECORD_MAX_BYTES=${RECORD_MAX_BYTES:-}
 
     volumes:
-      # Persist the GeoJSON cache so boundaries aren't re-downloaded on restart.
-      - geo-cache:/app/neptun/geo
       # Region subscriptions. This one is not just an optimisation: without it
       # every `docker compose up` silently drops everyone's subscriptions, and
       # nobody finds out until an alert they were waiting for never arrives.
@@ -115,5 +113,4 @@ services:
       - ./icons:/app/icons:ro
 
 volumes:
-  geo-cache:
   subscriptions:
