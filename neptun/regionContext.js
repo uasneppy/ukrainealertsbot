@@ -206,6 +206,10 @@ const describeThreat = (t, { distanceKm, direction, directionShort, inRegion, be
   return {
     id: t?.id,
     type,
+    // Which list of the source it came from, so a gap in that list is not read
+    // as the target having gone. Not the type: «Бандероль» is a missile that
+    // arrives with the drones.
+    ...(t?.endpoint ? { endpoint: t.endpoint } : {}),
     // «Х-101», with its speed, when the feed or its sources name the missile.
     weapon,
     motion: t?.motion ?? null,

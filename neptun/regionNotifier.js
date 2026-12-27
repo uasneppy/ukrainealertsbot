@@ -11,7 +11,7 @@
  *     news (`ttlMs`) and how urgent it is, so the sender can drop or withhold
  *     it honestly instead of delivering the past,
  *   • drone pushes go only to chats that asked for them,
- *   • a data outage is one message per chat, naming that chat's regions.
+ *   • an outage of a source is one message per chat, naming that chat's regions.
  */
 
 import {
@@ -21,6 +21,7 @@ import {
   formatDroneNotification,
   formatDataNotification,
 } from './alertWatcher.js';
+import { sirenLine } from './sourceNotes.js';
 import { eventsForMode, ttlForEvents, urgencyForEvents } from './notifyPolicy.js';
 import { PRIORITY } from '../telegramSender.js';
 
@@ -59,6 +60,8 @@ export function createRegionNotifier({ chatNotifier, targetDedupe, getMode, rout
   // Shared by missiles and drones: per-chat content, queued with what it
   // claims, and un-told again if it never arrived.
   function deliverTargets({ event, category, events, heldKab = 0, optIn = false, format, urgency = null, byMode = true }) {
+    // Carried with the message so that an edit can replace the line (liveMessages.js).
+    const siren = event.status ? sirenLine({ statuses: [event.status] }) : '';
     chatNotifier.deliver({
       category,
       optIn,
@@ -79,7 +82,7 @@ export function createRegionNotifier({ chatNotifier, targetDedupe, getMode, rout
             ttlMs: ttlForEvents(fresh.length ? fresh : [{ threat: { type: 'kab' } }], targetTtlMs),
             // `live: false`: the watcher's live picture lists missiles only, so
             // a drone warning has nothing to be kept current from.
-            meta: { kind: 'threat', region: event.region.cacheKey, ids: idsOf(fresh), ...(optIn ? { live: false } : {}) },
+            meta: { kind: 'threat', region: event.region.cacheKey, ids: idsOf(fresh), ...(siren ? { siren } : {}), ...(optIn ? { live: false } : {}) },
           },
           // "Told" means delivered (expired, failed and withheld are not).
           onSettled: (result) => {
@@ -122,7 +125,7 @@ export function createRegionNotifier({ chatNotifier, targetDedupe, getMode, rout
       category: 'drones',
       optIn: true,
       events: event.events ?? [],
-      format: ({ region, events }) => formatDroneNotification({ region, events }),
+      format: ({ region, events, status }) => formatDroneNotification({ region, events, status }),
       urgency: DRONE_URGENCY,
       // Asking for drone pushes is its own choice; the mode is about missiles.
       byMode: false,
@@ -166,17 +169,20 @@ export function createRegionNotifier({ chatNotifier, targetDedupe, getMode, rout
         byChat.get(id).push(region);
       }
     }
+    const { source, missing, state } = event;
+    // Lost sirens matter to whoever wants the alert; lost targets to whoever
+    // relies on target data, and to none that wants only the official alert.
+    const relies = (settings) => (source === 'alerts'
+      ? settings?.alert !== false
+      : settings?.targets !== false || settings?.ballistic !== false || settings?.drones === true);
     for (const [chatId, regions] of byChat) {
       chatNotifier.deliver({
-        // No single category owns this: it matters to any chat that relies on
-        // target data, and to none that wants only the official alert.
+        // No single category owns this.
         category: [],
         text: '',
         chatIds: [chatId],
         render: (_id, settings) =>
-          settings?.targets !== false || settings?.ballistic !== false || settings?.drones === true
-            ? formatDataNotification({ state: event.state, regions })
-            : null,
+          relies(settings) ? formatDataNotification({ source, missing, state, regions }) : null,
         sendOpts: {
           priority: PRIORITY.alert,
           ttlMs: event.state === 'restored' ? DATA_RESTORED_TTL_MS : DATA_LOST_TTL_MS,

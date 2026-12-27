@@ -18,6 +18,8 @@
  *     queued, and stopped for as long as Telegram asks after a 429.
  *   - "Gone" is what the data says — the feed stopped listing the target —
  *     never "shot down", and the closing line says it is not an all-clear.
+ *   - The siren line of the warning is replaced at every edit: kept as sent, it
+ *     would say «не оголошена» long after the siren went on.
  *   - A chat's board lists only the targets that chat was warned about. Chats
  *     differ by mode and categories; a line with no warning behind it would be
  *     a warning delivered silently.
@@ -48,6 +50,8 @@ const nameOf = (t) => `${t.emoji ? `${t.emoji} ` : ''}${esc(t.count > 1 ? `${t.n
 function whereNow(t) {
   if (t.state === 'passed') return 'ціль пройшла';
   if (t.state === 'gone') return 'зникла з даних';
+  // Its list is missing: where it was is not where it is.
+  if (t.unseen) return 'дані про цілі недоступні';
   if (t.stage === 'in') {
     if (t.destination && t.locality) return `курсом на ${esc(t.locality)}`;
     const eta = formatEtaTo(t);
@@ -87,6 +91,13 @@ export function formatLiveBoard({ targets, at, final = false }) {
   }
   return lines.join('\n');
 }
+
+// The text as sent, with its siren line brought up to date; '' takes it out.
+// Without a newer line (`undefined`) the text stands.
+const withSiren = (text, sent, current) => {
+  if (!sent || current === undefined) return text;
+  return current ? text.replace(sent, () => current) : text.replace(`\n${sent}`, () => '');
+};
 
 const errorDescription = (err) =>
   String(err?.response?.body?.description ?? err?.description ?? err?.message ?? '').toLowerCase();
@@ -138,7 +149,7 @@ export function createLiveMessages({
    * A threat warning was delivered: follow it. A newer one for the same chat
    * and region takes the board over, with every target still being followed.
    */
-  function track({ chatId, region, messageId, text, ids }) {
+  function track({ chatId, region, messageId, text, ids, siren = '' }) {
     const list = [...new Set((ids ?? []).map(String))];
     if (chatId == null || !region || !Number.isFinite(Number(messageId)) || !text || !list.length) return;
     const key = keyOf(chatId, region);
@@ -149,10 +160,13 @@ export function createLiveMessages({
       for (const [id, known] of previous.targets) if (known.state === 'active') targets.set(id, known);
       // A message that never grew a board stands as it was sent; one that did
       // would otherwise keep a picture that stops moving.
-      if (previous.lastBody != null) retiring.push({ chatId, messageId: previous.messageId, base: previous.base });
+      // Nothing will refresh it again, so it keeps no word on the siren.
+      if (previous.lastBody != null) {
+        retiring.push({ chatId, messageId: previous.messageId, base: withSiren(previous.base, previous.siren, '') });
+      }
     }
     for (const id of list) if (!targets.has(id)) targets.set(id, { id, name: '', emoji: '', count: 1, state: 'active', seenAt: t });
-    entries.set(key, { chatId, region, messageId: Number(messageId), base: text, targets, trackedAt: t, lastEditAt: t, lastBody: null });
+    entries.set(key, { chatId, region, messageId: Number(messageId), base: text, siren, targets, trackedAt: t, lastEditAt: t, lastBody: null });
   }
 
   /** What this chat's targets look like in a tick; null when the tick predates the message. */
@@ -237,21 +251,22 @@ export function createLiveMessages({
       const view = viewOf(entry, tick);
       if (!view || !view.length) continue;
       const final = view.every((target) => target.state !== 'active');
-      const body = boardLines(view).join('\n');
+      // A siren that changed is a change too.
+      const body = [tick.siren ?? '', ...boardLines(view)].join('\n');
       if (!final && (body === entry.lastBody || t - entry.lastEditAt < interval)) continue;
-      due.push({ key, entry, view, final, body, at: tick.at });
+      due.push({ key, entry, view, final, body, at: tick.at, siren: tick.siren });
     }
     // Endings first (each is the last word on its message), then whoever has
     // waited longest.
     due.sort((a, b) => Number(b.final) - Number(a.final) || a.entry.lastEditAt - b.entry.lastEditAt);
 
-    for (const { key, entry, view, final, body, at } of due) {
+    for (const { key, entry, view, final, body, at, siren } of due) {
       if (now() < pausedUntil) break;
       if (!takeToken()) break;
       const result = await attempt({
         chatId: entry.chatId,
         messageId: entry.messageId,
-        text: `${entry.base}\n\n${formatLiveBoard({ targets: view, at, final })}`,
+        text: `${withSiren(entry.base, entry.siren, siren)}\n\n${formatLiveBoard({ targets: view, at, final })}`,
       });
       entry.lastEditAt = now();
       if (result === 'ok') {
@@ -273,10 +288,10 @@ export function createLiveMessages({
   };
 
   /** The watcher's picture for one region (its onLive). Resolves to the number of edits made. */
-  function update({ region, chatIds, targets, at }) {
+  function update({ region, chatIds, targets, at, siren }) {
     const key = region?.cacheKey ?? region;
     if (!key) return Promise.resolve(0);
-    const tick = { chatIds: chatIds ?? null, targets: targets ?? [], at: at ?? now() };
+    const tick = { chatIds: chatIds ?? null, targets: targets ?? [], at: at ?? now(), siren };
     lastTick.set(key, tick);
     if (![...entries.values()].some((entry) => entry.region === key) && !retiring.length) return Promise.resolve(0);
     return serial(new Map([[key, tick]]));
@@ -320,6 +335,6 @@ export function trackSent(live, sent, telegramMessage) {
   if (!live || meta?.kind !== 'threat' || meta.live === false || !meta.region || messageId == null) return false;
   const ids = (meta.ids ?? []).map(String).filter(Boolean);
   if (!ids.length) return false;
-  live.track({ chatId: sent.chatId, region: meta.region, messageId, text: sent.text, ids });
+  live.track({ chatId: sent.chatId, region: meta.region, messageId, text: sent.text, ids, siren: meta.siren });
   return true;
 }

@@ -181,7 +181,7 @@ describe('data events', () => {
     });
     expect(sent).toHaveLength(2);
     const one = sent.find((m) => m.chatId === '1').text;
-    expect(one).toContain('тимчасово недоступні');
+    expect(one).toContain('Дані про цілі недоступні');
     expect(one).toContain(KYIV.name);
     expect(one).toContain(OBLAST.name);
     expect(sent.find((m) => m.chatId === '2').text).not.toContain(OBLAST.name);
@@ -234,5 +234,32 @@ describe('advisory events', () => {
     const { notify, sent } = make({ modes: { calm: 'calm', max: 'max' } });
     notify(advisory('max', true));
     expect(sent.map((m) => m.chatId)).toEqual(['max']);
+  });
+});
+
+describe('two sources', () => {
+  it('tell of lost sirens only chats that have «Тривога / відбій» on', () => {
+    const { notify, sent } = make({ settings: { 2: { alert: false }, 3: { targets: false, ballistic: false } } });
+    notify({ kind: 'data', source: 'alerts', missing: [], state: 'lost', regions: [{ region: KYIV, chatIds: ['1', '2', '3'] }] });
+    expect(sent.map((m) => m.chatId)).toEqual(['1', '3']);
+    expect(sent[0].text).toContain('Дані про офіційну тривогу недоступні');
+  });
+
+  it('name the missing kind of target', () => {
+    const { notify, sent } = make();
+    notify({ kind: 'data', source: 'targets', missing: ['guided-bombs'], state: 'lost', regions: [{ region: KYIV, chatIds: ['1'] }] });
+    expect(sent[0].text).toContain('Дані про КАБ і крилаті ракети недоступні');
+  });
+
+  it('put the siren on a target and a drone message, and on what the message carries', () => {
+    const { notify, sent } = make({ settings: { 1: { drones: true } } });
+    const status = { region: KYIV, alertUnknown: true };
+    notify({ kind: 'threat', region: KYIV, chatIds: ['1'], status, events: [item('m', 'near', 'standard')] });
+    notify({ kind: 'drones', region: KYIV, chatIds: ['1'], status, events: [{ stage: 'in', tier: 'standard', threat: threat('d', 'uav') }] });
+    expect(sent).toHaveLength(2);
+    for (const message of sent) {
+      expect(message.text).toContain('Дані про офіційну тривогу недоступні.');
+      expect(message.opts.meta.siren).toBe('Дані про офіційну тривогу недоступні.');
+    }
   });
 });

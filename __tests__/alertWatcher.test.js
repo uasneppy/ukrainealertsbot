@@ -395,7 +395,7 @@ describe('state across restarts', () => {
   });
 });
 
-describe('live threat events (missiles / ballistics)', () => {
+describe('live threat events (missiles / KABs)', () => {
   const KYIV = resolveRegion('київ'); // city → status computed from coords, no geo needed
   const NO_ALERTS = { oblasts: [], raions: [] };
 
@@ -497,7 +497,7 @@ describe('live threat events (missiles / ballistics)', () => {
       threats: [
         missile('a', 49.55, 30.40, { heading: 0 }),
         missile('b', 49.55, 30.60, { heading: 0 }),
-        { id: 'c', type: 'ballistic', title: 'Балістика', lat: 49.60, lon: 30.52, heading: 0 },
+        missile('c', 49.60, 30.52, { subtype: 'kh22', heading: 0 }),
       ],
       alerts: NO_ALERTS,
     };
@@ -601,10 +601,10 @@ describe('wake() and re-entrancy (faster reaction)', () => {
 describe('advisories — a warning is not a missile', () => {
   const KYIV = resolveRegion('київ');
   const NO_ALERTS = { oblasts: [], raions: [] };
-  // NEPTUN places a ballistic advisory for a city on the city itself.
+  // NEPTUN places an advisory for a city on the city itself.
   const advisory = (id, extra = {}) => ({
-    id, type: 'ballistic', title: 'Балістична загроза', lat: 50.45, lon: 30.52,
-    explanationShort: 'Висока ймовірність балістичного удару — реагуйте негайно.', ...extra,
+    id, type: 'missile', title: 'Загроза ракетного удару', lat: 50.45, lon: 30.52,
+    explanationShort: 'Висока ймовірність ракетного удару — реагуйте негайно.', ...extra,
   });
 
   function cityWatcher({ advisoryQuietMs } = {}) {
@@ -623,7 +623,7 @@ describe('advisories — a warning is not a missile', () => {
   }
   const ofKind = (result, kind) => result.announced.filter((a) => a.kind === kind);
 
-  it('announces a ballistic advisory as an advisory, never as an approaching target', async () => {
+  it('announces an advisory as an advisory, never as an approaching target', async () => {
     const { watcher, box } = cityWatcher();
     await watcher.tick();
 
@@ -633,7 +633,7 @@ describe('advisories — a warning is not a missile', () => {
     expect(ofKind(result, 'threat')).toHaveLength(0);
     const advisories = ofKind(result, 'advisory');
     expect(advisories).toHaveLength(1);
-    expect(advisories[0].events[0].threat.name).toBe('Загроза балістики');
+    expect(advisories[0].events[0].threat.name).toBe('Загроза ракетного удару');
     expect(formatAdvisoryNotification(advisories[0])).not.toContain('наближається');
   });
 
