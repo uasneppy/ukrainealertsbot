@@ -315,7 +315,7 @@ minutes. Its totals start again with that wave.
 |---|---|
 | A higher step | New message with sound |
 | Launch with a known target that is not the chat's | Silent edit; the step stays. If the chat has no message yet, one message without sound. A vaguer post after it («Пуск балістики!») changes nothing |
-| First threat, even if the post names another region | New message with sound: the first word of a weapon goes to everyone, as today |
+| First threat, even if the post names another region | New message with sound: the first word of a weapon goes to everyone, as today. Also when Kontur listed a missile on another city a moment earlier and the chat's only message so far came without sound: which source is read first must not decide who hears a threat |
 | A second of the chat's regions, in another oblast, becomes a target | New message with sound |
 | More missiles, new count, siren on or off | Silent edit |
 | Stand-down | Last edit. A separate message, without sound, only if no siren is on in the chat's regions, because the siren's own відбій follows otherwise |
@@ -425,7 +425,7 @@ overrule:
   announced to the oblast;
 - a stand-down message of its own comes without sound;
 - a missile on another city reaches a chat that had no warning yet as one silent
-  message;
+  message; a threat announced after it still sounds, once;
 - the siren line is added to every message about a target.
 
 ## Left to the builder
