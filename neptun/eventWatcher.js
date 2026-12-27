@@ -404,8 +404,11 @@ export function createEventWatcher({
     if (CLOSES[kind]) {
       const ended = standDown(kind, m.channel, writtenAt(m, t), t);
       // The official channel needs nobody's agreement; anyone may end what only
-      // Kontur saw, which no channel stands by.
-      if (!ended && !official.has(m.channel) && !(ended === null && attackRunning())) return;
+      // Kontur saw, which no channel stands by. A stale one from anyone else can
+      // end nothing there either, and would still call off the posts written
+      // before it that are yet to be read.
+      const forAttack = ended === null ? attackRunning() : Boolean(ended) && ended !== 'stale';
+      if (!forAttack && !official.has(m.channel)) return;
       // A stale one closes nothing here; the attack judges it by its own data.
       if (ended !== 'stale') close(kind);
     } else if (CLOSED_BY[kind] === 'ballistic_over') {

@@ -402,6 +402,23 @@ describe('a stand-down ends only what is older than it', () => {
     expect(h.watcher.recent().map((event) => event.kind)).toEqual(['ballistic_launch']);
   });
 
+  it('is not handed on from a channel that could end nothing', async () => {
+    const h = await late({ attack: true });
+    await h.post(1, THREAT, '@monitorwarr');
+    await h.post(6, THREAT, '@monitorwarr');
+    h.addPost(5, BALLISTIC_OVER, '@war_monitor');
+    await h.at(8);
+    // The attack would take it as calling off every post written before it.
+    expect(h.onBallistic.mock.calls.map(([post]) => post.kind)).not.toContain('ballistic_over');
+  });
+
+  it('is handed on from any channel when no channel raised what Kontur saw', async () => {
+    const onBallistic = vi.fn();
+    const h = await running({ onBallistic, ballisticRunning: () => true });
+    await h.post(1, BALLISTIC_OVER, '@war_monitor');
+    expect(onBallistic.mock.calls.map(([post]) => post.kind)).toEqual(['ballistic_over']);
+  });
+
   it('of a MiG-31K is not said over a take-off post written after it', async () => {
     const h = await late();
     await h.post(1, 'Зліт МіГ-31К!', '@kpszsu');

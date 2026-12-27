@@ -35,7 +35,7 @@ function world() {
     channels: DEFAULT_CHANNELS,
     fetchChannel: async (handle, { after = 0 } = {}) => {
       if (!sources.telegram) throw new Error('t.me is down');
-      return posts.filter((p) => p.channel === handle && p.number > after);
+      return posts.filter((p) => p.channel === handle && p.number > after && p.readableAt <= t);
     },
     now,
     log: QUIET_LOG,
@@ -104,10 +104,16 @@ function world() {
         await new Promise((resolve) => setImmediate(resolve));
       }
     },
-    /** A channel writes a post now, whether or not anyone can read it. */
-    post(text, channel = '@kpszsu') {
+    /**
+     * A channel writes a post now, whether or not anyone can read it; `lag`
+     * seconds pass before its preview shows it.
+     */
+    post(text, channel = '@kpszsu', lag = 0) {
       number += 1;
-      posts.push({ id: `${channel.slice(1)}/${number}`, number, channel, text, date: new Date(t).toISOString() });
+      posts.push({
+        id: `${channel.slice(1)}/${number}`, number, channel, text,
+        date: new Date(t).toISOString(), readableAt: t + lag * 1000,
+      });
     },
     missile: (id) => ({
       id, type: 'ballistic', endpoint: 'ballistic-missiles', destination: true,
@@ -187,5 +193,22 @@ describe('a source that stops and comes back', () => {
     // Listed still, and called off: it is not told as a new one.
     expect(w.attack.running()).toBe(false);
     expect(w.sounds()).toHaveLength(before + 1);
+  });
+
+  it('an unofficial stand-down read late does not call off an older launch read later still', async () => {
+    const w = world();
+    await w.run(60);
+    w.post(THREAT, '@monitorwarr');
+    await w.run(598);
+    w.post(LAUNCH, '@kpszsu', 42);
+    await w.run(600);
+    w.post(STAND_DOWN, '@war_monitor', 20);
+    await w.run(605);
+    w.post(THREAT, '@monitorwarr');
+    await w.run(700);
+    expect(w.sounds()).toHaveLength(2);
+    expect(w.sounds()[1].at).toBeGreaterThanOrEqual(640);
+    expect(w.shown()).toContain('Балістика: напрямок — Київ');
+    expect(w.everything()).not.toContain('Відбій');
   });
 });
