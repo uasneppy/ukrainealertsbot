@@ -1,12 +1,17 @@
 import { fetchWithTimeout } from './fetchWithTimeout.js';
 import { esc, b, i } from './neptun/telegramFormat.js';
+import { SourceError, retryAfterMsOf } from './sources/sourceError.js';
 
 export const CHANNEL_URL = 'https://t.me/s/kpszsu';
 
 /** t.me is scraped on the "чому тривога" path — keep the wait short. */
 const CHANNEL_TIMEOUT_MS = 10_000;
 
-const MESSAGE_SELECTOR_REGEX = /<div class="tgme_widget_message_text[^"]*"[^>]*>([\s\S]*?)<\/div>/gi;
+// A reply carries the post it answers in front of its own text, in a block of
+// the same class. Taken as the text, @kpszsu's stand-down, posted as a reply to
+// the threat, would read as the threat again.
+const MESSAGE_SELECTOR_REGEX =
+  /<div class="tgme_widget_message_text(?![^"]*js-message_reply_text)[^"]*"[^>]*>([\s\S]*?)<\/div>/gi;
 
 const NAMED_ENTITIES = Object.freeze({
   amp: '&',
@@ -185,11 +190,15 @@ export function extractDatedMessages(html) {
   return out;
 }
 
-/** Fetches a public channel's preview page and returns its dated messages. */
-export async function fetchChannelFeed(handle, { fetchFn = globalThis.fetch, timeoutMs = CHANNEL_TIMEOUT_MS } = {}) {
+/**
+ * Fetches a public channel's preview page and returns its dated messages; with
+ * `after`, the page that follows that post number. A refusal is a SourceError.
+ */
+export async function fetchChannelFeed(handle, { after, fetchFn = globalThis.fetch, timeoutMs = CHANNEL_TIMEOUT_MS } = {}) {
   const name = String(handle ?? '').replace(/^@/, '').trim();
   if (!name) throw new Error('channel handle is required');
-  const response = await fetchWithTimeout(`https://t.me/s/${name}`, {
+  const query = after ? `?after=${after}` : '';
+  const response = await fetchWithTimeout(`https://t.me/s/${name}${query}`, {
     fetchFn,
     timeoutMs,
     headers: {
@@ -198,7 +207,12 @@ export async function fetchChannelFeed(handle, { fetchFn = globalThis.fetch, tim
       'Accept-Language': 'uk,en;q=0.8',
     },
   });
-  if (!response?.ok) throw new Error(`Failed to load @${name} (status ${response?.status ?? 'unknown'})`);
+  if (!response?.ok) {
+    throw new SourceError(`Failed to load @${name} (status ${response?.status ?? 'unknown'})`, {
+      status: response?.status ?? null,
+      retryAfterMs: retryAfterMsOf(response),
+    });
+  }
   const html = await response.text();
   const messages = extractDatedMessages(html);
   if (!messages.length && html.length > 0) {

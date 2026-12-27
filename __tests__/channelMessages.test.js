@@ -7,7 +7,9 @@ import { describe, it, expect, beforeEach, vi } from 'vitest';
 
 import {
   cleanMessageText,
+  extractDatedMessages,
   extractMessageContents,
+  fetchChannelFeed,
   fetchLatestChannelMessages,
   formatChannelMessages,
 } from '../channelMessages.js';
@@ -76,6 +78,53 @@ describe('channelMessages utilities', () => {
 
     it('throws when html is not a string', () => {
       expect(() => extractMessageContents(undefined, 2)).toThrow('html must be a string');
+    });
+  });
+
+  describe('a reply', () => {
+    // The quoted post stands before the answer, in a block of the same family.
+    const post = (number, body) => `
+      <div class="tgme_widget_message_wrap js-widget_message_wrap">
+        <div class="tgme_widget_message" data-post="kpszsu/${number}">
+          ${body}
+          <time datetime="2026-12-26T00:0${number}:00+00:00">00:00</time>
+        </div>
+      </div>`;
+    const quoted = `
+      <a class="tgme_widget_message_reply" href="https://t.me/kpszsu/1">
+        <div class="tgme_widget_message_text js-message_reply_text" dir="auto">☄️ Загроза застосування балістичного озброєння</div>
+      </a>`;
+    const page = post(2, `${quoted}
+        <div class="tgme_widget_message_text js-message_text" dir="auto">📢 Відбій загрози застосування балістичного озброєння.</div>`)
+      + post(3, `${quoted}<a class="tgme_widget_message_photo_wrap"></a>`);
+
+    it('reads a reply by its own text', () => {
+      const own = '📢 Відбій загрози застосування балістичного озброєння.';
+      expect(extractDatedMessages(page).map((m) => [m.id, m.text])).toEqual([['kpszsu/2', own]]);
+      expect(extractMessageContents(page, 10)).toEqual([own]);
+    });
+  });
+
+  describe('fetchChannelFeed', () => {
+    const ok = { ok: true, text: async () => '' };
+
+    it('asks for the whole page, or for what follows a post', async () => {
+      const mockFetch = vi.fn().mockResolvedValue(ok);
+      await fetchChannelFeed('@kpszsu', { fetchFn: mockFetch });
+      await fetchChannelFeed('@kpszsu', { fetchFn: mockFetch, after: 107900 });
+      expect(mockFetch.mock.calls.map(([url]) => url)).toEqual([
+        'https://t.me/s/kpszsu',
+        'https://t.me/s/kpszsu?after=107900',
+      ]);
+    });
+
+    it('refuses with the status and the wait that was asked for', async () => {
+      const mockFetch = vi.fn().mockResolvedValue({
+        ok: false, status: 429, headers: new Headers({ 'retry-after': '37' }), text: async () => '',
+      });
+      await expect(fetchChannelFeed('kpszsu', { fetchFn: mockFetch })).rejects.toMatchObject({
+        name: 'SourceError', status: 429, retryAfterMs: 37_000,
+      });
     });
   });
 
