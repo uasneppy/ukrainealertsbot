@@ -106,10 +106,50 @@ describe('channelMessages utilities', () => {
   });
 
   describe('fetchChannelFeed', () => {
-    const ok = { ok: true, text: async () => '' };
+    const answer = (html) => ({ ok: true, status: 200, text: async () => html });
+    // As t.me answers `?after=` when nothing is newer.
+    const nothingNewer = `<div class="tgme_widget_message_wrap js-widget_message_wrap">
+      <div class="tgme_widget_message_centered"><div class="tme_no_messages_found">No posts found</div></div></div>`;
+    const posts = (count, body) => Array.from({ length: count }, (_, index) => `
+      <div class="tgme_widget_message_wrap js-widget_message_wrap">
+        <div class="tgme_widget_message" data-post="kpszsu/${index + 1}">${body}</div>
+      </div>`).join('');
+    const photo = '<a class="tgme_widget_message_photo_wrap"></a>';
+    const read = (html, options = {}) =>
+      fetchChannelFeed('kpszsu', { ...options, fetchFn: vi.fn().mockResolvedValue(answer(html)) });
+
+    it('reads a page that says it has no posts as nothing new, without a warning', async () => {
+      const warn = vi.spyOn(console, 'warn');
+      await expect(read(nothingNewer)).resolves.toEqual([]);
+      await expect(read(nothingNewer, { after: 107900 })).resolves.toEqual([]);
+      expect(warn).not.toHaveBeenCalled();
+      warn.mockRestore();
+    });
+
+    it('reads a few posts without text as nothing new', async () => {
+      const warn = vi.spyOn(console, 'warn');
+      await expect(read(posts(4, photo))).resolves.toEqual([]);
+      await expect(read(posts(4, photo), { after: 1 })).resolves.toEqual([]);
+      expect(warn).not.toHaveBeenCalled();
+      warn.mockRestore();
+    });
+
+    it('refuses a page with neither a post nor the «no posts» marker', async () => {
+      // What a channel with its preview switched off redirects to.
+      for (const html of ['<html><body><div class="tgme_page">@kpszsu</div></body></html>', '']) {
+        await expect(read(html)).rejects.toMatchObject({ name: 'SourceError', status: 200 });
+        await expect(read(html, { after: 5 })).rejects.toThrow('not a channel page');
+      }
+    });
+
+    it('refuses five or more posts of which not one has readable text', async () => {
+      const renamed = '<div class="tgme_widget_message_body">Київ: БпЛА</div>';
+      await expect(read(posts(5, renamed))).rejects.toThrow('no readable text');
+      await expect(read(posts(5, renamed), { after: 1 })).rejects.toThrow('no readable text');
+    });
 
     it('asks for the whole page, or for what follows a post', async () => {
-      const mockFetch = vi.fn().mockResolvedValue(ok);
+      const mockFetch = vi.fn().mockResolvedValue(answer(nothingNewer));
       await fetchChannelFeed('@kpszsu', { fetchFn: mockFetch });
       await fetchChannelFeed('@kpszsu', { fetchFn: mockFetch, after: 107900 });
       expect(mockFetch.mock.calls.map(([url]) => url)).toEqual([

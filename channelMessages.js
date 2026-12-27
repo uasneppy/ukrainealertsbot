@@ -190,9 +190,29 @@ export function extractDatedMessages(html) {
   return out;
 }
 
+/** What t.me puts on the page when there is no post to show. */
+const NO_POSTS_MARKER = 'tme_no_messages_found';
+/** This many posts and not one text is no run of photos: the text's markup changed. */
+const UNREADABLE_POSTS = 5;
+
+/**
+ * Why a page that yielded no text cannot be taken for a quiet channel; null when
+ * it can. A channel with its preview switched off redirects to a 200 page with
+ * no posts at all: read as quiet, it would go unheard with `/status` saying all
+ * is well. So an unreadable page is an error, which the caller sees and backs
+ * off from.
+ */
+function unreadableReason(html) {
+  const posts = new Set(html.match(/data-post="[^"]+"/g)).size;
+  if (posts >= UNREADABLE_POSTS) return `${posts} posts and no readable text`;
+  if (!posts && !html.includes(NO_POSTS_MARKER)) return 'not a channel page';
+  return null;
+}
+
 /**
  * Fetches a public channel's preview page and returns its dated messages; with
- * `after`, the page that follows that post number. A refusal is a SourceError.
+ * `after`, the page that follows that post number. A refusal, or a page that is
+ * not a readable channel, is a SourceError.
  */
 export async function fetchChannelFeed(handle, { after, fetchFn = globalThis.fetch, timeoutMs = CHANNEL_TIMEOUT_MS } = {}) {
   const name = String(handle ?? '').replace(/^@/, '').trim();
@@ -215,8 +235,7 @@ export async function fetchChannelFeed(handle, { after, fetchFn = globalThis.fet
   }
   const html = await response.text();
   const messages = extractDatedMessages(html);
-  if (!messages.length && html.length > 0) {
-    console.warn(`[channelMessages] @${name} returned ${html.length} bytes but no messages — markup may have changed`);
-  }
+  const unreadable = messages.length ? null : unreadableReason(html);
+  if (unreadable) throw new SourceError(`Failed to read @${name} (${unreadable})`, { status: response.status });
   return messages.map((m) => ({ ...m, channel: m.channel || `@${name}` }));
 }

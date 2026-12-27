@@ -1,6 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
 
 import { DEFAULT_CHANNELS, canonicalChannel, chooseChannels, createChannelFeed } from '../sources/channelFeed.js';
+import { fetchChannelFeed } from '../channelMessages.js';
 import { SourceError } from '../sources/sourceError.js';
 
 const post = (name, number, minute = number) => ({
@@ -90,7 +91,7 @@ describe('createChannelFeed', () => {
     const pages = { '@kpszsu': [post('kpszsu', 7), post('kpszsu', 8)], '@war_monitor': [post('war_monitor', 30)] };
     const { feed, fetchChannel } = setup(pages);
     await feed.fetchAll();
-    // t.me repeats the last post when nothing is newer.
+    // t.me repeats an album whose later parts are numbered above its post.
     pages['@kpszsu'] = [post('kpszsu', 8), post('kpszsu', 9)];
     expect((await feed.fetchAll()).map((p) => p.id)).toEqual(['kpszsu/9']);
     expect((await feed.fetchAll())).toEqual([]);
@@ -109,6 +110,21 @@ describe('createChannelFeed', () => {
     expect((await feed.fetchAll()).map((p) => p.id)).toEqual(['kpszsu/1', 'war_monitor/2']);
     expect(feed.stats()['@monitorwarr']).toEqual({ lastOkAt: null, lastError: 'refused' });
     expect(feed.stats()['@kpszsu']).toEqual({ lastOkAt: now(), lastError: null });
+  });
+
+  it('counts an unreadable page as a failure and backs off', async () => {
+    const fetchFn = vi.fn().mockResolvedValue({ ok: true, status: 200, text: async () => '<html></html>' });
+    const { feed, pass } = setup({ '@kpszsu': [] }, {
+      fetchChannel: (handle, options) => fetchChannelFeed(handle, { ...options, fetchFn }),
+    });
+    await expect(feed.fetchAll()).rejects.toThrow('not a channel page');
+    expect(feed.stats()['@kpszsu']).toMatchObject({ lastOkAt: null, lastError: expect.stringContaining('not a channel page') });
+    pass(19_999);
+    await expect(feed.fetchAll()).rejects.toThrow(/waiting/);
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+    pass(1);
+    await expect(feed.fetchAll()).rejects.toThrow('not a channel page');
+    expect(fetchFn).toHaveBeenCalledTimes(2);
   });
 
   it('reads the channels side by side', async () => {

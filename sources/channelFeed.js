@@ -95,7 +95,8 @@ export function createChannelFeed({
     state.lastOkAt = now();
     state.lastError = null;
 
-    // t.me repeats the last post when nothing is newer.
+    // With nothing newer the page is empty, but for an album whose later parts
+    // are numbered above its post: t.me shows that one again.
     const seen = state.last ?? 0;
     const fresh = posts.filter((post) => postNumber(post) > seen);
     for (const post of fresh) state.last = Math.max(state.last ?? 0, postNumber(post));
