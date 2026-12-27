@@ -73,6 +73,8 @@ function restoredAttack(saved) {
     id: saved.id,
     startedAt: saved.startedAt,
     step: saved.step === 'threat' ? 'threat' : 'launch',
+    // Written before this was kept, an attack still at «threat» had one.
+    threatHeard: saved.threatHeard ?? saved.step === 'threat',
     origins: listOf(saved.origins).filter((o) => typeof o === 'string'),
     targets: listOf(saved.targets)
       .filter((t) => isObject(t) && typeof t.id === 'string' && Number.isFinite(t.firstAt))
@@ -129,7 +131,7 @@ export function createBallisticAttack({
 
   function start(startedAt, step) {
     serial += 1;
-    attack = { id: `${startedAt.toString(36)}-${serial}`, startedAt, step, origins: [], targets: [], posts: [], ended: null };
+    attack = { id: `${startedAt.toString(36)}-${serial}`, startedAt, step, threatHeard: false, origins: [], targets: [], posts: [], ended: null };
     quietSince = startedAt;
   }
 
@@ -257,7 +259,12 @@ export function createBallisticAttack({
       quietSince = Math.max(quietSince, at);
       attack.startedAt = Math.min(attack.startedAt, at);
       if (post.origin && !attack.origins.includes(post.origin)) attack.origins.push(post.origin);
-      if (!launch) return;
+      if (!launch) {
+        // Kept beside the step, which does not go back: whoever has heard only
+        // of the launch, without sound, is still owed the threat.
+        attack.threatHeard = true;
+        return;
+      }
       attack.step = 'launch';
       attack.posts.push({ at, count: post.count ?? null, regions: [...listOf(post.regions)] });
     },

@@ -225,6 +225,157 @@ describe('when a chat hears a new sound', () => {
   });
 });
 
+describe('a threat after a message without sound', () => {
+  const lviv = () => setup({ chats: { 1: ['львів'] } });
+  const copy = (value) => JSON.parse(JSON.stringify(value));
+  /** A chat elsewhere that Kontur's missile on Київ reached before any post. */
+  const toldQuietly = async () => {
+    const h = lviv();
+    h.world.threats = [h.missile('a', 'Київ', 0)];
+    await h.at(0);
+    expect([h.sounds().length, h.quiet().length]).toEqual([0, 1]);
+    return h;
+  };
+
+  it.each([
+    ['a post', {}],
+    ['a Kontur fact', { channel: 'КОНТУР', origin: 'Крим' }],
+  ])('Kontur first, then %s: one message with sound, and the older one is closed', async (_, fields) => {
+    const h = await toldQuietly();
+    h.post('ballistic_threat', 0.2, fields);
+    await h.at(0.2);
+    expect(h.sounds()).toHaveLength(1);
+    expect(h.sounds()[0].text).toContain('Київ: балістика ×1');
+    expect(h.edits.find((e) => e.messageId === h.sent[0].id).text).toContain('Далі — у новішому повідомленні нижче.');
+    await h.at(0.4);
+    expect(h.sent).toHaveLength(2);
+  });
+
+  it('the threat first, then Kontur: one message with sound and a silent edit', async () => {
+    const h = lviv();
+    h.post('ballistic_threat', 0);
+    await h.at(0);
+    h.world.threats = [h.missile('a', 'Київ', 0.2)];
+    await h.at(0.2);
+    expect([h.sounds().length, h.quiet().length]).toEqual([1, 0]);
+    expect(h.lastText()).toContain('Київ: балістика ×1');
+  });
+
+  it('both before the first check: one message, with sound', async () => {
+    const h = lviv();
+    h.world.threats = [h.missile('a', 'Київ', 0)];
+    h.attack.targets(h.world.threats, { known: true }, T0);
+    h.post('ballistic_threat', 0);
+    await h.at(0);
+    expect([h.sounds().length, h.quiet().length]).toEqual([1, 0]);
+  });
+
+  it('once: a second threat and «загроза триває» add nothing', async () => {
+    const h = await toldQuietly();
+    for (const min of [0.2, 3, 8]) {
+      h.post('ballistic_threat', min);
+      await h.at(min);
+    }
+    expect(h.sent).toHaveLength(2);
+  });
+
+  it('nothing for a chat that already had a sound in this attack', async () => {
+    const h = setup();
+    h.world.threats = [h.missile('a', 'Київ', 0)];
+    await h.at(0);
+    h.post('ballistic_threat', 0.2);
+    await h.at(0.2);
+    expect(h.sent).toHaveLength(1);
+  });
+
+  it('no threat, no sound: a launch post naming another city stays silent', async () => {
+    const h = await toldQuietly();
+    h.post('ballistic_launch', 0.2, { regions: ['c:київ'] });
+    await h.at(0.2);
+    await h.at(1);
+    expect(h.sent).toHaveLength(1);
+  });
+
+  it('nothing with «Балістика» off', async () => {
+    const h = lviv();
+    h.world.settings['1'] = { ballistic: false };
+    h.world.threats = [h.missile('a', 'Київ', 0)];
+    await h.at(0);
+    h.post('ballistic_threat', 0.2);
+    await h.at(0.2);
+    expect(h.sent).toHaveLength(0);
+  });
+
+  it('a refused one is tried again after a minute', async () => {
+    const h = await toldQuietly();
+    h.world.outcome = () => 'failed';
+    h.post('ballistic_threat', 0.2);
+    await h.at(0.2);
+    await h.at(0.7);
+    expect(h.sounds()).toHaveLength(1);
+    h.world.outcome = () => 'sent';
+    await h.at(1.3);
+    expect(h.sounds()).toHaveLength(2);
+    await h.at(2.5);
+    expect(h.sounds()).toHaveLength(2);
+  });
+
+  it('is not held back because the silent message was refused', async () => {
+    const h = lviv();
+    h.world.outcome = () => 'failed';
+    h.world.threats = [h.missile('a', 'Київ', 0)];
+    await h.at(0);
+    h.post('ballistic_threat', 0.2);
+    await h.at(0.2);
+    expect(h.sounds()).toHaveLength(1);
+  });
+
+  const restart = async (first, { strip = false } = {}) => {
+    const state = copy(first.msgs.state());
+    const attackState = copy(first.attack.state());
+    if (strip) {
+      delete attackState.attack.threatHeard;
+      for (const record of Object.values(state.chats)) {
+        delete record.told.rang;
+        delete record.confirmed.rang;
+      }
+    }
+    const h = setup({ chats: { 1: ['львів'] }, initialState: state, attackState });
+    h.world.threats = first.world.threats;
+    return h;
+  };
+
+  it('after a restart the silent chat still hears the threat, once', async () => {
+    const h = await restart(await toldQuietly());
+    h.post('ballistic_threat', 1);
+    await h.at(1);
+    expect(h.sounds()).toHaveLength(1);
+  });
+
+  it('after a restart a chat that had its sound hears no second one', async () => {
+    const first = await toldQuietly();
+    first.post('ballistic_threat', 0.2);
+    await first.at(0.2);
+    const h = await restart(first);
+    await h.at(1);
+    h.post('ballistic_threat', 1.5);
+    await h.at(1.5);
+    expect(h.sent).toHaveLength(0);
+  });
+
+  it('a state saved without the fields loads, and a threat told then does not ring again', async () => {
+    const first = lviv();
+    first.post('ballistic_threat', 0);
+    await first.at(0);
+    const h = await restart(first, { strip: true });
+    await h.at(1);
+    h.post('ballistic_threat', 1.5);
+    await h.at(1.5);
+    expect(h.sent).toHaveLength(0);
+    expect(h.msgs.stepOf('1')).toMatchObject({ step: 1 });
+  });
+});
+
 describe('whose target it is', () => {
   const summaryOf = (threats) => {
     const attack = createBallisticAttack();

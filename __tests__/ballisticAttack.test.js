@@ -524,3 +524,52 @@ describe('createBallisticAttack — posts read after the stand-down', () => {
     expect(attack.running()).toBe(true);
   });
 });
+
+describe('createBallisticAttack — whether a threat was heard', () => {
+  const heard = (attack) => attack.current().threatHeard;
+
+  it.each([
+    ['ballistic_threat'], ['zircon_threat'],
+  ])('keeps %s that comes after the launch, which stays a launch', (kind) => {
+    const attack = started();
+    read(attack, 0, [missile('a', 0)]);
+    expect(heard(attack)).toBe(false);
+    send(attack, kind, 0.2);
+    expect(attack.current()).toMatchObject({ step: 'launch', threatHeard: true });
+  });
+
+  it('keeps the one that started the attack, through the launch', () => {
+    const attack = started();
+    send(attack, 'ballistic_threat', 0);
+    read(attack, 1, [missile('a', 1)]);
+    expect(attack.current()).toMatchObject({ step: 'launch', threatHeard: true });
+  });
+
+  it('counts no launch as a threat, from Kontur or from a post', () => {
+    const attack = started();
+    read(attack, 0, [missile('a', 0)]);
+    send(attack, 'ballistic_launch', 0.2, { regions: ['c:київ'] });
+    expect(heard(attack)).toBe(false);
+  });
+
+  it('starts the next attack without the last one\'s threat', () => {
+    const attack = started();
+    send(attack, 'ballistic_threat', 0);
+    send(attack, 'ballistic_over', 1);
+    send(attack, 'ballistic_launch', 2);
+    expect(heard(attack)).toBe(false);
+  });
+
+  it('survives a restart, and a state without the field loads', () => {
+    const before = started();
+    read(before, 0, [missile('a', 0)]);
+    send(before, 'ballistic_threat', 0.2);
+    const saved = JSON.parse(JSON.stringify(before.state()));
+    expect(heard(createBallisticAttack({ initialState: saved }))).toBe(true);
+
+    delete saved.attack.threatHeard;
+    expect(createBallisticAttack({ initialState: saved }).current()).toMatchObject({ step: 'launch', threatHeard: false });
+    saved.attack.step = 'threat';
+    expect(heard(createBallisticAttack({ initialState: saved }))).toBe(true);
+  });
+});

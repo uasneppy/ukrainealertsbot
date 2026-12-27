@@ -103,6 +103,17 @@ describe('the strike of 26 December', { timeout: 30_000 }, () => {
     await expectKharkivOnceEach('both');
   });
 
+  it('Львів hears each of the two waves with exactly one sound, soon after its threat post', async () => {
+    for (const source of ['both', 'posts']) {
+      const loud = sounds(await hear('львів', source));
+      expect(loud).toHaveLength(2);
+      for (const [n, posted] of [utc('25T22:02:47'), utc('26T00:11:28')].entries()) {
+        expect(within([loud[n]], [posted, posted + 30_000])).toHaveLength(1);
+      }
+    }
+    expect(sounds(await hear('львів', 'kontur'))).toEqual([]);
+  });
+
   it('Суми is told «напрямок», never «ціль»', async () => {
     const heard = await hear('суми');
     const written = texts(heard).map((entry) => entry.text).join('\n');

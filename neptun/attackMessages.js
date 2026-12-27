@@ -9,6 +9,7 @@
  * A chat rings only when something changes for the reader:
  *
  *   - a higher step: threat → launch → one of its regions is the target;
+ *   - the first threat, when all it has of the attack came without sound;
  *   - something new aimed at it after `gapMs` with nothing new aimed at it;
  *   - a second of its regions, in another oblast, becomes a target.
  *
@@ -264,7 +265,8 @@ function waveStart(items, gapMs) {
   return start;
 }
 
-const nothingTold = () => ({ step: 0, since: null, lastAimed: null, oblasts: [] });
+/** `rang`: it has had a message with sound about this attack. */
+const nothingTold = () => ({ step: 0, since: null, lastAimed: null, oblasts: [], rang: false });
 
 const restoredTold = (saved) => (isObject(saved) && Number.isInteger(saved.step)
   ? {
@@ -272,6 +274,8 @@ const restoredTold = (saved) => (isObject(saved) && Number.isInteger(saved.step)
       since: finiteOrNull(saved.since),
       lastAimed: finiteOrNull(saved.lastAimed),
       oblasts: Array.isArray(saved.oblasts) ? saved.oblasts.filter((o) => typeof o === 'string') : [],
+      // Written before this was kept: a second sound is not risked.
+      rang: saved.rang ?? saved.step > 0,
     }
   : null);
 
@@ -554,27 +558,35 @@ export function createAttackMessages({
         since,
         lastAimed: lastAimed ?? told.lastAimed,
         oblasts: unique([...told.oblasts, ...oblasts]),
+        rang: told.rang,
       };
       // A message still waited for has not confirmed any of it.
       if (record.waitUntil === null) record.confirmed = { ...record.told };
     }
     const before = record?.told ?? told;
 
-    const silent = step === 'elsewhere';
+    // The first word of a threat goes to everyone, also to a chat that Kontur's
+    // missile on another city reached first: the order two sources are read in
+    // must not decide who hears it.
+    const owed = current.threatHeard && !before.rang;
+    const silent = step === 'elsewhere' && !owed;
     const rings = silent
       ? before.step === 0
-      : RANK[step] > before.step
+      : owed || RANK[step] > before.step
         || (step === 'yours' && (newWave || oblasts.some((oblast) => !before.oblasts.includes(oblast))));
     const next = {
       step: Math.max(before.step, RANK[step]),
       since: step === 'yours' ? since : before.since,
       lastAimed: lastAimed === null ? before.lastAimed : Math.max(lastAimed, before.lastAimed ?? lastAimed),
       oblasts: newWave ? oblasts : unique([...before.oblasts, ...oblasts]),
+      rang: before.rang || (rings && !silent),
     };
     // What the chat has just refused waits; anything more than that does not.
     const refused = record?.failed;
     const held = Boolean(refused) && t - refused.at < retryMs
       && next.step <= refused.told.step
+      // A refused message without sound does not hold back the one that rings.
+      && (refused.told.rang || !next.rang)
       && waveAfter(items, refused.told.lastAimed, gapMs) === null
       && oblasts.every((oblast) => refused.told.oblasts.includes(oblast));
     const announces = rings && !held && getSettings(chatId)?.ballistic !== false;
