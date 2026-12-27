@@ -140,6 +140,21 @@ describe('toAlertState', () => {
     ]);
   });
 
+  it('never names a level higher than the alert itself has', () => {
+    const reasons = (alerts) => toAlertState(alerts).cities.concat(toAlertState(alerts).oblasts)[0].reasons;
+    const pokrovska = fixture.alerts.find(
+      (a) => a.location_title === 'Покровська територіальна громада' && a.alert_type === 'air_raid'
+    );
+    expect(pokrovska).toMatchObject({ alert_level: 'yellow', threats: [{ level: 'red' }] });
+    expect(reasons([pokrovska])).toEqual(['Ракетна загроза']);
+
+    const threats = (level) => ({ threats: [{ threat_type: 'drones', level }] });
+    expect(reasons([entry('Сумська область', 'oblast', threats('yellow'))]))
+      .toEqual(['Дронова загроза (жовтий рівень)']);
+    expect(reasons([entry('Сумська область', 'oblast', { alert_level: undefined, ...threats('red') })]))
+      .toEqual(['Дронова загроза (червоний рівень)']);
+  });
+
   it('a finished alert is not an alert', () => {
     const state = toAlertState([entry('Сумська область', 'oblast', { finished_at: '2026-12-27T11:00:00.000Z' })]);
     expect(state).toEqual({ oblasts: [], raions: [], cities: [] });
