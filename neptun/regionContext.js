@@ -204,6 +204,9 @@ const describeThreat = (t, { distanceKm, direction, directionShort, inRegion, be
     // overhead a town it hasn't reached.
     destination: t?.destination === true && !isAreaOnly(t),
     approx: isAreaOnly(t) || t?.positionQuality === 'approx' || t?.lifecycle === 'uncertain',
+    // The watcher times these records, not the feed's: without the flag it
+    // would fly an already estimated position forward again.
+    positionEstimated: t?.positionEstimated === true,
     title: t?.title ?? '',
     locality: t?.locality ?? '',
     sourceRegion: t?.region ?? '',
