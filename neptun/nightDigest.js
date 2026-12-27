@@ -3,7 +3,7 @@
  * log, never from a guess.
  *
  * Two layers, deliberately separate:
- *   • facts — track tallies from NEPTUN (hard numbers, classified against the
+ *   • facts — track tallies from КОНТУР (hard numbers, classified against the
  *     region's geometry the same way the live map does) and the channel posts
  *     that mention the region or announce a nationwide event. This is what the
  *     caption line shows and what the AI prompt is built from.
@@ -12,7 +12,7 @@
  *     anyone up. When it's unavailable the deterministic fallback below still
  *     answers with the numbers and the latest posts.
  *
- * Everything here says "за даними NEPTUN" and "за повідомленнями": track counts
+ * Everything here says "за даними КОНТУР" and "за повідомленнями": track counts
  * are tracks, not confirmed targets, and channel posts are claims.
  */
 
@@ -171,7 +171,7 @@ const fmt = (at) => fmtKyivTime(new Date(at).toISOString());
  */
 export function describeNightFacts(facts, { maxMessages = 60, maxEvents = 25 } = {}) {
   const lines = [`Регіон: ${facts.region.name}. Вікно: ${facts.window.label} за Києвом до ${fmt(facts.now)}.`, ''];
-  lines.push('Цілі за даними NEPTUN (кількість треків; рій рахується за його розміром):');
+  lines.push('Цілі за даними КОНТУР (кількість треків; рій рахується за його розміром):');
   lines.push(`• над регіоном: ${tallyText(facts.tally.in) || 'не зафіксовано'}`);
   lines.push(`• поблизу (до ~90 км): ${tallyText(facts.tally.near) || 'не зафіксовано'}`);
   if (facts.advisories.length) {
@@ -199,7 +199,7 @@ export function describeNightFacts(facts, { maxMessages = 60, maxEvents = 25 } =
 /** Digest without AI: the numbers and the latest posts, plainly (Telegram HTML). */
 export function formatNightFallback(facts, { maxPosts = 6 } = {}) {
   const lines = [`🌙 ${b(`${facts.region.name} — за ніч`)} ${i(`(${facts.window.label})`)}`, ''];
-  lines.push(`🛰 ${b('За даними NEPTUN')}`);
+  lines.push(`🛰 ${b('За даними КОНТУР')}`);
   lines.push(`  • над регіоном: ${esc(tallyText(facts.tally.in) || 'цілей не зафіксовано')}`);
   const near = tallyText(facts.tally.near);
   if (near) lines.push(`  • поблизу: ${esc(near)}`);

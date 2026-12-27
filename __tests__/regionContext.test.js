@@ -252,8 +252,8 @@ describe('report and caption builders', () => {
     const status = buildRegionStatus({ region: oblastRegion, threats: manyThreats, alerts, geo });
     const caption = buildFocusCaption(status, new Date('2026-07-18T18:30:00Z'));
     expect(caption.length).toBeLessThanOrEqual(1024);
-    expect(caption).toContain('<b>NEPTUN — Тестова область</b>');
-    expect(caption).toContain('© neptun.in.ua');
+    expect(caption).toContain('🗺 <b>Тестова область</b>');
+    expect(caption).toContain('Дані: КОНТУР · alerts.in.ua');
   });
 
   it('escapes feed strings in the HTML caption but keeps the report plain for the prompt', () => {
@@ -308,9 +308,8 @@ describe('buildFocusCaption extra block', () => {
 
 describe('data time in reports and captions (D1, D2)', () => {
   // 02:14 Kyiv time; the picture is asked for a little later.
-  const fresh = { known: true, time: '02:14', clock: '02:14:05', lag: '', backup: false };
-  const late = { known: true, time: '02:14', clock: '02:14:05', lag: 'затримка 3 хв', backup: false };
-  const backup = { known: true, time: '02:14', clock: '02:14:05', lag: '', backup: true };
+  const fresh = { known: true, time: '02:14', clock: '02:14:05', lag: '' };
+  const late = { known: true, time: '02:14', clock: '02:14:05', lag: 'затримка 3 хв' };
   const calm = () => buildRegionStatus({ region: oblastRegion, threats: [], alerts: {}, geo });
 
   it('says as of when nothing was seen, instead of a timeless "не зафіксовано"', () => {
@@ -319,24 +318,19 @@ describe('data time in reports and captions (D1, D2)', () => {
   });
 
   it('keeps the plain line when the data carries no time', () => {
-    expect(formatRegionReport(calm(), { data: { known: false, time: '02:20', lag: '', backup: false } }))
+    expect(formatRegionReport(calm(), { data: { known: false, time: '02:20', lag: '' } }))
       .toContain('✅ Загроз у регіоні та поблизу не зафіксовано');
   });
 
   it('gives the caption the time of the data, not of the render', () => {
     const caption = buildFocusCaption(calm(), new Date('2026-12-18T00:20:00Z'), { data: fresh });
-    expect(caption).toContain('🕐 Дані на 02:14 за Києвом · © neptun.in.ua');
+    expect(caption).toContain('🕐 Станом на 02:14 за Києвом · Дані: КОНТУР · alerts.in.ua');
     expect(caption).not.toContain('02:20');
   });
 
   it('warns in the caption when the data is late', () => {
     const caption = buildFocusCaption(calm(), new Date('2026-12-18T00:20:00Z'), { data: late });
-    expect(caption).toContain('⚠️ Дані на 02:14 за Києвом · затримка 3 хв · © neptun.in.ua');
-  });
-
-  it('names the backup source in the caption', () => {
-    const caption = buildFocusCaption(calm(), new Date('2026-12-18T00:20:00Z'), { data: backup });
-    expect(caption).toContain('⚠️ Дані на 02:14 за Києвом · запасне джерело · © neptun.in.ua');
+    expect(caption).toContain('⚠️ Станом на 02:14 за Києвом · затримка 3 хв · Дані: КОНТУР · alerts.in.ua');
   });
 
   it('a late "nothing seen" says how late right on the line people act on', () => {
@@ -346,6 +340,6 @@ describe('data time in reports and captions (D1, D2)', () => {
 
   it('leaves the caption as it was without data time', () => {
     const caption = buildFocusCaption(calm(), new Date('2026-12-18T00:20:00Z'));
-    expect(caption).toContain('🕐 02:20 за Києвом · © neptun.in.ua');
+    expect(caption).toContain('🕐 02:20 за Києвом · Дані: КОНТУР · alerts.in.ua');
   });
 });

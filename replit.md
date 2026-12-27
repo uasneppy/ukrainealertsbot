@@ -1,13 +1,12 @@
 # Air Raid Alerts Telegram Bot
 
-A Node.js Telegram bot that monitors Ukrainian air-threat data from **NEPTUN** (neptun.in.ua) and screenshots the live [alerts.in.ua](https://alerts.in.ua/) map, responding to group chat messages.
+A Node.js Telegram bot that answers Ukrainian air-raid questions with a map it renders itself: targets from **Kontur** (kontur.systems), sirens from **alerts.in.ua**, posts from public Telegram channels.
 
 ## Stack
 
-- **Node.js 20** (ESM)
+- **Node.js ≥ 22.12** (ESM)
 - **Puppeteer** + system **Chromium** (NixOS) — headless browser for map rendering
 - **node-telegram-bot-api** — Telegram polling
-- **ws** — WebSocket client for the NEPTUN live stream
 - **dotenv** — environment config
 - **vitest** — unit tests
 
@@ -17,7 +16,7 @@ A Node.js Telegram bot that monitors Ukrainian air-threat data from **NEPTUN** (
 npm start
 ```
 
-The bot requires a `BOT_TOKEN` environment variable (set it via Replit Secrets). It will throw on startup if the token is missing.
+The bot requires a `BOT_TOKEN` environment variable (set it via Replit Secrets). It will throw on startup if the token is missing. It also needs `KONTUR_API_KEY` and `ALERTS_IN_UA_TOKEN`: without one it starts and says that source is unavailable.
 
 ## Tests
 
@@ -29,17 +28,17 @@ Render the map without Telegram (writes a PNG + prints the caption):
 
 ```
 node scripts/render-preview.js mock   # synthetic scenario (all threat types, raion+oblast alerts)
-node scripts/render-preview.js live   # current NEPTUN data
+node scripts/render-preview.js live   # current data (needs both keys)
 ```
 
 ## Docker
 
 The project ships with a `Dockerfile`, `.dockerignore`, and `docker-compose.yml`. The image is based on `node:22-slim` (LTS — matches the engine requirements of `puppeteer@25` and `@sparticuz/chromium`) and installs **system Chromium** (plus Cyrillic + emoji fonts) so Puppeteer works in the container — `neptun/browser.js` picks it up via `PUPPETEER_EXECUTABLE_PATH=/usr/bin/chromium`.
 
-Run with Docker Compose (reads `BOT_TOKEN` / `ANTHROPIC_API_KEY` from a local `.env` — see `.env.example`):
+Run with Docker Compose (reads `BOT_TOKEN`, the two keys and `ANTHROPIC_API_KEY` from a local `.env` — see `.env.example`):
 
 ```
-cp .env.example .env   # then fill in BOT_TOKEN
+cp .env.example .env   # then fill in BOT_TOKEN, KONTUR_API_KEY, ALERTS_IN_UA_TOKEN
 docker compose up -d --build
 docker compose logs -f
 ```
@@ -56,7 +55,7 @@ The compose setup is tuned for a small VPS. On the server (Debian 12+):
 2. **Get the code, set the token, start:**
    ```
    git clone <your-repo> alerts-bot && cd alerts-bot
-   cp .env.example .env      # fill in BOT_TOKEN (and TZ / ANTHROPIC_API_KEY if wanted)
+   cp .env.example .env      # fill in BOT_TOKEN and the two keys (TZ / ANTHROPIC_API_KEY if wanted)
    docker compose up -d --build
    ```
 
@@ -80,12 +79,13 @@ Or plain Docker (compose is recommended — it applies the caps above automatica
 docker build -t alerts-bot .
 docker run -d --name alerts-bot --restart unless-stopped \
   --init --security-opt no-new-privileges --memory 2g \
-  -e BOT_TOKEN=xxxx -e TZ=Europe/Kyiv alerts-bot
+  -e BOT_TOKEN=xxxx -e KONTUR_API_KEY=xxxx -e ALERTS_IN_UA_TOKEN=xxxx \
+  -e TZ=Europe/Kyiv -v alerts-data:/app/data alerts-bot
 ```
 
 Notes:
 - The bot is a **polling worker** — it exposes no inbound port.
-- The GeoJSON cache is downloaded on first run; Compose persists it in a named volume (`geo-cache`) so it survives restarts.
+- Boundaries ship with the bot (`neptun/boundaries/`). The one volume, `subscriptions` (`/app/data`), holds user data: never delete it.
 - **Custom threat icons:** `./icons` is bind-mounted read-only into the container — drop `uav.png` (etc.) into the folder on the host and the next render picks it up, no rebuild or restart needed (naming: `icons/README.md`).
 - Secrets are never baked into the image (`.env` is excluded via `.dockerignore`); pass them at runtime.
 - **Portable lockfile** — `package-lock.json` resolves every package from public npm (`registry.npmjs.org`), so `npm ci` works on any host. Heads-up: running `npm install` **inside Replit** re-pins the `resolved` URLs to Replit's internal `package-firewall.replit.local` proxy, which a VPS can't reach — rewrite them back before deploying: `sed -i 's|http://package-firewall.replit.local/npm/|https://registry.npmjs.org/|g' package-lock.json`.
@@ -99,15 +99,19 @@ Notes:
 
 | Trigger | Response |
 |---|---|
-| `/map` | Renders a NEPTUN threat map on demand (REST fetch) |
-| `тривога` (any case) | Renders the live NEPTUN threat map (WebSocket state, cached 60 s) |
-| `чому тривога` | Live NEPTUN alerts/threats + posts from the last 45 min, explained by Claude |
+| `/map` | Renders the threat map on demand |
+| `тривога` (any case) | Renders the live threat map |
+| `чому тривога` | Live alerts/threats + posts from the last 45 min, explained by Claude |
+
+The full list is in `README.md`.
 
 ## Environment variables
 
 | Variable | Required | Description |
 |---|---|---|
 | `BOT_TOKEN` | ✅ | Telegram bot token from @BotFather |
+| `KONTUR_API_KEY` | needed | Targets and launches; public bots need a paid plan |
+| `ALERTS_IN_UA_TOKEN` | needed | Sirens |
 | `ANTHROPIC_API_KEY` | ❌ | Enables Claude AI analysis for "чому тривога" |
 | `TZ` | ❌ | Timezone for log timestamps (default UTC), e.g. `Europe/Kyiv` |
 | `CHROME_EXECUTABLE_PATH` | ❌ | Override Chromium path (auto-detected otherwise) |
@@ -115,28 +119,12 @@ Notes:
 
 ## Architecture notes
 
-### NEPTUN integration (`neptun/`)
+`CLAUDE.md` holds the layout and the rules. In short:
 
-- **`fetchGeo.js`** — Downloads `ukraine.geojson`, `oblasts.geojson`, `raions.geojson` from neptun.in.ua once and caches them in `neptun/geo/` (excluded from git). In-process cache avoids repeated disk reads.
-- **`neptunApi.js`** — REST helpers: `fetchThreats()`, `fetchAlerts()`, `fetchSnapshot()`. Used by `/map` and as a fallback when the stream hasn't connected yet.
-- **`neptunStream.js`** — WebSocket client for `wss://neptun.in.ua/api/v1/stream`. Handles `snapshot / upsert / remove / alerts / heartbeat` messages. Reconnects with exponential backoff (1 s → 30 s cap). Exports `startStream()` and `getState()`.
-- **`mapRenderer.js`** — Renders the threat map as a PNG using Puppeteer + **vendored Leaflet** (inlined from `node_modules`, no CDN at render time). NEPTUN alert entries are **objects** (`{ key, name, oblast, since }`); keys are normalised (`normalizeAlertKey`) and matched against GeoJSON `properties.key`. Fully-alerted **oblasts fill strong red**, individually-alerted **raions fill pale red** (raion alerts inside an already-red oblast are suppressed). Major cities are labelled; fractional zoom (`zoomSnap: 0`) fits Ukraine tightly at 1280×800. Exports `renderNeptunMap({ threats, alerts, geo })`.
-- **`threatIcons.js`** — Loads custom marker icons from the repo-root `icons/` folder (`<type>.<png|jpg|jpeg|webp|gif|svg>` → data URL). The folder is re-read on **every render**, so icons can be swapped live without a restart; files >1 MB are skipped. See `icons/README.md`.
-- **`defaultIcons.js`** — Built-in SVG badge markers per threat type, used when no user icon exists. Inline SVG is font-independent — headless Chromium's emoji coverage varies by host (tofu boxes □ otherwise), so emoji are only used in Telegram captions, never on the map.
-- **`browser.js`** — Shared Puppeteer browser singleton. Resolution order: env override → system `chromium` (NixOS/Replit) → `@sparticuz/chromium` (Lambda) → Puppeteer auto-detect.
-
-### Caching
-
-- **NEPTUN map** — rendered PNG cached for 60 s; background refresh at 30 s. Served instantly on "тривога".
-- **AI analysis** — cached for 2 min with background refresh at 1 min.
-
-### Startup pre-warm
-
-On `npm start` the bot:
-1. Launches the Chromium browser
-2. Starts the NEPTUN WebSocket stream
-3. Downloads GeoJSON boundary files (or loads from cache)
-4. Kicks off the first map render and AI analysis in the background
+- **`sources/`** — pollers for Kontur, alerts.in.ua and the channels; `liveSnapshot.js` is the single answer to "what is happening now".
+- **`neptun/`** — everything else (the directory's name is historical): rendering, warnings, the ballistic attack message, state.
+- **Caching** — a rendered map is reused only while the data is unchanged, for at most 15 s; an AI answer for 2 min under the same rule.
+- **Startup** — the pollers start, saved state is read, then the watchers; a browser that will not start costs the maps only.
 
 ## User preferences
 

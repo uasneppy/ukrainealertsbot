@@ -376,3 +376,65 @@ describe('trackSent', () => {
     expect(live.size()).toBe(0);
   });
 });
+
+// A siren line frozen in an edited message would say «не оголошена» long after
+// the siren went on.
+describe('the siren line in an edited message', () => {
+  const OFF = 'Офіційна тривога у ваших регіонах не оголошена.';
+  const ON = '🔴 Офіційна тривога: Київ, з 22:00';
+  const text = `⚠️ <b>Ракета — Київ</b>\n${OFF}\n\n🗺 Мапа`;
+  const tick = (siren, at, extra = {}) => ({ region: REGION, chatIds: [1], targets: [target(extra)], at, siren });
+  const start = () => {
+    const h = setup();
+    expect(trackSent(h.live, { chatId: 1, text, meta: { kind: 'threat', region: REGION.cacheKey, ids: ['m1'], siren: OFF } }, { message_id: 5 })).toBe(true);
+    return h;
+  };
+
+  it('says what is true at the edit, and an edit is due when only the siren changes', async () => {
+    const { live, edits, advance, now } = start();
+    advance(25_000);
+    await live.update(tick(OFF, now()));
+    advance(25_000);
+    await live.update(tick(ON, now()));
+    expect(edits).toHaveLength(2);
+    expect(edits[1].text).toContain(`<b>Ракета — Київ</b>\n${ON}\n\n🗺 Мапа`);
+    expect(edits[1].text).not.toContain(OFF);
+  });
+
+  it('is left out of a message handed over to a newer one', async () => {
+    const { live, edits, advance, now } = start();
+    advance(25_000);
+    await live.update(tick(OFF, now()));
+    live.track({ chatId: 1, region: REGION.cacheKey, messageId: 6, text, ids: ['m2'], siren: OFF });
+    advance(25_000);
+    await live.update(tick(ON, now()));
+    const old = edits.filter((e) => e.messageId === 5).at(-1).text;
+    expect(old).toContain('Далі — у новішому повідомленні нижче.');
+    expect(old).not.toContain('Офіційна тривога');
+  });
+
+  it('says a target it cannot see is not seen, not that it is still approaching', () => {
+    const board = formatLiveBoard({ targets: [target({ unseen: true, etaMin: undefined, distanceKm: null })], at: T0 });
+    expect(board).toContain('Ракета: дані про цілі недоступні');
+    expect(board).not.toContain('наближається');
+  });
+});
+
+describe('an editor shared with the attack messages', () => {
+  it('edits the board through it, and waits while it is not ready', async () => {
+    let ready = false;
+    const editor = { ready: () => ready, take: () => true, attempt: vi.fn(async () => 'ok') };
+    let clock = 1_000_000;
+    const live = createLiveMessages({ editor, now: () => clock, log: { warn() {}, error() {} } });
+    live.track({ chatId: 1, region: 'kyiv', messageId: 5, text: 'warning', ids: ['a'] });
+    const tick = () => {
+      clock += 60_000;
+      return live.update({ region: 'kyiv', targets: [{ id: 'a', state: 'active', name: 'Ракета', count: 1 }], at: clock });
+    };
+    await tick();
+    expect(editor.attempt).not.toHaveBeenCalled();
+    ready = true;
+    await tick();
+    expect(editor.attempt).toHaveBeenCalledWith(expect.objectContaining({ chatId: 1, messageId: 5 }));
+  });
+});

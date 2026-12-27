@@ -5,7 +5,6 @@
 import { describe, it, expect } from 'vitest';
 
 import {
-  advisoryRoute,
   parseListEnv,
   formatSubscribeReply,
   formatSubscriptionList,
@@ -16,19 +15,10 @@ import {
   formatSubscribeStatus,
   formatSubscribeTargets,
 } from '../bot.js';
+import { formatCatchUp } from '../neptun/notifyPolicy.js';
 import { PRIORITY } from '../telegramSender.js';
 import { resolveRegion } from '../neptun/regionResolver.js';
 import { stripHtml } from '../neptun/telegramFormat.js';
-
-describe('advisoryRoute', () => {
-  it('routes a ballistic advisory to the ballistic category under the nationwide key', () => {
-    expect(advisoryRoute('ballistic', 'c:київ')).toEqual({ category: 'ballistic', key: 'ballistic_threat|c:київ' });
-  });
-
-  it('routes any other advisory to targets with its own key', () => {
-    expect(advisoryRoute('kab', 'o:харківська')).toEqual({ category: 'targets', key: 'kab_advisory|o:харківська' });
-  });
-});
 
 describe('parseListEnv', () => {
   it('keeps the default for unset or empty (docker compose passes "")', () => {
@@ -55,13 +45,14 @@ describe('subscription replies point at /settings', () => {
 });
 
 describe('not an official warning system', () => {
-  // NEPTUN's API terms (§5): a service about people's safety must say so and
-  // point at the official signal. /start is where a new user first looks.
+  // Kontur's terms (§5): its data must not pass for official, and the official
+  // alert has priority. /start is where a new user first looks.
   it('says so in /start and /help', () => {
     const text = stripHtml(formatHelp());
-    expect(text).toContain('не офіційна система оповіщення');
-    expect(text).toContain('офіційний сигнал повітряної тривоги');
-    expect(text).toContain('neptun.in.ua');
+    expect(text).toContain('неофіційне зведення');
+    expect(text).toContain('орієнтуйтесь на сирени');
+    expect(text).toContain('kontur.systems');
+    expect(text).toContain('alerts.in.ua');
     expect(text).toContain('/subscribe');
   });
 
@@ -162,5 +153,26 @@ describe('subscribing to the whole country', () => {
 
   it('tells a chat that mistyped a city that the country is an option too', () => {
     expect(stripHtml(formatSubscribeReply({ ok: false, reason: 'unresolved' }, 'мордор'))).toContain('/subscribe україна');
+  });
+});
+
+describe('what is not known, and what is only aimed here', () => {
+  it('never says there is no alert when the sirens are unknown', () => {
+    const line = stripHtml(formatSubscribeStatus({ alertActive: false, alertUnknown: true }));
+    expect(line).toBe('⚪ Стан тривоги невідомий.');
+  });
+
+  it('counts a target heading for the region apart from one that is in it', () => {
+    const text = stripHtml(formatSubscribeTargets({
+      threatsIn: [{ count: 1 }, { count: 3, destination: true }], threatsNear: [],
+    }));
+    expect(text).toContain('у регіоні 1, курсом на регіон 3');
+    expect(stripHtml(formatSubscribeTargets({ threatsIn: [{ destination: true }], threatsNear: [] }))).not.toContain('у регіоні');
+  });
+
+  it('counts them apart in a catch-up too', () => {
+    const text = stripHtml(formatCatchUp({ region: { name: 'Київ' }, aimed: 2, alertActive: false }));
+    expect(text).toContain('курсом на регіон 2');
+    expect(text).not.toContain('у регіоні');
   });
 });

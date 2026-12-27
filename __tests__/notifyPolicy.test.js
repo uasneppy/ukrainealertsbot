@@ -3,7 +3,7 @@
  * the decisions bot.js makes between the watcher and the sender, kept pure so
  * they can be tested without a Telegram token.
  */
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 
 import {
   modeAllows,
@@ -168,5 +168,21 @@ describe('createCatchUpGate', () => {
     expect(gate.allow('2', 'c:київ')).toBe(true);
     clock = 60_000;
     expect(gate.allow('1', 'c:київ')).toBe(true);
+  });
+});
+
+describe('a queued message of an attack', () => {
+  const item = { chatId: 7, meta: { kind: 'attack', attack: 'a-1', step: 2 }, createdAt: 0 };
+
+  it('is withheld once the chat was told a higher step', () => {
+    const attackStep = vi.fn(() => 3);
+    expect(isSuperseded(item, { attackStep })).toBe(true);
+    expect(attackStep).toHaveBeenCalledWith(7, 'a-1');
+  });
+
+  it('goes out at its own step, for another attack, and when nothing is known', () => {
+    expect(isSuperseded(item, { attackStep: () => 2 })).toBe(false);
+    expect(isSuperseded(item, { attackStep: () => null })).toBe(false);
+    expect(isSuperseded(item, {})).toBe(false);
   });
 });

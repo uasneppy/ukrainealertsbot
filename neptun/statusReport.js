@@ -2,19 +2,18 @@
  * Operator-facing health summary behind /status.
  *
  * Every degradation in this bot is designed to be invisible to users: a dead
- * AI key reads as "the AI had nothing to add", a dead socket reads as a
- * quiet sky, a wedged render reads as a text answer. That is right for someone
+ * AI key reads as "the AI had nothing to add", a source that stands still reads
+ * as a quiet sky, a wedged render reads as a text answer. That is right for someone
  * sheltering and useless for whoever has to keep the thing running, so the
  * facts are collected in one place.
  */
 
 import { esc, b } from './telegramFormat.js';
-import { DEFAULT_REST_STALE_MS as REST_STALE_MS } from './liveState.js';
 
-/** A CDN copy alone is up to ~30 s old; below this the gap is not a clock fault. */
+/** Kontur's answers come from a cache; below this the gap is not a clock fault. */
 const CLOCK_SKEW_NOTE_MS = 30_000;
 
-/** A trusted channel unheard for this long is worth a look: renamed, or gone from the feed. */
+/** A trusted channel with no post for this long is worth a look: renamed, or gone. */
 const QUIET_CHANNEL_MS = 24 * 3_600_000;
 
 const ago = (timestamp, now) => {
@@ -25,21 +24,65 @@ const ago = (timestamp, now) => {
   return `${Math.round(seconds / 3600)} год тому`;
 };
 
+/** One source that answers, or does not: an endpoint of Kontur, or alerts.in.ua. */
+function sourceLine(name, s, now) {
+  const why = s.lastError ? ` — ${esc(s.lastError)}` : '';
+  if (s.missing) {
+    return s.lastOkAt
+      ? `🔴 ${name}: немає даних, остання відповідь ${ago(s.lastOkAt, now)}${why}`
+      : `🔴 ${name}: ще не відповідав${why}`;
+  }
+  if (s.lastError) return `🟠 ${name}: остання відповідь ${ago(s.lastOkAt, now)}${why}`;
+  if (s.slowed) return `🟠 ${name}: опитується рідше після перевищення ліміту, відповідь ${ago(s.lastOkAt, now)}`;
+  return `🟢 ${name}: відповідь ${ago(s.lastOkAt, now)}`;
+}
+
+/** Six well endpoints are one line: the ones in trouble must not be lost among them. */
+function konturLines(stats, now) {
+  const all = Object.entries(stats);
+  const troubled = all.filter(([, s]) => s.missing || s.lastError || s.slowed);
+  if (!troubled.length) {
+    const oldest = Math.min(...all.map(([, s]) => s.lastOkAt));
+    return [`🟢 КОНТУР: усі ${all.length} джерел відповідають (${ago(oldest, now)})`];
+  }
+  return troubled.map(([name, s]) => sourceLine(`КОНТУР ${name}`, s, now));
+}
+
+/**
+ * One line per channel: the t.me preview dies per channel, not all at once. A
+ * channel that answers and posts nothing is renamed or gone as far as the bot
+ * can tell: the Air Force channel was once ignored exactly this way.
+ */
+function channelLine(handle, s, eventFeed, now) {
+  const name = esc(handle);
+  if (s.lastError && !s.lastOkAt) return `🔴 ${name}: ${esc(s.lastError)}`;
+  if (s.lastError) return `🟠 ${name}: останній успіх ${ago(s.lastOkAt, now)} — ${esc(s.lastError)}`;
+  if (!s.lastOkAt) return `⚪ ${name}: ще не опитувався`;
+  const read = `${name}: опитано ${ago(s.lastOkAt, now)}`;
+  const heard = eventFeed?.channels?.find((c) => c.channel === handle);
+  if (!heard) return `🟢 ${read}`;
+  const { lastPostAt } = heard;
+  const quiet = now - (lastPostAt || eventFeed.startedAt || now) >= QUIET_CHANNEL_MS;
+  if (lastPostAt) return `${quiet ? '🟠' : '🟢'} ${read}, ${quiet ? 'останній ' : ''}допис ${ago(lastPostAt, now)}`;
+  return quiet
+    ? `🟠 ${read}, жодного допису за ${ago(eventFeed.startedAt, now).replace(' тому', '')} роботи`
+    : `🟢 ${read}, ще не чути`;
+}
+
 /**
  * @param {object} facts
- * @param {boolean} facts.streamConnected
- * @param {number}  facts.streamAgeMs
- * @param {boolean} [facts.streamAwaitingSnapshot] reconnected, full snapshot not in yet
- * @param {number|null} [facts.clockSkewMs] our clock minus NEPTUN's (feedClock.js)
- * @param {number|null} [facts.apiDataAgeMs] age of the API snapshot by its serverTime
- * @param {number}  facts.geoAgeMs
+ * @param {object} [facts.kontur]  liveSnapshot.stats().kontur: endpoint →
+ *   { lastOkAt, lastError, missing, slowed }
+ * @param {object} [facts.alerts]  liveSnapshot.stats().alerts, the same for alerts.in.ua
+ * @param {number|null} [facts.clockSkewMs] our clock minus Kontur's (feedClock.js)
+ * @param {object|null} [facts.channels]  the channel feed's stats(): handle →
+ *   { lastOkAt, lastError }; null when EVENT_CHANNELS=none
  * @param {object}  facts.ai            from getAiHealth()
  * @param {object}  facts.renderQueue   from renderQueueStats()
  * @param {number}  facts.subscriptions subscriptions for the asking chat
  * @param {number}  facts.watchedRegions distinct regions the watcher polls
- * @param {object|null} [facts.eventFeed] from eventWatcher.stats(); null when disabled
+ * @param {object} [facts.eventFeed] from eventWatcher.stats()
  * @param {{ tracks: number, messages: number }} [facts.nightLog]
- * @param {object|null} [facts.extraChannels] channelPoller.stats(): handle → { lastOkAt, lastError }
  * @param {boolean} [facts.commandsOnly] asked in a group where Telegram's privacy
  *   mode hides ordinary messages from the bot
  * @param {number}  [facts.now]
@@ -48,34 +91,8 @@ export function formatStatusReport(facts = {}) {
   const now = facts.now ?? Date.now();
   const lines = [`🩺 ${b('Стан бота')}`, ''];
 
-  const streamOk = facts.streamConnected && facts.streamAgeMs < 90_000;
-  if (facts.streamAwaitingSnapshot && Number.isFinite(facts.streamAgeMs) && facts.streamAgeMs < 90_000) {
-    // Alive, but its state is from before the gap: the bot reads the API until
-    // the snapshot arrives. Not an outage, and not to be mistaken for one.
-    lines.push('🟠 NEPTUN потік: перепідключено, чекає повного знімка (поки дані з API)');
-  } else {
-    lines.push(
-      `${streamOk ? '🟢' : '🔴'} NEPTUN потік: ${
-        Number.isFinite(facts.streamAgeMs)
-          ? `дані ${Math.round(facts.streamAgeMs / 1000)} с тому`
-          : 'немає зʼєднання'
-      }`
-    );
-  }
-
-  // The map path reads the API on every request, so this is what actually
-  // decides whether a reply is possible. The data age is the other half: a
-  // cached answer arrives fast, and past REST_STALE_MS the map path stops
-  // trusting it (see liveState.js).
-  const dataAge = Number.isFinite(facts.apiDataAgeMs) ? facts.apiDataAgeMs : null;
-  const apiStale = dataAge != null && dataAge > REST_STALE_MS;
-  lines.push(
-    `${!facts.apiOk ? '🔴' : apiStale ? '🟠' : '🟢'} NEPTUN API: ${
-      facts.apiOk
-        ? `відповідає (${facts.apiLatencyMs} мс)${dataAge != null ? `, дані ${Math.round(dataAge / 1000)} с тому` : ''}`
-        : `недоступний — ${esc(facts.apiError ?? '?')}`
-    }`
-  );
+  if (facts.kontur) lines.push(...konturLines(facts.kontur, now));
+  if (facts.alerts) lines.push(sourceLine('alerts.in.ua', facts.alerts, now));
 
   // Ages are corrected by this offset, so nothing breaks — but a clock half a
   // minute out is a fault in the host that only shows here.
@@ -83,7 +100,7 @@ export function formatStatusReport(facts = {}) {
     const seconds = Math.round(Math.abs(facts.clockSkewMs) / 1000);
     const span = seconds >= 60 ? `${Math.floor(seconds / 60)} хв${seconds % 60 ? ` ${seconds % 60} с` : ''}` : `${seconds} с`;
     lines.push(
-      `🟠 Годинник сервера: ${facts.clockSkewMs > 0 ? 'спішить' : 'відстає'} на ${span} відносно NEPTUN (вік даних рахується з поправкою)`
+      `🟠 Годинник сервера: ${facts.clockSkewMs > 0 ? 'спішить' : 'відстає'} на ${span} відносно КОНТУР (вік даних рахується з поправкою)`
     );
   }
 
@@ -132,18 +149,9 @@ export function formatStatusReport(facts = {}) {
 
   const q = facts.renderQueue ?? {};
   lines.push(`🖼 Рендер: ${q.active ?? 0}/${q.limit ?? '?'} активних, у черзі ${q.queued ?? 0}`);
-  // geoCacheAgeMs() reports Infinity when any boundary file is missing —
-  // "оновлено Infinity год тому" is not a status line.
-  lines.push(
-    Number.isFinite(facts.geoAgeMs)
-      ? `🗺 Кеш меж: оновлено ${ago(now - facts.geoAgeMs, now)}`
-      : '🔴 Кеш меж: файли відсутні'
-  );
   // The event feed fails the same silent way as everything else: a dead
-  // endpoint just means no take-offs are ever announced.
-  if (facts.eventFeed === null) {
-    lines.push('⚪ Стрічка подій: вимкнено (EVENT_CHANNELS=none)');
-  } else if (facts.eventFeed) {
+  // source just means no take-offs are ever announced.
+  if (facts.eventFeed) {
     const feed = facts.eventFeed;
     if (!feed.lastPollAt) {
       lines.push('⚪ Стрічка подій: ще не опитувалась');
@@ -153,28 +161,16 @@ export function formatStatusReport(facts = {}) {
       const last = feed.lastEventAt ? `, остання подія ${ago(feed.lastEventAt, now)}` : '';
       lines.push(`🟢 Стрічка подій: опитано ${ago(feed.lastOkAt, now)}, подій: ${feed.announced ?? 0}${last}`);
     }
-    // A channel the feed renamed or dropped is indistinguishable from a quiet
-    // one: for a while the Air Force channel was ignored exactly this way.
-    for (const { channel, lastPostAt } of feed.channels ?? []) {
-      const since = lastPostAt || feed.startedAt || now;
-      if (now - since >= QUIET_CHANNEL_MS) {
-        lines.push(`🟠 ${esc(channel)}: ${lastPostAt ? `останній допис ${ago(lastPostAt, now)}` : `жодного допису за ${ago(feed.startedAt, now).replace(' тому', '')} роботи`}`);
-      } else {
-        lines.push(`   ${esc(channel)}: ${lastPostAt ? ago(lastPostAt, now) : 'ще не чути'}`);
-      }
+  }
+  if (facts.channels === null) {
+    lines.push('⚪ Канали: вимкнено (EVENT_CHANNELS=none)');
+  } else {
+    for (const [handle, s] of Object.entries(facts.channels ?? {})) {
+      lines.push(channelLine(handle, s, facts.eventFeed, now));
     }
   }
   if (facts.nightLog) {
     lines.push(`🌙 Нічний журнал: треків ${facts.nightLog.tracks ?? 0}, повідомлень ${facts.nightLog.messages ?? 0}`);
-  }
-  if (facts.extraChannels && Object.keys(facts.extraChannels).length) {
-    // One line per channel: the t.me preview dies per channel, not all at once.
-    for (const [handle, s] of Object.entries(facts.extraChannels)) {
-      if (s.lastError && !s.lastOkAt) lines.push(`🔴 ${esc(handle)}: ${esc(s.lastError)}`);
-      else if (s.lastError) lines.push(`🟠 ${esc(handle)}: останній успіх ${ago(s.lastOkAt, now)} — ${esc(s.lastError)}`);
-      else if (s.lastOkAt) lines.push(`🟢 ${esc(handle)}: опитано ${ago(s.lastOkAt, now)}`);
-      else lines.push(`⚪ ${esc(handle)}: ще не опитувався`);
-    }
   }
   lines.push(`🔔 Підписки цього чату: ${facts.subscriptions ?? 0}`);
   lines.push(`👀 Регіонів під наглядом: ${facts.watchedRegions ?? 0}`);

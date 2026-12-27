@@ -1,155 +1,91 @@
 /**
- * The geo cache lives in a Docker volume that outlives deployments, so the
- * disk-hit / download / staleness branching decides whether the bot ever picks
- * up new administrative boundaries.
+ * The boundaries are part of the bot, not a download, so what is pinned here is
+ * the files themselves: every key the resolver and the alerts match on has to
+ * be in them, and every city has to lie where its keys say it does.
  */
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import fs from 'fs/promises';
-import path from 'path';
-import os from 'os';
+import { describe, it, expect, vi, afterEach } from 'vitest';
 
-const FEATURE_COLLECTION = { type: 'FeatureCollection', features: [] };
+import { getGeoData } from '../neptun/fetchGeo.js';
+import { pointInFeature } from '../neptun/regionContext.js';
+import { __testables } from '../neptun/regionResolver.js';
 
-let dir;
-let fetchMock;
+const { OBLAST_DEFS, CITY_DEFS } = __testables;
 
-beforeEach(async () => {
-  vi.resetModules(); // module-level _cache must not leak between cases
-  dir = await fs.mkdtemp(path.join(os.tmpdir(), 'geo-'));
-  process.env.NEPTUN_GEO_DIR = dir;
+// Київ and Севастополь are alert units of their own, with no oblast definition.
+const ALL_OBLAST_KEYS = [...OBLAST_DEFS.map((def) => def.geoKey), 'м. київ', 'севастополь'];
 
-  fetchMock = vi.fn(async () => ({
-    ok: true,
-    text: async () => JSON.stringify(FEATURE_COLLECTION),
-  }));
-  vi.stubGlobal('fetch', fetchMock);
-});
+const byKey = (collection) => new Map(collection.features.map((f) => [f.properties.key, f]));
 
-afterEach(async () => {
-  await fs.rm(dir, { recursive: true, force: true });
-  delete process.env.NEPTUN_GEO_DIR;
+afterEach(() => {
   vi.unstubAllGlobals();
+  vi.resetModules();
 });
-
-const write = (name, mtime) => {
-  const file = path.join(dir, `${name}.geojson`);
-  return fs
-    .writeFile(file, JSON.stringify(FEATURE_COLLECTION), 'utf8')
-    .then(() => (mtime ? fs.utimes(file, mtime, mtime) : null));
-};
 
 describe('getGeoData', () => {
-  it('downloads all three files on a cold cache and writes them to disk', async () => {
-    const { getGeoData } = await import('../neptun/fetchGeo.js');
-
+  it('ships 27 oblasts and 137 raions under the keys the bot uses', async () => {
     const geo = await getGeoData();
 
-    expect(fetchMock).toHaveBeenCalledTimes(3);
-    expect(geo).toHaveProperty('ukraine');
-    expect(geo).toHaveProperty('oblasts');
-    expect(geo).toHaveProperty('raions');
-    await expect(fs.readdir(dir)).resolves.toEqual(
-      expect.arrayContaining(['oblasts.geojson', 'raions.geojson', 'ukraine.geojson'])
-    );
+    expect(geo.ukraine.features).toHaveLength(1);
+    expect(geo.ukraine.features[0].properties).toEqual({ name: 'Україна' });
+    expect(geo.oblasts.features).toHaveLength(27);
+    expect(geo.raions.features).toHaveLength(137);
+
+    const oblasts = byKey(geo.oblasts);
+    for (const key of ALL_OBLAST_KEYS) expect([...oblasts.keys()]).toContain(key);
+    // `region` is the name the rest of the bot has always been given.
+    expect(oblasts.get('харківська').properties.region).toBe('Харківська область');
+    expect(oblasts.get('автономна республіка крим').properties.region).toBe('Автономна Республіка Крим');
+    expect(oblasts.get('м. київ').properties.region).toBe('м. Київ');
+    expect(oblasts.get('севастополь').properties.region).toBe('Севастополь');
+
+    const raions = byKey(geo.raions);
+    expect(raions.size).toBe(137); // no two raions share a key
+    expect(raions.has('київ')).toBe(false); // the two cities are oblast-level units only
+    expect(raions.has('севастополь')).toBe(false);
+    expect(raions.get('харківський').properties).toEqual({
+      key: 'харківський', rayon: 'Харківський район', oblast: 'харківська',
+    });
+    for (const { properties } of raions.values()) expect(oblasts.has(properties.oblast)).toBe(true);
   });
 
-  it('reads from disk without touching the network when the cache is warm', async () => {
-    await Promise.all([write('ukraine'), write('oblasts'), write('raions')]);
-    const { getGeoData } = await import('../neptun/fetchGeo.js');
+  it('knows the raion of every city by its current name', async () => {
+    const raions = byKey((await getGeoData()).raions);
 
-    await getGeoData();
-
-    expect(fetchMock).not.toHaveBeenCalled();
+    for (const city of CITY_DEFS) {
+      if (city.raionKey) expect(raions.has(city.raionKey), `${city.name}: ${city.raionKey}`).toBe(true);
+    }
   });
 
-  it('serves the in-process cache on repeat calls', async () => {
-    await Promise.all([write('ukraine'), write('oblasts'), write('raions')]);
-    const { getGeoData } = await import('../neptun/fetchGeo.js');
+  it('puts each city inside its own oblast and raion', async () => {
+    const geo = await getGeoData();
+    const oblasts = byKey(geo.oblasts);
+    const raions = byKey(geo.raions);
+    const inside = (city, feature) => pointInFeature(city.lat, city.lon, feature);
 
+    for (const city of CITY_DEFS) {
+      expect(inside(city, oblasts.get(city.oblastGeoKey)), `${city.name} in ${city.oblastGeoKey}`).toBe(true);
+      if (city.raionKey) {
+        expect(inside(city, raions.get(city.raionKey)), `${city.name} in ${city.raionKey}`).toBe(true);
+        expect(raions.get(city.raionKey).properties.oblast).toBe(city.oblastGeoKey);
+      }
+    }
+  });
+
+  it('needs no network', async () => {
+    const offline = vi.fn(async () => {
+      throw new Error('no network');
+    });
+    vi.stubGlobal('fetch', offline);
+    vi.resetModules(); // a fresh module has nothing cached yet
+    const fresh = await import('../neptun/fetchGeo.js');
+
+    await expect(fresh.getGeoData()).resolves.toHaveProperty('raions.features');
+    expect(offline).not.toHaveBeenCalled();
+  });
+
+  it('reads the files once', async () => {
     const first = await getGeoData();
-    const second = await getGeoData();
 
-    expect(second).toBe(first); // same object, no re-read
-  });
-
-  it('re-downloads only the file that is missing', async () => {
-    await Promise.all([write('ukraine'), write('oblasts')]);
-    const { getGeoData } = await import('../neptun/fetchGeo.js');
-
-    await getGeoData();
-
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect(fetchMock.mock.calls[0][0]).toContain('raions.geojson');
-  });
-});
-
-describe('geoCacheAgeMs', () => {
-  it('is Infinity when a file is missing', async () => {
-    await write('ukraine');
-    const { geoCacheAgeMs } = await import('../neptun/fetchGeo.js');
-
-    await expect(geoCacheAgeMs()).resolves.toBe(Infinity);
-  });
-
-  it('reports the age of the oldest file', async () => {
-    const now = Date.now();
-    const oldSeconds = (now - 10 * 86_400_000) / 1000;
-    await write('ukraine', now / 1000);
-    await write('oblasts', now / 1000);
-    await write('raions', oldSeconds);
-
-    const { geoCacheAgeMs } = await import('../neptun/fetchGeo.js');
-    const age = await geoCacheAgeMs(now);
-
-    expect(age).toBeGreaterThan(9 * 86_400_000);
-    expect(age).toBeLessThan(11 * 86_400_000);
-  });
-});
-
-describe('stale cache refresh', () => {
-  it('re-downloads in the background once the cache ages past the limit', async () => {
-    const ancient = (Date.now() - 60 * 86_400_000) / 1000; // 60 days
-    await Promise.all([write('ukraine', ancient), write('oblasts', ancient), write('raions', ancient)]);
-    const { getGeoData } = await import('../neptun/fetchGeo.js');
-
-    // The call itself is served from disk — the refresh must not block it.
-    await getGeoData();
-    expect(fetchMock).not.toHaveBeenCalled();
-
-    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(3));
-  });
-
-  it('leaves a fresh cache alone', async () => {
-    const recent = (Date.now() - 86_400_000) / 1000; // 1 day
-    await Promise.all([write('ukraine', recent), write('oblasts', recent), write('raions', recent)]);
-    const { getGeoData } = await import('../neptun/fetchGeo.js');
-
-    await getGeoData();
-    await getGeoData();
-    await new Promise((r) => setTimeout(r, 30));
-
-    expect(fetchMock).not.toHaveBeenCalled();
-  });
-});
-
-describe('forceRefreshGeo', () => {
-  it('re-downloads unconditionally even with a warm cache', async () => {
-    await Promise.all([write('ukraine'), write('oblasts'), write('raions')]);
-    const { getGeoData, forceRefreshGeo } = await import('../neptun/fetchGeo.js');
-
-    await getGeoData();
-    expect(fetchMock).not.toHaveBeenCalled();
-
-    const geo = await forceRefreshGeo();
-
-    expect(fetchMock).toHaveBeenCalledTimes(3);
-    expect(geo).toHaveProperty('raions');
-  });
-
-  it('propagates a failed download', async () => {
-    fetchMock.mockResolvedValue({ ok: false, status: 503, text: async () => '' });
-    const { forceRefreshGeo } = await import('../neptun/fetchGeo.js');
-
-    await expect(forceRefreshGeo()).rejects.toThrow('HTTP 503');
+    expect(await getGeoData()).toBe(first);
   });
 });

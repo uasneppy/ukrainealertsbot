@@ -1,5 +1,5 @@
 /**
- * Shared threat metadata + NEPTUN alert-key normalisation.
+ * Shared threat metadata + alert-key normalisation.
  * Kept dependency-free so both the map renderer and the region context
  * helpers can import it without cycles.
  */
@@ -50,9 +50,9 @@ export const THREAT_LABELS_UA = Object.fromEntries(
 );
 
 // ── Alert key normalisation ───────────────────────────────────────────────────
-// NEPTUN alert entries are objects ({ key, name, oblast, since }) — older code
-// treated them as strings, so Set.has() never matched and no region was ever
-// highlighted. GeoJSON features carry the same lowercase `properties.key`.
+// Alert entries are objects ({ key, name, oblast, since }) — code that took
+// them for strings had Set.has() never matching and no region ever highlighted.
+// GeoJSON features carry the same lowercase `properties.key`.
 
 export function normalizeAlertKey(value) {
   // For objects, try key → name → oblast, skipping empty strings — some feed
@@ -80,8 +80,8 @@ export function extractAlertKeys(entries) {
 // Since September 2026 an air-raid alert has a level (CMU resolution
 // 1092-2026-п): yellow — a drone threat, where life largely goes on; red — a
 // missile, missile-and-drone or massive drone threat, where everyone goes to
-// the shelter. An alert moves between them while it runs. NEPTUN carries it
-// as `level` + `reasons` on every alert entry.
+// the shelter. An alert moves between them while it runs. It is on every alert
+// entry as `level` + `reasons` (sources/alertsUaAlerts.js).
 //
 // An entry without a usable level counts as red. The two mistakes are not
 // equal: calling a red alert yellow tells people to stay put while missiles are
@@ -115,7 +115,7 @@ export function entryAlertReasons(entry) {
 }
 
 /**
- * Splits NEPTUN alerts into oblast/raion key lists for the renderer.
+ * Splits alerts into oblast/raion key lists for the renderer.
  * Raion alerts inside a fully-alerted oblast are dropped — the oblast fill
  * already covers them (raion entries carry their parent oblast name in
  * `.oblast`) — unless the raion's level is higher: a red district inside a
@@ -163,13 +163,13 @@ export function computeAlertLevels(alerts = {}) {
 }
 
 // ── Area-only tracks ──────────────────────────────────────────────────────────
-// `areaOnly: true` means the sources named an oblast and nothing more («Ракета
-// на Одеську область»). NEPTUN still sends lat/lon, but it is the oblast's
-// centroid — where to put a label, not where anyone saw anything. Read as a
-// position it became "БпЛА у регіоні" for Запоріжжя off a Dnipropetrovsk
-// warning and "~111 км на схід" for Кривий Ріг: invented facts. So an
-// area-only track is matched to regions by the oblast it names, and gets no
-// distance, direction, course, trail or marker.
+// `areaOnly: true` means the sources named an oblast and nothing more
+// («Ракета на Одеську область»). Such a track may still carry lat/lon, but it
+// is the oblast's centroid — where to put a label, not where anyone saw
+// anything. Read as a position it became "БпЛА у регіоні" for Запоріжжя off a
+// Dnipropetrovsk warning and "~111 км на схід" for Кривий Ріг: invented
+// facts. So an area-only track is matched to regions by the oblast it names,
+// and gets no distance, direction, course, trail or marker.
 
 export function isAreaOnly(threat) {
   return threat != null && typeof threat === 'object' && threat.areaOnly === true;
@@ -185,14 +185,12 @@ export function groupSize(threat) {
 }
 
 // ── Advisory vs tracked object ────────────────────────────────────────────────
-// NEPTUN reuses the threat types for two different things. A `ballistic` entry
-// titled «Балістична загроза» (or a `mig31k` entry with `advisory: true`) is a
-// warning that something *may* be used — "channels report a ballistic risk for
-// the night" — while a «Крилата ракета» with a trail is an object being
-// tracked. Read as a tracked object, an advisory becomes "балістика
-// наближається, ~40 км" for a missile nobody has launched: the exact false alarm
-// the operator reported. So the distinction is made once, here, and every
-// caption and notification phrases the two differently.
+// A point on the map is not always an object. A `mig31k` entry (`advisory:
+// true`) says the carrier took off, and an entry worded as a risk («Балістична
+// загроза») says something *may* be used. Read as a tracked object, an advisory
+// becomes "балістика наближається, ~40 км" for a missile nobody has launched:
+// the exact false alarm the operator reported. So the distinction is made once,
+// here, and every caption and notification phrases the two differently.
 
 const ADVISORY_TITLE_RE = /загроз|ризик|попередж|ймовірн/iu;
 const ADVISORY_EXPLANATION_RE = /загроз|ймовірн|можлив|очіку/iu;

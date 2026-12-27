@@ -10,12 +10,14 @@
  * the code that runs there is the code the tests ran.
  */
 
-import { haversineKm, bearingDeg } from './regionContext.js';
+import { haversineKm, bearingDeg, nextPlace } from './regionContext.js';
+import { missingNote } from './sourceNotes.js';
 import { projectPoint, typicalSpeedKmh } from './kinematics.js';
 import { threatAgeMs, formatAge } from './threatFreshness.js';
 import {
   THREAT_NAMES_UA, isAreaOnly, groupSize, threatNature, threatDisplayName, threatClass, normalizeAlertKey,
 } from './threatMeta.js';
+import { isAimed } from './salvo.js';
 
 // ── The time on the map ───────────────────────────────────────────────────────
 
@@ -34,9 +36,10 @@ const kyiv = (ms, withSeconds) => new Date(ms).toLocaleTimeString('uk-UA', {
  * "12 с тому": a picture sits in a chat for hours, and a relative age baked
  * into it would be wrong from the moment it is sent.
  *
- * @returns {{ at: number, time: string, clock: string, lag: string, backup: boolean, known: boolean }}
+ * @returns {{ at: number, time: string, clock: string, lag: string, known: boolean, missing: string }}
+ *   `missing` is the note to show about targets that are not in the data.
  */
-export function describeDataTime({ dataAt, dataAgeMs, source, now = Date.now() } = {}) {
+export function describeDataTime({ dataAt, dataAgeMs, missing = [], now = Date.now() } = {}) {
   const known = Number.isFinite(dataAt);
   const at = known ? dataAt : now;
   const age = !known ? 0 : Number.isFinite(dataAgeMs) ? dataAgeMs : Math.max(0, now - dataAt);
@@ -49,10 +52,8 @@ export function describeDataTime({ dataAt, dataAgeMs, source, now = Date.now() }
     time: kyiv(at, false),
     clock: kyiv(at, true),
     lag,
-    // The REST snapshot is the map's source; the live stream stands in only
-    // when it can't be reached (liveState.js).
-    backup: source === 'stream',
     known,
+    missing: missingNote(missing),
   };
 }
 
@@ -67,15 +68,19 @@ export const COURSE_AHEAD_MIN = 4;
 export const COURSE_MAX_KM = 150;
 
 /**
- * Where a target will be in a few minutes if it holds its course, as
- * [lat, lon]. Null when there is no course to hold: no heading, a point that
- * is the destination rather than the position, an oblast-wide track, a warning
- * with no object behind it.
+ * Where a target will be in a few minutes if it holds its course, or the next
+ * named place when that is nearer, as [lat, lon]. Null when there is no course
+ * to hold: no heading, a point that is the destination rather than the
+ * position, an oblast-wide track, a warning with no object behind it.
  */
 export function courseAhead(threat, { minutes = COURSE_AHEAD_MIN, maxKm = COURSE_MAX_KM } = {}) {
   if (!Number.isFinite(threat?.lat) || !Number.isFinite(threat?.lon) || !Number.isFinite(threat?.heading)) return null;
   if (threat.destination === true || isAreaOnly(threat) || threatNature(threat) === 'advisory') return null;
   const km = Math.min((typicalSpeedKmh(threat) * minutes) / 60, maxKm);
+  const next = threat.courseTo;
+  if (Number.isFinite(next?.lat) && Number.isFinite(next?.lon) && haversineKm(threat.lat, threat.lon, next.lat, next.lon) < km) {
+    return [next.lat, next.lon];
+  }
   const to = projectPoint(threat.lat, threat.lon, threat.heading, km);
   return [to.lat, to.lon];
 }
@@ -98,6 +103,8 @@ export function slimTarget(t, { focus = false, now = Date.now() } = {}) {
     const to = courseAhead(t);
     if (to) entry.to = to;
   }
+  // No course to show: the page must not leave the silhouette's nose pointing north.
+  if (entry.heading === undefined) entry.noCourse = true;
   // The point is where the target is going, not where it is: the page draws
   // it as a ring, never as an object standing over that town.
   if (dest) entry.dest = true;
@@ -117,8 +124,12 @@ export function slimTarget(t, { focus = false, now = Date.now() } = {}) {
     // the badge, the age of a stale track after the place.
     const age = t?.stale === true ? threatAgeMs(t, now) : null;
     const name = entry.cls === 'jet' ? THREAT_NAMES_UA.jet : threatDisplayName(t);
-    if (name) entry.labelName = escapeHtml(name);
-    const place = t?.locality ? (dest ? `курсом на ${t.locality}` : t.locality) : null;
+    // Several on one spot: the badge alone is easy to read past, and the label
+    // of what is aimed at a city must say how many.
+    if (name) entry.labelName = escapeHtml(dest && size > 1 ? `${name} ×${size}` : name);
+    const next = nextPlace(t);
+    const named = t?.locality || next.at;
+    const place = next.to ? `курсом на ${next.to}` : named && dest ? `курсом на ${named}` : named;
     const meta = [place, age != null ? formatAge(age) : null].filter(Boolean).join(' · ');
     if (meta) entry.labelMeta = escapeHtml(meta);
   }
@@ -148,6 +159,16 @@ export function buildAreaChips(threats = []) {
     label: escapeHtml(`${[...g.names].map(([n, c]) => (c > 1 ? `${n} ×${c}` : n)).join(', ')} · по області`),
     items: [...g.classes].map(([cls, count]) => ({ cls, count })),
   }));
+}
+
+// ── Nationwide warnings ───────────────────────────────────────────────────────
+
+/**
+ * A MiG-31K warning is about the whole country, and its point, when it has one,
+ * is the carrier's base in Russia: never a marker, never something to point at.
+ */
+export function isNationwide(threat) {
+  return threatClass(threat) === 'mig31k' && threatNature(threat) === 'advisory';
 }
 
 // ── Beyond the frame ──────────────────────────────────────────────────────────
@@ -185,6 +206,9 @@ export function offFrameTargets({ centre, frameKm, threats = [] } = {}) {
       bearing: bearingDeg(centre.lat, centre.lon, t.lat, t.lon),
       label: escapeHtml(THREAT_NAMES_UA[cls] ?? threatDisplayName(t)),
       sev: EDGE_SEVERITY[cls] ?? 0,
+      // `km` is then how far the place is, which no arrow may give as the
+      // target's distance: it names the place instead.
+      ...(isAimed(t) ? { aimed: true, to: escapeHtml(t.locality ?? '') } : {}),
     });
   }
   return out.sort((a, b) => a.km - b.km);
@@ -217,23 +241,30 @@ export function edgePoint(cx, cy, bearing, rect) {
 
 /**
  * Arrows closer together than `minGap` px become one, at the nearest target's
- * spot and distance, counting every object behind it and showing the most
- * dangerous kind among them. `items` come nearest first. Nothing is dropped:
- * past `limit` arrows, the rest fold into the closest arrow already placed.
+ * spot, counting every object behind it and showing the most dangerous kind
+ * among them, with the place it is aimed at if it is aimed. The distance is
+ * that of the nearest target with a position of its own. `items` come nearest
+ * first. Nothing is dropped: past `limit` arrows, the rest fold into the
+ * closest arrow already placed.
  */
 export function mergeEdgeArrows(items, minGap, limit) {
   const kept = [];
   // `by` counts objects per kind behind one arrow, so the arrow can say "one
   // missile and three more" instead of putting the missile's name on a total
-  // that is mostly drones.
+  // that is mostly drones. What is aimed elsewhere is another kind here: the
+  // arrow names one place and must not send the rest to it.
+  const kindOf = (item) => (item.aimed ? item.cls + '>' + item.to : item.cls);
   const fold = (into, item) => {
     const n = item.count || 1;
     into.count += n;
-    into.by[item.cls] = (into.by[item.cls] || 0) + n;
+    into.by[kindOf(item)] = (into.by[kindOf(item)] || 0) + n;
+    if (into.km === null && !item.aimed) into.km = item.km;
     if ((item.sev || 0) > (into.sev || 0)) {
       into.cls = item.cls;
       into.label = item.label;
       into.sev = item.sev;
+      into.aimed = item.aimed;
+      into.to = item.to;
     }
   };
   for (const item of items || []) {
@@ -246,22 +277,27 @@ export function mergeEdgeArrows(items, minGap, limit) {
     if (nearest && (nearestD < minGap || kept.length >= limit)) fold(nearest, item);
     else {
       const n = item.count || 1;
-      kept.push({ ...item, count: n, mixed: false, by: { [item.cls]: n } });
+      kept.push({ ...item, km: item.aimed ? null : item.km, count: n, mixed: false, by: { [kindOf(item)]: n } });
     }
   }
-  return kept.map(({ by, ...k }) => ({ ...k, mixed: Object.keys(by).length > 1, own: by[k.cls] || k.count }));
+  return kept.map(({ by, ...k }) => ({ ...k, mixed: Object.keys(by).length > 1, own: by[kindOf(k)] || k.count }));
 }
 
 /**
  * The words on an edge arrow. `own` is how many objects of the named kind are
  * behind it, `count` all of them: «Ракета та ще 3 · 61 км» is one missile and
- * three other targets, never four missiles.
+ * three other targets, never four missiles. An aimed one has no distance:
+ * «Балістика · курсом на Біла Церква».
  */
 export function edgeArrowText(a) {
   const total = a.count || 1;
   const own = a.mixed ? Math.min(a.own || 1, total) : total;
   const rest = total - own;
-  return a.label + (own > 1 ? ' ×' + own : '') + (rest > 0 ? ' та ще ' + rest : '') + ' · ' + a.km + ' км';
+  const named = a.label + (own > 1 ? ' ×' + own : '');
+  const others = rest > 0 ? ' та ще ' + rest : '';
+  if (!a.aimed) return named + others + ' · ' + a.km + ' км';
+  // The others come after the course, or they would read as sharing it.
+  return a.to ? named + ' · курсом на ' + a.to + (others && ',' + others) : named + others;
 }
 
 /**
@@ -308,6 +344,29 @@ export function nudgeLabels(labels, obstacles, offsets) {
   });
 }
 
+/**
+ * How far to move a box so that all of it is inside `area` and off every one
+ * of `blocks`, taking the shortest way out of each. A chip on the edge is
+ * centred on its spot, so a long name ran off the picture or under a panel.
+ */
+export function keepInside(box, area, blocks) {
+  const w = box.right - box.left;
+  const h = box.bottom - box.top;
+  let x = Math.max(area.left, Math.min(box.left, area.right - w));
+  let y = Math.max(area.top, Math.min(box.top, area.bottom - h));
+  // Bounded: two panels could hand a box back and forth.
+  for (let n = 0; n < 8; n++) {
+    const o = (blocks || []).find((b) => !(x + w <= b.left || x >= b.right || y + h <= b.top || y >= b.bottom));
+    if (!o) break;
+    const ways = [[o.left - w, y], [o.right, y], [x, o.top - h], [x, o.bottom]]
+      .filter(([px, py]) => px >= area.left && px + w <= area.right && py >= area.top && py + h <= area.bottom)
+      .sort((a, b) => Math.abs(a[0] - x) + Math.abs(a[1] - y) - Math.abs(b[0] - x) - Math.abs(b[1] - y));
+    if (!ways.length) break;
+    [x, y] = ways[0];
+  }
+  return { dx: x - box.left, dy: y - box.top };
+}
+
 /** Source text of the helpers above, as the page payload carries them. */
 export const PAGE_HELPERS = Object.freeze({
   edgePoint: edgePoint.toString(),
@@ -315,4 +374,5 @@ export const PAGE_HELPERS = Object.freeze({
   edgeArrowText: edgeArrowText.toString(),
   tallyDrawn: tallyDrawn.toString(),
   nudgeLabels: nudgeLabels.toString(),
+  keepInside: keepInside.toString(),
 });

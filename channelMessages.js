@@ -1,12 +1,17 @@
 import { fetchWithTimeout } from './fetchWithTimeout.js';
 import { esc, b, i } from './neptun/telegramFormat.js';
+import { SourceError, retryAfterMsOf } from './sources/sourceError.js';
 
 export const CHANNEL_URL = 'https://t.me/s/kpszsu';
 
 /** t.me is scraped on the "чому тривога" path — keep the wait short. */
 const CHANNEL_TIMEOUT_MS = 10_000;
 
-const MESSAGE_SELECTOR_REGEX = /<div class="tgme_widget_message_text[^"]*"[^>]*>([\s\S]*?)<\/div>/gi;
+// A reply carries the post it answers in front of its own text, in a block of
+// the same class. Taken as the text, @kpszsu's stand-down, posted as a reply to
+// the threat, would read as the threat again.
+const MESSAGE_SELECTOR_REGEX =
+  /<div class="tgme_widget_message_text(?![^"]*js-message_reply_text)[^"]*"[^>]*>([\s\S]*?)<\/div>/gi;
 
 const NAMED_ENTITIES = Object.freeze({
   amp: '&',
@@ -185,11 +190,41 @@ export function extractDatedMessages(html) {
   return out;
 }
 
-/** Fetches a public channel's preview page and returns its dated messages. */
-export async function fetchChannelFeed(handle, { fetchFn = globalThis.fetch, timeoutMs = CHANNEL_TIMEOUT_MS } = {}) {
+/** What t.me puts on the page when there is no post to show. */
+const NO_POSTS_MARKER = 'tme_no_messages_found';
+/** This many posts and not one text is no run of photos: the text's markup changed. */
+const UNREADABLE_POSTS = 5;
+
+const postCount = (html) => new Set(html.match(/data-post="[^"]+"/g)).size;
+
+/**
+ * Why a page that yielded no text cannot be taken for a quiet channel; null when
+ * it can. A channel with its preview switched off redirects to a 200 page with
+ * no posts at all: read as quiet, it would go unheard with `/status` saying all
+ * is well. So an unreadable page is an error, which the caller sees and backs
+ * off from.
+ */
+function unreadableReason(html) {
+  const posts = postCount(html);
+  if (posts >= UNREADABLE_POSTS) return `${posts} posts and no readable text`;
+  if (!posts && !html.includes(NO_POSTS_MARKER)) return 'not a channel page';
+  return null;
+}
+
+/**
+ * Fetches a public channel's preview page and returns its dated messages; with
+ * `after`, the page that follows that post number. A refusal, or a page that is
+ * not a readable channel, is a SourceError.
+ *
+ * Past `after` there is only what is new, where posts without text are a run of
+ * photos as likely as changed markup: the whole page is then asked for, once, to
+ * tell the two apart.
+ */
+export async function fetchChannelFeed(handle, { after, fetchFn = globalThis.fetch, timeoutMs = CHANNEL_TIMEOUT_MS } = {}) {
   const name = String(handle ?? '').replace(/^@/, '').trim();
   if (!name) throw new Error('channel handle is required');
-  const response = await fetchWithTimeout(`https://t.me/s/${name}`, {
+  const query = after ? `?after=${after}` : '';
+  const response = await fetchWithTimeout(`https://t.me/s/${name}${query}`, {
     fetchFn,
     timeoutMs,
     headers: {
@@ -198,11 +233,19 @@ export async function fetchChannelFeed(handle, { fetchFn = globalThis.fetch, tim
       'Accept-Language': 'uk,en;q=0.8',
     },
   });
-  if (!response?.ok) throw new Error(`Failed to load @${name} (status ${response?.status ?? 'unknown'})`);
+  if (!response?.ok) {
+    throw new SourceError(`Failed to load @${name} (status ${response?.status ?? 'unknown'})`, {
+      status: response?.status ?? null,
+      retryAfterMs: retryAfterMsOf(response),
+    });
+  }
   const html = await response.text();
   const messages = extractDatedMessages(html);
-  if (!messages.length && html.length > 0) {
-    console.warn(`[channelMessages] @${name} returned ${html.length} bytes but no messages — markup may have changed`);
+  const unreadable = messages.length ? null : unreadableReason(html);
+  if (unreadable && after && postCount(html) >= UNREADABLE_POSTS) {
+    const whole = await fetchChannelFeed(handle, { fetchFn, timeoutMs });
+    return whole.filter((m) => Number(m.id.split('/')[1]) > after);
   }
+  if (unreadable) throw new SourceError(`Failed to read @${name} (${unreadable})`, { status: response.status });
   return messages.map((m) => ({ ...m, channel: m.channel || `@${name}` }));
 }

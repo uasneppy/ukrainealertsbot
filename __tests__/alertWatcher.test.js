@@ -9,7 +9,6 @@ import {
   createAlertWatcher,
   formatAlertNotification,
   formatThreatNotification,
-  formatAdvisoryNotification,
 } from '../neptun/alertWatcher.js';
 import { resolveRegion } from '../neptun/regionResolver.js';
 import { stripHtml } from '../neptun/telegramFormat.js';
@@ -395,7 +394,7 @@ describe('state across restarts', () => {
   });
 });
 
-describe('live threat events (missiles / ballistics)', () => {
+describe('live threat events (missiles / KABs)', () => {
   const KYIV = resolveRegion('київ'); // city → status computed from coords, no geo needed
   const NO_ALERTS = { oblasts: [], raions: [] };
 
@@ -497,7 +496,7 @@ describe('live threat events (missiles / ballistics)', () => {
       threats: [
         missile('a', 49.55, 30.40, { heading: 0 }),
         missile('b', 49.55, 30.60, { heading: 0 }),
-        { id: 'c', type: 'ballistic', title: 'Балістика', lat: 49.60, lon: 30.52, heading: 0 },
+        missile('c', 49.60, 30.52, { subtype: 'kh22', heading: 0 }),
       ],
       alerts: NO_ALERTS,
     };
@@ -598,156 +597,57 @@ describe('wake() and re-entrancy (faster reaction)', () => {
   });
 });
 
-describe('advisories — a warning is not a missile', () => {
+describe('an advisory is not an object', () => {
   const KYIV = resolveRegion('київ');
-  const NO_ALERTS = { oblasts: [], raions: [] };
-  // NEPTUN places a ballistic advisory for a city on the city itself.
-  const advisory = (id, extra = {}) => ({
-    id, type: 'ballistic', title: 'Балістична загроза', lat: 50.45, lon: 30.52,
-    explanationShort: 'Висока ймовірність балістичного удару — реагуйте негайно.', ...extra,
-  });
+  const UNDER_ALERT = alertsFor(KYIV.oblastGeoKey);
+  const NO_ALERTS = alertsFor();
+  // A warning placed on the city itself, of a type that would be announced if
+  // it were read as an object (an old recording still carries such).
+  const advisory = {
+    id: 'adv', type: 'missile', title: 'Загроза ракетного удару', lat: 50.45, lon: 30.52,
+    explanationShort: 'Висока ймовірність ракетного удару — реагуйте негайно.',
+  };
 
-  function cityWatcher({ advisoryQuietMs } = {}) {
+  function cityWatcher(alerts = NO_ALERTS) {
     const notify = vi.fn();
-    const box = { snapshot: { threats: [], alerts: NO_ALERTS } };
+    const box = { snapshot: { threats: [], alerts } };
     let clock = 1_000_000;
     const watcher = createAlertWatcher({
       getSnapshot: () => box.snapshot,
-      getGeo: async () => ({}),
+      getGeo: async () => GEO,
       notify,
       listRegions: () => [{ region: KYIV, chatIds: ['1'] }],
-      ...(advisoryQuietMs !== undefined ? { advisoryQuietMs } : {}),
+      confirmOffMs: 30_000,
+      confirmOffThreatMs: 90_000,
       now: () => clock,
     });
     return { watcher, notify, box, advance: (ms) => { clock += ms; } };
   }
-  const ofKind = (result, kind) => result.announced.filter((a) => a.kind === kind);
 
-  it('announces a ballistic advisory as an advisory, never as an approaching target', async () => {
-    const { watcher, box } = cityWatcher();
+  it('over a subscribed city says nothing and does not hold the all-clear', async () => {
+    const { watcher, notify, box, advance } = cityWatcher(UNDER_ALERT);
     await watcher.tick();
 
-    box.snapshot = { threats: [advisory('adv1')], alerts: NO_ALERTS };
-    const result = await watcher.tick();
-
-    expect(ofKind(result, 'threat')).toHaveLength(0);
-    const advisories = ofKind(result, 'advisory');
-    expect(advisories).toHaveLength(1);
-    expect(advisories[0].events[0].threat.name).toBe('Загроза балістики');
-    expect(formatAdvisoryNotification(advisories[0])).not.toContain('наближається');
-  });
-
-  it('says it once — a re-issued track id inside the quiet window is silent', async () => {
-    const { watcher, notify, box, advance } = cityWatcher({ advisoryQuietMs: 60_000 });
-    await watcher.tick();
-
-    box.snapshot = { threats: [advisory('adv1')], alerts: NO_ALERTS };
-    await watcher.tick();
-    expect(notify).toHaveBeenCalledTimes(1);
-
-    // The feed drops the track and issues the same warning under a new id.
-    box.snapshot = { threats: [], alerts: NO_ALERTS };
-    advance(10_000);
-    await watcher.tick();
-    box.snapshot = { threats: [advisory('adv2')], alerts: NO_ALERTS };
-    advance(10_000);
-    await watcher.tick();
-    expect(notify).toHaveBeenCalledTimes(1);
-
-    // Well after the window, a new advisory is news again.
-    box.snapshot = { threats: [], alerts: NO_ALERTS };
-    advance(70_000);
-    await watcher.tick();
-    box.snapshot = { threats: [advisory('adv3')], alerts: NO_ALERTS };
-    advance(1_000);
-    await watcher.tick();
-    expect(notify).toHaveBeenCalledTimes(2);
-  });
-
-  it('seeds silently, and does not start a quiet window nobody was warned in', async () => {
-    const { watcher, notify, box, advance } = cityWatcher({ advisoryQuietMs: 60_000 });
-    box.snapshot = { threats: [advisory('adv1')], alerts: NO_ALERTS };
-    await watcher.tick(); // seed
-    expect(notify).not.toHaveBeenCalled();
-
-    // The same track a tick later is still not news…
-    advance(5_000);
+    box.snapshot = { threats: [advisory], alerts: UNDER_ALERT };
     await watcher.tick();
     expect(notify).not.toHaveBeenCalled();
 
-    // …but a new warning is: nothing shows the earlier one ever went out, and
-    // starting the window at boot silenced it for half an hour after a restart.
-    box.snapshot = { threats: [advisory('adv2')], alerts: NO_ALERTS };
-    advance(5_000);
+    box.snapshot = { threats: [advisory], alerts: NO_ALERTS };
     await watcher.tick();
-    expect(notify).toHaveBeenCalledTimes(1);
-    expect(notify.mock.calls[0][0]).toMatchObject({ kind: 'advisory' });
+    advance(30_000); // the plain hold, not the longer one for a target around
+    await watcher.tick();
+    expect(notify.mock.calls.map(([event]) => event)).toEqual([
+      expect.objectContaining({ kind: 'alert', active: false }),
+    ]);
+    expect(notify.mock.calls[0][0]).not.toHaveProperty('remaining');
   });
 
-  it('offers an advisory for a neighbouring place as nearby — further out only to the maximum mode', async () => {
-    const { watcher, notify, box } = cityWatcher();
-    await watcher.tick();
-    box.snapshot = { threats: [advisory('far', { lat: 49.55, lon: 30.52, locality: 'Біла Церква' })], alerts: NO_ALERTS }; // ~100 km south
-    await watcher.tick();
-    expect(notify).toHaveBeenCalledTimes(1);
-    const event = notify.mock.calls[0][0];
-    expect(event.events[0]).toMatchObject({ tier: 'max', nearby: true });
-    expect(stripHtml(formatAdvisoryNotification(event))).toContain('Оголошено поруч: Біла Церква');
-  });
-
-  it('offers an advisory just outside the region to everyone but the calm mode', async () => {
-    const { watcher, notify, box } = cityWatcher();
-    await watcher.tick();
-    box.snapshot = { threats: [advisory('close', { lat: 49.75, lon: 30.52 })], alerts: NO_ALERTS }; // ~78 km south
-    await watcher.tick();
-    expect(notify.mock.calls[0][0].events[0]).toMatchObject({ tier: 'standard', nearby: true });
-  });
-
-  it('ignores an advisory far from the region — a Kharkiv risk is not Kyiv news', async () => {
-    const { watcher, notify, box } = cityWatcher();
-    await watcher.tick();
-    box.snapshot = { threats: [advisory('kharkiv', { lat: 49.99, lon: 36.23 })], alerts: NO_ALERTS };
-    await watcher.tick();
-    expect(notify).not.toHaveBeenCalled();
-  });
-
-  it('says a warning for the region itself even after a nearby one', async () => {
-    const { watcher, notify, box, advance } = cityWatcher();
-    await watcher.tick();
-    box.snapshot = { threats: [advisory('close', { lat: 49.75, lon: 30.52 })], alerts: NO_ALERTS };
-    await watcher.tick();
-    advance(5_000);
-    box.snapshot = { threats: [advisory('close', { lat: 49.75, lon: 30.52 }), advisory('here')], alerts: NO_ALERTS };
-    await watcher.tick();
-    expect(notify).toHaveBeenCalledTimes(2);
-    expect(notify.mock.calls[1][0].events[0]).toMatchObject({ tier: 'calm' });
-  });
-
-  it('no longer treats a MiG-31K as a target approaching the region', async () => {
+  it('includes a MiG-31K marker, which is no target approaching the region', async () => {
     const { watcher, notify, box } = cityWatcher();
     await watcher.tick();
     box.snapshot = { threats: [{ id: 'mig', type: 'mig31k', title: 'МіГ-31К', lat: 50.45, lon: 30.52, heading: 0 }], alerts: NO_ALERTS };
     await watcher.tick();
     expect(notify).not.toHaveBeenCalled();
-  });
-});
-
-describe('formatAdvisoryNotification', () => {
-  const region = { name: 'Київ' };
-  const threat = { emoji: '💥', name: 'Загроза балістики', type: 'ballistic', explanationShort: 'Висока ймовірність балістичного удару.' };
-
-  it('reads as a warning about a risk, with NEPTUN\'s own words and the map hint', () => {
-    const text = formatAdvisoryNotification({ region, events: [{ threat }] });
-    expect(stripHtml(text)).toContain('⚠️ 💥 Загроза балістики — Київ');
-    expect(text).toContain('Висока ймовірність балістичного удару.');
-    expect(text).toContain('не зафіксований пуск');
-    expect(text).toContain('/map Київ');
-    expect(stripHtml(text)).not.toMatch(/над Київ|наближається|км/);
-  });
-
-  it('copes without an explanation', () => {
-    const text = formatAdvisoryNotification({ region, events: [{ threat: { ...threat, explanationShort: '' } }] });
-    expect(text.split('\n').filter(Boolean)[1]).toContain('попередження про ризик');
   });
 });
 

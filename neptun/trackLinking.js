@@ -1,8 +1,8 @@
 /**
  * Recognising one target under two track ids.
  *
- * NEPTUN identifies a track by an id, and re-issues the id when its sources
- * regroup a target — so one missile can become "a new missile approaching"
+ * A target is known by the id its source gives it, and a source that regroups
+ * its reports can give it a new one — so one missile can become "a new missile approaching"
  * twice. This module answers a narrow question: given the tracks that have
  * just vanished and the ones that have just appeared, which new id is
  * plausibly an old track continuing?

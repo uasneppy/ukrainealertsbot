@@ -133,8 +133,10 @@ export function quietAtNight(category, mode, kind = null) {
  * @param {(cacheKey: string) => { confirmed: boolean, at: number }|null} [now.alertState]
  * @param {((ids: string[], when: { since: number }) => boolean)|null} [now.targetsGone]
  *   whether every one of these targets is known to be gone (targetPresence.js)
+ * @param {((chatId: number|string, attack: string) => number|null)|null} [now.attackStep]
+ *   the step of this attack the chat has been told (attackMessages.js)
  */
-export function isSuperseded(item, { alertState = null, targetsGone = null } = {}) {
+export function isSuperseded(item, { alertState = null, targetsGone = null, attackStep = null } = {}) {
   const meta = item?.meta;
   if (!meta) return false;
   if (meta.kind === 'alert') {
@@ -146,6 +148,10 @@ export function isSuperseded(item, { alertState = null, targetsGone = null } = {
     if (!targetsGone || !Array.isArray(meta.ids) || meta.ids.length === 0) return false;
     return targetsGone(meta.ids.map(String), { since: item.createdAt ?? 0 }) === true;
   }
+  if (meta.kind === 'attack') {
+    // «Загроза» still in the queue after «ціль — Київ» was said reads as a step back.
+    return attackStep?.(item.chatId, meta.attack) > meta.step;
+  }
   return false;
 }
 
@@ -155,9 +161,11 @@ export function isSuperseded(item, { alertState = null, targetsGone = null } = {
  * region stands now. null when nothing is going on any more — an apology for
  * a warning about nothing is only noise.
  */
-export function formatCatchUp({ region, statusLine = '', inRegion = 0, near = 0, alertActive = null }) {
+export function formatCatchUp({ region, statusLine = '', inRegion = 0, aimed = 0, near = 0, alertActive = null }) {
   const targets = [];
   if (inRegion > 0) targets.push(`у регіоні ${inRegion}`);
+  // A target's point can be where it is heading, which is not being there.
+  if (aimed > 0) targets.push(`курсом на регіон ${aimed}`);
   if (near > 0) targets.push(`поблизу ${near}`);
   const quiet = alertActive === false || !statusLine;
   if (!targets.length && quiet) return null;
@@ -197,20 +205,6 @@ export function alertRoute(event) {
     ? event.level === 'yellow' && !event.previousLevel
     : event?.peakLevel === 'yellow';
   return yellowOnly ? ['alert', 'yellow'] : 'alert';
-}
-
-/**
- * Which settings category a regional advisory belongs to, and the dedupe key
- * that lets the nationwide version of the same warning silence it. Ballistic
- * risk is the one that arrives both ways (a NEPTUN marker over the city and
- * the Air Force's own message); the rest only ever come from the map.
- */
-export function advisoryRoute(threatType, regionCacheKey) {
-  const type = String(threatType ?? '').toLowerCase();
-  if (type === 'ballistic') {
-    return { category: 'ballistic', key: `ballistic_threat|${regionCacheKey}` };
-  }
-  return { category: 'targets', key: `${type}_advisory|${regionCacheKey}` };
 }
 
 /**

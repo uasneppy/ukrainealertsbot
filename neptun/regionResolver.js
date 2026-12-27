@@ -66,7 +66,8 @@ const OBLAST_DEFS = [
 // raionKey    — the city's raion in raions.geojson (raion-level alert checks);
 // adjectival  — the name itself declines like an adjective («у Лозовій»), so
 //               that ending does not mean the oblast;
-// alertKey    — set when the city is its own oblast-level alert unit (Київ, Севастополь).
+// alertKey    — set when the city is its own oblast-level alert unit (Київ, Севастополь);
+// hromada     — set where the city's hromada is not named after its raion.
 
 const CITY_DEFS = [
   { name: 'Київ', lat: 50.4501, lon: 30.5234, radiusKm: 65, oblastGeoKey: 'м. київ', raionKey: null, alertKey: 'м. київ', prefixes: ['київ', 'києв', 'киев'] },
@@ -97,7 +98,9 @@ const CITY_DEFS = [
   { name: 'Кривий Ріг', lat: 47.9105, lon: 33.3918, radiusKm: 45, oblastGeoKey: 'дніпропетровська', raionKey: 'криворізький', prefixes: ['кривий ріг', 'кривому роз', 'кривого рог', 'криворіж', 'кривой рог'] },
   { name: 'Кременчук', lat: 49.067, lon: 33.4204, radiusKm: 45, oblastGeoKey: 'полтавська', raionKey: 'кременчуцький', prefixes: ['кременчук', 'кременчуц', 'кременчуг'] },
   { name: 'Біла Церква', lat: 49.7956, lon: 30.131, radiusKm: 45, oblastGeoKey: 'київська', raionKey: 'білоцерківський', prefixes: ['біла церк', 'білій церк', 'білоцерків', 'белая церк'] },
-  { name: 'Севастополь', minor: true, lat: 44.6166, lon: 33.5254, radiusKm: 45, oblastGeoKey: 'севастополь', raionKey: null, alertKey: 'севастополь', prefixes: ['севастопол'] },
+  // Ushakov square rather than the quay: a point on the shore falls into the bay
+  // once the coastline is simplified.
+  { name: 'Севастополь', minor: true, lat: 44.6054, lon: 33.5221, radiusKm: 45, oblastGeoKey: 'севастополь', raionKey: null, alertKey: 'севастополь', prefixes: ['севастопол'] },
   { name: 'Сімферополь', minor: true, lat: 44.9521, lon: 34.1024, radiusKm: 45, oblastGeoKey: 'автономна республіка крим', raionKey: 'сімферопольський', prefixes: ['сімферопол', 'симферопол'] },
   // ── Not oblast centres ──
   // Prefixes here are longer than they need to be where a shorter one would
@@ -108,17 +111,17 @@ const CITY_DEFS = [
   { name: 'Бориспіль', minor: true, lat: 50.3527, lon: 30.955, radiusKm: 35, oblastGeoKey: 'київська', raionKey: 'бориспільський', prefixes: ['бориспіл', 'бориспол', 'бориспільськ'] },
   { name: 'Обухів', minor: true, lat: 50.1072, lon: 30.6183, radiusKm: 35, oblastGeoKey: 'київська', raionKey: 'обухівський', prefixes: ['обухів', 'обухов', 'обухівськ'] },
   { name: 'Вишгород', minor: true, lat: 50.5847, lon: 30.4894, radiusKm: 35, oblastGeoKey: 'київська', raionKey: 'вишгородський', prefixes: ['вишгород', 'вишгородськ'] },
-  { name: 'Ірпінь', minor: true, lat: 50.5218, lon: 30.2506, radiusKm: 35, oblastGeoKey: 'київська', raionKey: 'бучанський', prefixes: ['ірпін', 'ірпен'] },
+  { name: 'Ірпінь', minor: true, lat: 50.5218, lon: 30.2506, radiusKm: 35, oblastGeoKey: 'київська', raionKey: 'бучанський', hromada: 'ірпінська', prefixes: ['ірпін', 'ірпен'] },
   { name: 'Буча', minor: true, lat: 50.5486, lon: 30.2208, radiusKm: 35, oblastGeoKey: 'київська', raionKey: 'бучанський', prefixes: ['буча', 'бучі', 'бучу', 'бучею', 'бучанськ'] },
   { name: 'Фастів', minor: true, lat: 50.0767, lon: 29.9177, radiusKm: 35, oblastGeoKey: 'київська', raionKey: 'фастівський', prefixes: ['фастів', 'фастов', 'фастівськ'] },
-  { name: 'Васильків', minor: true, lat: 50.1775, lon: 30.3217, radiusKm: 35, oblastGeoKey: 'київська', raionKey: 'обухівський', prefixes: ['васильків', 'васильков'] },
+  { name: 'Васильків', minor: true, lat: 50.1775, lon: 30.3217, radiusKm: 35, oblastGeoKey: 'київська', raionKey: 'обухівський', hromada: 'васильківська', prefixes: ['васильків', 'васильков'] },
   { name: 'Умань', lat: 48.7484, lon: 30.2218, radiusKm: 40, oblastGeoKey: 'черкаська', raionKey: 'уманський', prefixes: ['уман', 'уманськ'] },
-  { name: 'Канів', minor: true, lat: 49.7517, lon: 31.4597, radiusKm: 35, oblastGeoKey: 'черкаська', raionKey: 'черкаський', prefixes: ['канів', 'канев', 'канівськ'] },
+  { name: 'Канів', minor: true, lat: 49.7517, lon: 31.4597, radiusKm: 35, oblastGeoKey: 'черкаська', raionKey: 'черкаський', hromada: 'канівська', prefixes: ['канів', 'канев', 'канівськ'] },
   { name: 'Нікополь', lat: 47.5712, lon: 34.3964, radiusKm: 40, oblastGeoKey: 'дніпропетровська', raionKey: 'нікопольський', prefixes: ['нікопол', 'нікопіл', 'нікопольськ'] },
   { name: 'Павлоград', lat: 48.535, lon: 35.8708, radiusKm: 40, oblastGeoKey: 'дніпропетровська', raionKey: 'павлоградський', prefixes: ['павлоград', 'павлоградськ'] },
   { name: "Кам'янське", minor: true, lat: 48.5113, lon: 34.6021, radiusKm: 35, oblastGeoKey: 'дніпропетровська', raionKey: "кам'янський", prefixes: ["кам'янськ", 'камянськ'] },
   { name: 'Синельникове', minor: true, lat: 48.318, lon: 35.5119, radiusKm: 35, oblastGeoKey: 'дніпропетровська', raionKey: 'синельниківський', prefixes: ['синельников', 'синельниківськ'] },
-  { name: 'Старокостянтинів', lat: 49.7575, lon: 27.2035, radiusKm: 40, oblastGeoKey: 'хмельницька', raionKey: 'хмельницький', prefixes: ['старокостянтин', 'старокон', 'старкон'] },
+  { name: 'Старокостянтинів', lat: 49.7575, lon: 27.2035, radiusKm: 40, oblastGeoKey: 'хмельницька', raionKey: 'хмельницький', hromada: 'старокостянтинівська', prefixes: ['старокостянтин', 'старокон', 'старкон'] },
   { name: "Кам'янець-Подільський", minor: true, lat: 48.6845, lon: 26.5853, radiusKm: 40, oblastGeoKey: 'хмельницька', raionKey: "кам'янець-подільський", prefixes: ["кам'янець", "кам'янець-подільськ", "кам'янц", "кам'янця-подільськ", "кам'янці-подільськ", "кам'янцю-подільськ"] },
   { name: 'Шепетівка', minor: true, lat: 50.1849, lon: 27.065, radiusKm: 35, oblastGeoKey: 'хмельницька', raionKey: 'шепетівський', prefixes: ['шепетівк', 'шепетівц', 'шепетівськ'] },
   { name: 'Конотоп', lat: 51.2403, lon: 33.2026, radiusKm: 40, oblastGeoKey: 'сумська', raionKey: 'конотопський', prefixes: ['конотоп', 'конотопськ'] },
@@ -141,14 +144,13 @@ const CITY_DEFS = [
   { name: 'Ковель', minor: true, lat: 51.2152, lon: 24.7085, radiusKm: 40, oblastGeoKey: 'волинська', raionKey: 'ковельський', prefixes: ['ковел', 'ковельськ'] },
   { name: 'Коростень', minor: true, lat: 50.95, lon: 28.6386, radiusKm: 40, oblastGeoKey: 'житомирська', raionKey: 'коростенський', prefixes: ['коростен', 'коростенськ'] },
   { name: 'Бердичів', minor: true, lat: 49.8992, lon: 28.6024, radiusKm: 35, oblastGeoKey: 'житомирська', raionKey: 'бердичівський', prefixes: ['бердич', 'бердичівськ'] },
-  // The feed still calls the raion by the city's old name.
-  { name: 'Звягель', minor: true, lat: 50.5833, lon: 27.6333, radiusKm: 40, oblastGeoKey: 'житомирська', raionKey: 'новоград-волинський', prefixes: ['звягел', 'звягельськ', 'новоград-волинськ'] },
+  { name: 'Звягель', minor: true, lat: 50.5833, lon: 27.6333, radiusKm: 40, oblastGeoKey: 'житомирська', raionKey: 'звягельський', prefixes: ['звягел', 'звягельськ', 'новоград-волинськ'] },
   { name: 'Вознесенськ', minor: true, lat: 47.5679, lon: 31.3336, radiusKm: 35, oblastGeoKey: 'миколаївська', raionKey: 'вознесенський', prefixes: ['вознесенськ'] },
   { name: 'Первомайськ', minor: true, lat: 48.0443, lon: 30.8507, radiusKm: 35, oblastGeoKey: 'миколаївська', raionKey: 'первомайський', prefixes: ['первомайськ'] },
-  { name: 'Південноукраїнськ', minor: true, lat: 47.8217, lon: 31.175, radiusKm: 35, oblastGeoKey: 'миколаївська', raionKey: 'вознесенський', prefixes: ['південноукраїнськ', 'южноукраїнськ'] },
+  { name: 'Південноукраїнськ', minor: true, lat: 47.8217, lon: 31.175, radiusKm: 35, oblastGeoKey: 'миколаївська', raionKey: 'вознесенський', hromada: 'південноукраїнська', prefixes: ['південноукраїнськ', 'южноукраїнськ'] },
   { name: 'Ізмаїл', lat: 45.3503, lon: 28.8403, radiusKm: 40, oblastGeoKey: 'одеська', raionKey: 'ізмаїльський', prefixes: ['ізмаїл', 'ізмаїльськ'] },
   { name: 'Краматорськ', lat: 48.7389, lon: 37.5848, radiusKm: 40, oblastGeoKey: 'донецька', raionKey: 'краматорський', prefixes: ['краматорськ'] },
-  { name: "Слов'янськ", minor: true, lat: 48.853, lon: 37.605, radiusKm: 35, oblastGeoKey: 'донецька', raionKey: 'краматорський', prefixes: ["слов'янськ", 'словянськ'] },
+  { name: "Слов'янськ", minor: true, lat: 48.853, lon: 37.605, radiusKm: 35, oblastGeoKey: 'донецька', raionKey: 'краматорський', hromada: "слов'янська", prefixes: ["слов'янськ", 'словянськ'] },
   { name: 'Мукачево', minor: true, lat: 48.4392, lon: 22.7178, radiusKm: 40, oblastGeoKey: 'закарпатська', raionKey: 'мукачівський', prefixes: ['мукачев', 'мукачів'] },
 ].map((c) => ({ kind: 'city', ...c }));
 
@@ -268,11 +270,22 @@ const toRegion = (def) => {
       oblastGeoKey: def.oblastGeoKey ?? null,
       raionKey: def.raionKey ?? null,
       alertKey: def.alertKey ?? null,
+      ...(def.hromada ? { hromada: def.hromada } : {}),
       cacheKey: `c:${def.name.toLowerCase()}`,
     };
   }
   return { kind: 'country', name: def.name, cacheKey: 'country' };
 };
+
+/**
+ * The key a city's hromada has in the siren list: «нікопольський» raion is
+ * «нікопольська» hromada, unless the city says otherwise.
+ *
+ * @returns {string|null} null for a city that is its own unit (Київ)
+ */
+export function hromadaKeyOf(region) {
+  return region?.hromada ?? region?.raionKey?.replace(/ий$/u, 'а') ?? null;
+}
 
 /**
  * Longest-prefix region match over already-cleaned text, with the city↔oblast

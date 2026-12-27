@@ -7,6 +7,7 @@ import {
   edgePoint,
   mergeEdgeArrows,
   edgeArrowText,
+  keepInside,
   tallyDrawn,
   nudgeLabels,
   buildAreaChips,
@@ -22,28 +23,23 @@ const AT = Date.parse('2026-12-18T00:14:05Z');
 
 describe('describeDataTime — whose time the map shows', () => {
   it('shows the time the data was true, not the time the picture was drawn', () => {
-    const d = describeDataTime({ dataAt: AT, dataAgeMs: 12_000, source: 'api', now: AT + 12_000 });
+    const d = describeDataTime({ dataAt: AT, dataAgeMs: 12_000, now: AT + 12_000 });
     expect(d.clock).toBe('02:14:05');
     expect(d.time).toBe('02:14');
     expect(d.known).toBe(true);
-    expect(d.backup).toBe(false);
   });
 
   it('says nothing about a delay while the data is seconds old', () => {
-    expect(describeDataTime({ dataAt: AT, dataAgeMs: 12_000, source: 'api', now: AT + 12_000 }).lag).toBe('');
+    expect(describeDataTime({ dataAt: AT, dataAgeMs: 12_000, now: AT + 12_000 }).lag).toBe('');
   });
 
   it('names the delay once the data is older than half a minute', () => {
-    expect(describeDataTime({ dataAt: AT, dataAgeMs: 45_000, source: 'api', now: AT + 45_000 }).lag).toBe('затримка 45 с');
-    expect(describeDataTime({ dataAt: AT, dataAgeMs: 200_000, source: 'api', now: AT + 200_000 }).lag).toBe('затримка 3 хв');
-  });
-
-  it('flags the backup source', () => {
-    expect(describeDataTime({ dataAt: AT, dataAgeMs: 4_000, source: 'stream', now: AT + 4_000 }).backup).toBe(true);
+    expect(describeDataTime({ dataAt: AT, dataAgeMs: 45_000, now: AT + 45_000 }).lag).toBe('затримка 45 с');
+    expect(describeDataTime({ dataAt: AT, dataAgeMs: 200_000, now: AT + 200_000 }).lag).toBe('затримка 3 хв');
   });
 
   it('works out the age from the clock when the snapshot gave none', () => {
-    expect(describeDataTime({ dataAt: AT, source: 'api', now: AT + 90_000 }).lag).toBe('затримка 2 хв');
+    expect(describeDataTime({ dataAt: AT, now: AT + 90_000 }).lag).toBe('затримка 2 хв');
   });
 
   it('falls back to the render time, marked as not known, when the data carries no time', () => {
@@ -51,7 +47,6 @@ describe('describeDataTime — whose time the map shows', () => {
     expect(d.clock).toBe('02:14:05');
     expect(d.known).toBe(false);
     expect(d.lag).toBe('');
-    expect(d.backup).toBe(false);
   });
 });
 
@@ -356,6 +351,33 @@ describe('buildAreaChips — oblast-wide tracks as one chip per oblast', () => {
   });
 });
 
+describe('keepInside — a chip that would be cut or covered is moved, not shortened', () => {
+  const area = { left: 0, top: 40, right: 1000, bottom: 700 };
+  const box = (left, top, w = 200, h = 20) => ({ left, top, right: left + w, bottom: top + h });
+
+  it('leaves a chip that is already whole', () => {
+    expect(keepInside(box(100, 100), area, [])).toEqual({ dx: 0, dy: 0 });
+  });
+
+  it('pulls a chip back over each side', () => {
+    expect(keepInside(box(-30, 300), area, [])).toEqual({ dx: 30, dy: 0 });
+    expect(keepInside(box(900, 300), area, [])).toEqual({ dx: -100, dy: 0 });
+    expect(keepInside(box(100, 30), area, [])).toEqual({ dx: 0, dy: 10 });
+    expect(keepInside(box(100, 690), area, [])).toEqual({ dx: 0, dy: -10 });
+  });
+
+  it('moves off a panel by the shortest way that stays inside', () => {
+    expect(keepInside(box(500, 50), area, [box(450, 40, 300, 30)])).toEqual({ dx: 0, dy: 20 });
+    expect(keepInside(box(750, 300), area, [box(900, 60, 100, 600)])).toEqual({ dx: -50, dy: 0 });
+  });
+
+  it('clears two panels, one after the other', () => {
+    const moved = keepInside(box(850, 50), area, [box(880, 45, 120, 500), box(600, 45, 270, 30)]);
+    expect(moved.dy).toBeGreaterThanOrEqual(25);
+    expect(850 + moved.dx + 200).toBeLessThanOrEqual(880);
+  });
+});
+
 describe('PAGE_HELPERS — the same functions, as the page receives them', () => {
   // The page gets these as source text and rebuilds them, so each has to work
   // with nothing from this module in scope.
@@ -364,7 +386,7 @@ describe('PAGE_HELPERS — the same functions, as the page receives them', () =>
   );
 
   it('ships every helper the page uses', () => {
-    expect(Object.keys(PAGE_HELPERS).sort()).toEqual(['edgeArrowText', 'edgePoint', 'mergeEdgeArrows', 'nudgeLabels', 'tallyDrawn']);
+    expect(Object.keys(PAGE_HELPERS).sort()).toEqual(['edgeArrowText', 'edgePoint', 'keepInside', 'mergeEdgeArrows', 'nudgeLabels', 'tallyDrawn']);
   });
 
   it('edgePoint survives the trip', () => {

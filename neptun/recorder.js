@@ -78,7 +78,8 @@ export function createRecorder({
   /** What makes two snapshots the same picture: everything but their age. */
   function pictureOf(snapshot) {
     if (!snapshot) return 'null';
-    return JSON.stringify([snapshot.threats ?? [], snapshot.alerts ?? null, snapshot.source ?? null]);
+    const { threats = [], alerts = null, facts = [], missing = [], source = null } = snapshot;
+    return JSON.stringify([threats, alerts, facts, missing, source]);
   }
 
   /**

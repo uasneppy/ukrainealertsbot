@@ -34,9 +34,9 @@ const alerts = {
 const NOW = new Date('2026-12-18T00:14:17Z'); // 02:14:17 in Kyiv
 const KYIV = { kind: 'city', name: 'Київ', lat: 50.45, lon: 30.52, radiusKm: 60 };
 
-async function draw({ threats, focus = null, dataAt = NOW.getTime() - 6_000, source = 'api', tweak = null }) {
+async function draw({ threats, focus = null, dataAt = NOW.getTime() - 6_000, tweak = null }) {
   const built = await buildMapPayload({
-    threats, alerts, geo, focus, dataAt, dataAgeMs: NOW.getTime() - dataAt, source, now: NOW,
+    threats, alerts, geo, focus, dataAt, dataAgeMs: NOW.getTime() - dataAt, now: NOW,
   });
   if (tweak) tweak(built.payload);
   const page = await runMapPage(_renderOnPage, built.payload);
@@ -55,6 +55,11 @@ const legendRow = (page, name) => (new RegExp(`<span>${name}</span><span class="
 const legendTotal = (page) => (/<span>Загрози<\/span><span>(\d+)<\/span>/.exec(page.html) || [])[1];
 
 describe('national map', () => {
+  it('explains the group badge without claiming the targets are near each other', async () => {
+    const { page } = await draw({ threats: [{ id: 'g', type: 'uav', title: 'БпЛА', lat: 50.6, lon: 31.2, count: 5 }] });
+    expect(page.html).toMatch(/<span>Кілька цілей<\/span>/);
+  });
+
   const threats = [
     { id: 'a', type: 'uav', title: 'БпЛА', lat: 50.6, lon: 31.2, heading: 250, count: 5, trail: [{ lat: 50.7, lon: 31.6 }] },
     { id: 'b', type: 'missile', title: 'Крилата ракета', lat: 49.0, lon: 33.0, heading: 300, uncertaintyKm: 40 },
@@ -93,11 +98,10 @@ describe('national map', () => {
     expect(page.html).not.toMatch(/data-badge/);
   });
 
-  it('late data and the backup source are said next to the clock (D1, D2)', async () => {
-    const { page } = await draw({ threats, dataAt: NOW.getTime() - 200_000, source: 'stream' });
+  it('late data is said next to the clock (D1, D2)', async () => {
+    const { page } = await draw({ threats, dataAt: NOW.getTime() - 200_000 });
     expect(page.html).toMatch(/Дані на<\/span>02:10:57/);
     expect(page.html).toMatch(/data-badge mono">затримка 3 хв/);
-    expect(page.html).toMatch(/data-badge mono">Запасне джерело/);
   });
 
   it('a course line to the 4-minute point ends in a dot; a direction stub has none (A14)', async () => {
@@ -127,7 +131,8 @@ describe('national map', () => {
   });
 
   it('explains nothing that is not on the picture', async () => {
-    const { page } = await draw({ threats: [{ id: 'x', type: 'uav', title: 'БпЛА', lat: 50, lon: 31 }] });
+    // A quadcopter has no nose to begin with, so an unknown course needs no key.
+    const { page } = await draw({ threats: [{ id: 'x', type: 'fpv', title: 'FPV-дрон', lat: 50, lon: 31 }] });
     expect(page.html).not.toMatch(/Позначення/);
     expect(page.html).not.toMatch(/edge-arrow/);
   });
@@ -264,5 +269,81 @@ describe('the extras never cost the map', () => {
     expect(page.ready).toBe(true);
     expect(page.html).toMatch(/<div class="clock">02:14/);
     expect(page.all('tgt')).toHaveLength(2);
+  });
+});
+
+describe('edge chips stay whole inside the picture', () => {
+  // A long name on the west edge, where the chip is centred 78 px in, with
+  // others on the remaining sides and the missing-data note up.
+  const threats = [
+    { id: 'w', type: 'uav', title: 'Реактивний БпЛА', lat: 50.45, lon: 29.8, heading: 90 },
+    ...[1, 2, 3, 4, 5, 6].map((n) => ({ id: `w${n}`, type: 'uav', title: 'БпЛА', lat: 50.45, lon: 29.8 - n / 1000, heading: 90 })),
+    { id: 'e', type: 'uav', title: 'Реактивний БпЛА', lat: 50.55, lon: 31.3, heading: 270 },
+    { id: 'n', type: 'missile', title: 'Крилата ракета', lat: 51.3, lon: 30.9, heading: 180 },
+    { id: 's', type: 'missile', title: 'Крилата ракета', lat: 49.4, lon: 30.52, heading: 0 },
+  ];
+  const overlap = (a, b) => !(a.right <= b.left || a.left >= b.right || a.bottom <= b.top || a.top >= b.bottom);
+
+  it('clear of the legend, the bars and the missing note, whatever the text', async () => {
+    const built = await buildMapPayload({
+      threats, alerts, geo, focus: KYIV, dataAt: NOW.getTime(), dataAgeMs: 0, missing: ['ballistic-missiles'], now: NOW,
+    });
+    const page = await runMapPage(_renderOnPage, built.payload);
+    const chips = page.all('edge-arrow');
+    expect(chips.map((c) => c.text).join(' | ')).toContain('та ще 6');
+    const blocks = ['legend', 'topbar', 'footer', 'data-missing'].map((cls) => page.all(cls)[0].getBoundingClientRect());
+    for (const chip of chips) {
+      const box = chip.getBoundingClientRect();
+      expect(box.left, chip.text).toBeGreaterThanOrEqual(0);
+      expect(box.right, chip.text).toBeLessThanOrEqual(1280);
+      for (const block of blocks) expect(overlap(box, block), chip.text).toBe(false);
+    }
+    // Moving a chip does not turn its arrow.
+    expect(page.html).toMatch(/--r:27\ddeg/);
+  });
+});
+
+// Kontur lists every missile of a salvo apart, all on the one point they are
+// aimed at: seven markers, one on another, and five labels stacked under them.
+describe('a salvo on one city', () => {
+  const salvo = Array.from({ length: 8 }, (_, n) => ({
+    id: `m${n}`, type: 'ballistic', title: 'Балістика', destination: true, heading: null,
+    ...(n === 5 ? { lat: 49.7968, lon: 30.1311, locality: 'Біла Церква' } : { lat: 50.4501, lon: 30.5234, locality: 'Київ' }),
+    updatedAt: new Date(NOW.getTime() - n * 5_000).toISOString(),
+  }));
+
+  it('is one marker with «×7» on the national map, and the legend still says eight', async () => {
+    const { page } = await draw({ threats: salvo });
+
+    expect(page.all('tgt')).toHaveLength(2);
+    expect(page.all('tgt-n').map((el) => el.text)).toEqual(['×7']);
+    expect(legendTotal(page)).toBe('8');
+    expect(legendRow(page, 'Балістика')).toBe('8');
+  });
+
+  it('is one label in the city view, and the arrow at the edge claims no kilometres', async () => {
+    const { page } = await draw({ threats: salvo, focus: KYIV });
+
+    expect(page.all('tgt')).toHaveLength(1);
+    expect(page.all('tgt-label').map((el) => el.text)).toEqual(['Балістика ×7 · курсом на Київ']);
+    expect(page.all('edge-arrow').map((el) => el.text)).toEqual(['Балістика · курсом на Біла Церква']);
+    expect(legendTotal(page)).toBe('7');
+    expect(legendRow(page, 'За межами кадру')).toBe('1');
+  });
+
+  it('an arrow shared with a target that has a position gives that target\'s distance only', async () => {
+    // The drone is farther out than the point the missile is aimed at.
+    const drone = { id: 'd', type: 'uav', title: 'БпЛА', lat: 49.55, lon: 30.05 };
+    const { page } = await draw({ threats: [salvo[5], drone], focus: KYIV });
+
+    expect(page.all('edge-arrow').map((el) => el.text)).toEqual(['Балістика · курсом на Біла Церква, та ще 1']);
+  });
+
+  it('an arrow named for a target with a position gives a distance, though an aimed one is nearer', async () => {
+    const bomb = { ...salvo[5], id: 'k', type: 'kab', title: 'КАБ' };
+    const missile = { id: 'r', type: 'missile', title: 'Крилата ракета', lat: 49.55, lon: 30.05 };
+    const { page } = await draw({ threats: [bomb, missile], focus: KYIV });
+
+    expect(page.all('edge-arrow').map((el) => el.text)).toEqual(['Ракета та ще 1 · 106 км']);
   });
 });

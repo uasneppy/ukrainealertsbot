@@ -30,6 +30,8 @@ const GEO = {
 
 const T0 = Date.parse('2026-12-17T20:00:00Z');
 const missile = (id, lat, lon, extra = {}) => ({ id, type: 'missile', title: 'Ракета', lat, lon, ...extra });
+// A missile that arrives as fast as ballistics and is still told per target.
+const kh22 = (id, lat, lon, extra = {}) => missile(id, lat, lon, { subtype: 'kh22', ...extra });
 const drone = (id, lat, lon, extra = {}) => ({ id, type: 'uav', title: 'БпЛА', lat, lon, ...extra });
 const kab = (id, extra = {}) => ({
   id, type: 'kab', title: 'КАБ — по області', region: 'Київська область', locality: 'Київська область',
@@ -170,11 +172,11 @@ describe('A1 — time to arrival, not kilometres', () => {
     expect(events[0].events[0]).toMatchObject({ stage: 'far', tier: 'max' });
   });
 
-  it('announces a ballistic missile on a course for the city in a much wider radius', async () => {
+  it('announces a fast missile on a course for the city in a much wider radius', async () => {
     const { watcher, set } = make();
     await watcher.tick();
     // ~300 km east, flying west: at its speed that is about three minutes.
-    set([{ id: 'b1', type: 'ballistic', title: 'Балістика', lat: 50.45, lon: 34.75, heading: 270 }]);
+    set([kh22('b1', 50.45, 34.75, { heading: 270 })]);
     const events = kinds(await watcher.tick(), 'threat');
     expect(events[0].events[0]).toMatchObject({ stage: 'near', tier: 'calm' });
   });
@@ -183,18 +185,18 @@ describe('A1 — time to arrival, not kilometres', () => {
   // схід · Високопілля». The marker had no course at all. A missile over
   // Херсонщина with nothing saying where it is going is not a threat to Київ,
   // and telling the city it «наближається» was simply untrue.
-  it('does not announce a ballistic marker with no course 395 km away', async () => {
+  it('does not announce a fast missile with no course 395 km away', async () => {
     const { watcher, set } = make();
     await watcher.tick();
-    set([{ id: 'b1', type: 'ballistic', title: 'Балістика', locality: 'Високопілля', lat: 47.5, lon: 33.5 }]);
+    set([kh22('b1', 47.5, 33.5, { locality: 'Високопілля' })]);
     expect(kinds(await watcher.tick(), 'threat')).toHaveLength(0);
   });
 
-  it('still announces a ballistic marker with no course when it is close enough to matter', async () => {
+  it('still announces a fast missile with no course when it is close enough to matter', async () => {
     const { watcher, set } = make();
     await watcher.tick();
     // ~150 km north-east: a minute of flight, and nothing rules the city out.
-    set([{ id: 'b1', type: 'ballistic', title: 'Балістика', lat: 51.4, lon: 32.0 }]);
+    set([kh22('b1', 51.4, 32.0)]);
     const events = kinds(await watcher.tick(), 'threat');
     expect(events[0].events[0]).toMatchObject({ stage: 'near', tier: 'calm' });
   });
@@ -202,7 +204,7 @@ describe('A1 — time to arrival, not kilometres', () => {
   it('does not say «наближається» about a target whose course nobody knows', async () => {
     const { watcher, set } = make();
     await watcher.tick();
-    set([{ id: 'b1', type: 'ballistic', title: 'Балістика', lat: 51.4, lon: 32.0 }]);
+    set([kh22('b1', 51.4, 32.0)]);
     const [event] = kinds(await watcher.tick(), 'threat');
     const text = stripHtml(formatThreatNotification(event));
     expect(text).not.toContain('наближається');
@@ -212,12 +214,12 @@ describe('A1 — time to arrival, not kilometres', () => {
   it('keeps «наближається» for a target that is known to be coming', async () => {
     const { watcher, set } = make();
     await watcher.tick();
-    set([{ id: 'b1', type: 'ballistic', title: 'Балістика', lat: 50.45, lon: 34.75, heading: 270 }]);
+    set([kh22('b1', 50.45, 34.75, { heading: 270 })]);
     const [event] = kinds(await watcher.tick(), 'threat');
     expect(stripHtml(formatThreatNotification(event))).toContain('наближається');
   });
 
-  // The new wording is for ballistics, whose radius is wide enough for the
+  // The new wording is for fast missiles, whose radius is wide enough for the
   // claim to be false. A cruise missile or a KAB is only announced close by,
   // and its messages stay exactly as they were.
   it('leaves the wording of other targets alone', async () => {
@@ -232,14 +234,14 @@ describe('A1 — time to arrival, not kilometres', () => {
   });
 
   it('lets the operator widen or narrow the no-course radius', async () => {
-    const far = { id: 'b1', type: 'ballistic', title: 'Балістика', lat: 47.5, lon: 33.5 };
+    const far = kh22('b1', 47.5, 33.5);
     const wide = make({ ballisticNoCourseKm: 400 });
     await wide.watcher.tick();
     wide.set([far]);
     expect(kinds(await wide.watcher.tick(), 'threat')).toHaveLength(1);
 
     // ~191 km north-east: inside the default 200, outside a radius of 185.
-    const near = { id: 'b2', type: 'ballistic', title: 'Балістика', lat: 51.85, lon: 32.1 };
+    const near = kh22('b2', 51.85, 32.1);
     const usual = make();
     await usual.watcher.tick();
     usual.set([near]);
@@ -250,10 +252,10 @@ describe('A1 — time to arrival, not kilometres', () => {
     expect(kinds(await narrow.watcher.tick(), 'threat')).toHaveLength(0);
   });
 
-  it('does not announce a ballistic missile flying away', async () => {
+  it('does not announce a fast missile flying away', async () => {
     const { watcher, set } = make();
     await watcher.tick();
-    set([{ id: 'b1', type: 'ballistic', title: 'Балістика', lat: 50.45, lon: 34.75, heading: 90 }]);
+    set([kh22('b1', 50.45, 34.75, { heading: 90 })]);
     expect(kinds(await watcher.tick(), 'threat')).toHaveLength(0);
   });
 
@@ -382,8 +384,8 @@ describe('A7 — silence is not calm', () => {
     expect((await watcher.tick()).announced).toHaveLength(0); // a short gap is not news
     advance(50_000);
     const lost = kinds(await watcher.tick(), 'data');
-    expect(lost).toHaveLength(1);
-    expect(lost[0]).toMatchObject({ state: 'lost' });
+    // No snapshot at all is both sources gone.
+    expect(lost.map((e) => [e.source, e.state])).toEqual([['targets', 'lost'], ['alerts', 'lost']]);
     expect(lost[0].regions.map((r) => r.region.cacheKey)).toEqual([KYIV.cacheKey]);
     expect(stripHtml(formatDataNotification({ state: 'lost', regions: [KYIV] }))).toContain('офіційн');
 
@@ -393,8 +395,7 @@ describe('A7 — silence is not calm', () => {
     set([], alerted);
     advance(8_000);
     const back = kinds(await watcher.tick(), 'data');
-    expect(back).toHaveLength(1);
-    expect(back[0]).toMatchObject({ state: 'restored' });
+    expect(back.map((e) => [e.source, e.state])).toEqual([['targets', 'restored'], ['alerts', 'restored']]);
 
     advance(8_000);
     expect((await watcher.tick()).announced).toHaveLength(0);
@@ -420,7 +421,7 @@ describe('A7 — silence is not calm', () => {
     advance(8_000);
     await watcher.tick();
     advance(50_000);
-    expect(kinds(await watcher.tick(), 'data')).toHaveLength(1);
+    expect(kinds(await watcher.tick(), 'data').map((e) => e.source)).toEqual(['targets', 'alerts']);
   });
 });
 

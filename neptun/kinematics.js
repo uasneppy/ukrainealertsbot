@@ -214,6 +214,8 @@ export function estimatePosition(threat, nowMs, { maxMs = estimateMaxAgeMs(threa
     ageMs: null,
   };
   if (!hasCourse(threat) || threat.destination === true || threat.areaOnly === true) return base;
+  // The source has moved it already; moved twice, it is past where it is.
+  if (threat.positionEstimated === true) return base;
   if (!Number.isFinite(threat.seenAt) || !Number.isFinite(nowMs)) return base;
   const ageMs = nowMs - threat.seenAt;
   if (ageMs < minMs) return { ...base, ageMs: Math.max(0, ageMs) };

@@ -7,7 +7,9 @@ import { describe, it, expect, beforeEach, vi } from 'vitest';
 
 import {
   cleanMessageText,
+  extractDatedMessages,
   extractMessageContents,
+  fetchChannelFeed,
   fetchLatestChannelMessages,
   formatChannelMessages,
 } from '../channelMessages.js';
@@ -76,6 +78,128 @@ describe('channelMessages utilities', () => {
 
     it('throws when html is not a string', () => {
       expect(() => extractMessageContents(undefined, 2)).toThrow('html must be a string');
+    });
+  });
+
+  describe('a reply', () => {
+    // The quoted post stands before the answer, in a block of the same family.
+    const post = (number, body) => `
+      <div class="tgme_widget_message_wrap js-widget_message_wrap">
+        <div class="tgme_widget_message" data-post="kpszsu/${number}">
+          ${body}
+          <time datetime="2026-12-26T00:0${number}:00+00:00">00:00</time>
+        </div>
+      </div>`;
+    const quoted = `
+      <a class="tgme_widget_message_reply" href="https://t.me/kpszsu/1">
+        <div class="tgme_widget_message_text js-message_reply_text" dir="auto">☄️ Загроза застосування балістичного озброєння</div>
+      </a>`;
+    const page = post(2, `${quoted}
+        <div class="tgme_widget_message_text js-message_text" dir="auto">📢 Відбій загрози застосування балістичного озброєння.</div>`)
+      + post(3, `${quoted}<a class="tgme_widget_message_photo_wrap"></a>`);
+
+    it('reads a reply by its own text', () => {
+      const own = '📢 Відбій загрози застосування балістичного озброєння.';
+      expect(extractDatedMessages(page).map((m) => [m.id, m.text])).toEqual([['kpszsu/2', own]]);
+      expect(extractMessageContents(page, 10)).toEqual([own]);
+    });
+  });
+
+  describe('fetchChannelFeed', () => {
+    const answer = (html) => ({ ok: true, status: 200, text: async () => html });
+    // As t.me answers `?after=` when nothing is newer.
+    const nothingNewer = `<div class="tgme_widget_message_wrap js-widget_message_wrap">
+      <div class="tgme_widget_message_centered"><div class="tme_no_messages_found">No posts found</div></div></div>`;
+    const posts = (count, body) => Array.from({ length: count }, (_, index) => `
+      <div class="tgme_widget_message_wrap js-widget_message_wrap">
+        <div class="tgme_widget_message" data-post="kpszsu/${index + 1}">${body}</div>
+      </div>`).join('');
+    const photo = '<a class="tgme_widget_message_photo_wrap"></a>';
+    const read = (html, options = {}) =>
+      fetchChannelFeed('kpszsu', { ...options, fetchFn: vi.fn().mockResolvedValue(answer(html)) });
+
+    it('reads a page that says it has no posts as nothing new, without a warning', async () => {
+      const warn = vi.spyOn(console, 'warn');
+      await expect(read(nothingNewer)).resolves.toEqual([]);
+      await expect(read(nothingNewer, { after: 107900 })).resolves.toEqual([]);
+      expect(warn).not.toHaveBeenCalled();
+      warn.mockRestore();
+    });
+
+    it('reads a few posts without text as nothing new', async () => {
+      const warn = vi.spyOn(console, 'warn');
+      await expect(read(posts(4, photo))).resolves.toEqual([]);
+      await expect(read(posts(4, photo), { after: 1 })).resolves.toEqual([]);
+      expect(warn).not.toHaveBeenCalled();
+      warn.mockRestore();
+    });
+
+    it('refuses a page with neither a post nor the «no posts» marker', async () => {
+      // What a channel with its preview switched off redirects to.
+      for (const html of ['<html><body><div class="tgme_page">@kpszsu</div></body></html>', '']) {
+        await expect(read(html)).rejects.toMatchObject({ name: 'SourceError', status: 200 });
+        await expect(read(html, { after: 5 })).rejects.toThrow('not a channel page');
+      }
+    });
+
+    it('refuses five or more posts of which not one has readable text', async () => {
+      const renamed = '<div class="tgme_widget_message_body">Київ: БпЛА</div>';
+      await expect(read(posts(5, renamed))).rejects.toThrow('no readable text');
+      await expect(read(posts(5, renamed), { after: 1 })).rejects.toThrow('no readable text');
+    });
+
+    describe('five posts without text after the last one read', () => {
+      const renamed = '<div class="tgme_widget_message_body">Київ: БпЛА</div>';
+      const text = '<div class="tgme_widget_message_text js-message_text" dir="auto">Київ: БпЛА</div>';
+      const pages = (after, whole) => vi.fn()
+        .mockResolvedValueOnce(answer(after)).mockResolvedValueOnce(answer(whole));
+
+      it('are a run of photos when the whole page still has text', async () => {
+        const fetchFn = pages(posts(5, photo), posts(3, text));
+        await expect(fetchChannelFeed('kpszsu', { fetchFn, after: 3 })).resolves.toEqual([]);
+        expect(fetchFn.mock.calls.map(([url]) => url)).toEqual([
+          'https://t.me/s/kpszsu?after=3', 'https://t.me/s/kpszsu',
+        ]);
+      });
+
+      it('give the newer posts the whole page has text for', async () => {
+        const fetchFn = pages(posts(5, photo), posts(9, text));
+        const read = await fetchChannelFeed('kpszsu', { fetchFn, after: 7 });
+        expect(read.map((post) => post.id)).toEqual(['kpszsu/8', 'kpszsu/9']);
+      });
+
+      it('are an error when the whole page is unreadable too', async () => {
+        const fetchFn = pages(posts(5, renamed), posts(20, renamed));
+        await expect(fetchChannelFeed('kpszsu', { fetchFn, after: 3 })).rejects.toThrow('no readable text');
+        expect(fetchFn).toHaveBeenCalledTimes(2);
+      });
+
+      it('cost no second request otherwise', async () => {
+        for (const html of [posts(4, photo), nothingNewer, posts(2, text)]) {
+          const fetchFn = vi.fn().mockResolvedValue(answer(html));
+          await fetchChannelFeed('kpszsu', { fetchFn, after: 1 });
+          expect(fetchFn).toHaveBeenCalledTimes(1);
+        }
+      });
+    });
+
+    it('asks for the whole page, or for what follows a post', async () => {
+      const mockFetch = vi.fn().mockResolvedValue(answer(nothingNewer));
+      await fetchChannelFeed('@kpszsu', { fetchFn: mockFetch });
+      await fetchChannelFeed('@kpszsu', { fetchFn: mockFetch, after: 107900 });
+      expect(mockFetch.mock.calls.map(([url]) => url)).toEqual([
+        'https://t.me/s/kpszsu',
+        'https://t.me/s/kpszsu?after=107900',
+      ]);
+    });
+
+    it('refuses with the status and the wait that was asked for', async () => {
+      const mockFetch = vi.fn().mockResolvedValue({
+        ok: false, status: 429, headers: new Headers({ 'retry-after': '37' }), text: async () => '',
+      });
+      await expect(fetchChannelFeed('kpszsu', { fetchFn: mockFetch })).rejects.toMatchObject({
+        name: 'SourceError', status: 429, retryAfterMs: 37_000,
+      });
     });
   });
 

@@ -14,7 +14,7 @@ import {
   etaThresholdMin,
   formatEta,
 } from '../neptun/kinematics.js';
-import { haversineKm } from '../neptun/regionContext.js';
+import { haversineKm, buildRegionStatus } from '../neptun/regionContext.js';
 
 const KYIV = { lat: 50.45, lon: 30.523 };
 const SQUARE = {
@@ -137,6 +137,19 @@ describe('estimatePosition', () => {
   it('never moves an area-only or destination point', () => {
     expect(estimatePosition({ ...threat, destination: true }, t0 + 60_000).estimated).toBe(false);
     expect(estimatePosition({ ...threat, lat: null, lon: null }, t0 + 60_000).estimated).toBe(false);
+  });
+
+  it('does not move a position the source already estimates', () => {
+    const est = estimatePosition({ ...threat, positionEstimated: true }, t0 + 60_000);
+    expect(est).toMatchObject({ lat: threat.lat, lon: threat.lon, estimated: false });
+  });
+
+  it('knows that about a threat as a region lists it, which is what the watcher times', () => {
+    const [listed] = buildRegionStatus({
+      region: { kind: 'city', name: 'Київ', lat: 50.45, lon: 30.523, radiusKm: 1000 },
+      threats: [{ ...threat, id: 'a', positionEstimated: true }],
+    }).threatsIn;
+    expect(estimatePosition({ ...listed, seenAt: t0 }, t0 + 60_000).estimated).toBe(false);
   });
 });
 

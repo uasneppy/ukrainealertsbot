@@ -3,19 +3,22 @@
  *
  * Usage:
  *   node scripts/render-preview.js mock [out.png] [регіон]   — synthetic scenario
- *   node scripts/render-preview.js live [out.png] [регіон]   — current NEPTUN data
+ *   node scripts/render-preview.js live [out.png] [регіон]   — current Kontur and alerts.in.ua data
+ *                                 (needs KONTUR_API_KEY and ALERTS_IN_UA_TOKEN)
  *
  * Examples:
  *   node scripts/render-preview.js mock /tmp/kyiv.png "київ"
  *   node scripts/render-preview.js live /tmp/kharkiv.png "харківська область"
  *
  * To see the map's warnings about its own data (mock mode):
- *   PREVIEW_DATA_AGE_S=200 PREVIEW_SOURCE=stream node scripts/render-preview.js mock /tmp/late.png
+ *   PREVIEW_DATA_AGE_S=200 node scripts/render-preview.js mock /tmp/late.png
+ *   PREVIEW_MISSING=ballistic-missiles PREVIEW_ALERTS=unknown node scripts/render-preview.js mock /tmp/missing.png
  */
 
 import fs from 'fs/promises';
 import { renderNeptunMap } from '../neptun/mapRenderer.js';
-import { fetchSnapshot } from '../neptun/neptunApi.js';
+import { getGeoData } from '../neptun/fetchGeo.js';
+import { createLiveSnapshot } from '../sources/liveSnapshot.js';
 import { resolveRegion } from '../neptun/regionResolver.js';
 
 const mode = process.argv[2] ?? 'mock';
@@ -32,7 +35,7 @@ const MOCK = {
     { id: 'm3', type: 'fpv',      title: 'FPV-дрон',       lat: 49.95, lon: 36.45, locality: 'Чугуїв',   region: 'Харківська область' },
     { id: 'm4', type: 'missile',  title: 'Крилата ракета', lat: 48.55, lon: 31.95, locality: 'Новоукраїнка', region: 'Кіровоградська область', heading: 315 },
     { id: 'm5', type: 'ballistic', title: 'Балістика',     lat: 49.25, lon: 34.10, locality: 'Кобеляки', region: 'Полтавська область', heading: 290 },
-    { id: 'm6', type: 'kab',      title: 'КАБ',            lat: 49.70, lon: 37.60, locality: 'Ізюм',     region: 'Харківська область' },
+    { id: 'm6', type: 'kab',      title: 'КАБ',            lat: 49.70, lon: 37.60, locality: 'Ізюм',     region: 'Харківська область', destination: true },
     { id: 'm7', type: 'recon',    title: 'Розвідник',      lat: 51.30, lon: 33.40, locality: 'Конотоп',  region: 'Сумська область' },
     { id: 'm8', type: 'mig31k',   title: 'МіГ-31К',        lat: 46.10, lon: 33.60 },
     { id: 'm9', type: 'shahed-x', title: 'Новий тип',      lat: 47.60, lon: 34.30 },
@@ -60,6 +63,12 @@ const MOCK = {
     // Beyond a Kyiv city frame, to the north and to the east: arrows on its edge.
     { id: 'f1', type: 'uav', title: 'Група БпЛА', count: 3, lat: 51.12, lon: 30.65, locality: 'Славутич', region: 'Київська область', heading: 185 },
     { id: 'f2', type: 'missile', title: 'Крилата ракета', lat: 50.59, lon: 32.39, locality: 'Прилуки', region: 'Чернігівська область', heading: 265 },
+    // A jet drone that has all but reached the place it was aimed at: no course.
+    { id: 'j2', type: 'uav', title: 'Реактивний БпЛА', lat: 50.4615, lon: 29.8092, region: 'Київська область', heading: null,
+      courseTo: { name: 'Макарів', lat: 50.4597, lon: 29.8092 }, trail: [{ lat: 50.4615, lon: 29.8092 }] },
+    // One with the next place named.
+    { id: 'j3', type: 'uav', title: 'БпЛА', lat: 49.95, lon: 36.05, region: 'Харківська область', heading: 250,
+      courseTo: { name: 'Валки', lat: 49.84, lon: 35.62 } },
     // Kyiv-area scenario for region previews (with trails, as in the live feed):
     {
       id: 'k1', type: 'uav', title: 'БпЛА', lat: 50.5111, lon: 30.7909,
@@ -80,8 +89,12 @@ const MOCK = {
     },
   ],
   alerts: {
-    // Levels as NEPTUN sends them since September 2026: red — missile /
-    // massive drone threat, yellow — drone threat.
+    // Sirens of single towns and hromadas: listed, never painted.
+    cities: [
+      { key: 'липецька', name: 'Липецька територіальна громада', oblast: 'Харківська область', since: '2026-07-18T14:01:00Z', place: 'hromada', ...RED },
+    ],
+    // Levels as alerts.in.ua sends them: red — missile / massive drone threat,
+    // yellow — drone threat.
     oblasts: [
       { key: 'харківська', name: 'Харківська область', since: '2026-07-18T17:20:00Z', ...RED },
       { key: 'луганська',  name: 'Луганська область',  since: '2022-04-04T16:45:00Z', level: 'red' },
@@ -106,26 +119,56 @@ const MOCK = {
   },
 };
 
+const ENDPOINT_TYPES = {
+  drones: ['uav', 'fpv', 'recon'],
+  'cruise-missiles': ['missile'],
+  'guided-bombs': ['kab'],
+  'ballistic-missiles': ['ballistic'],
+};
+
 const focus = regionArg ? resolveRegion(regionArg) : null;
 if (regionArg && (!focus || focus.kind === 'country')) {
   console.error(`Не вдалося розпізнати регіон: "${regionArg}"`);
   process.exit(1);
 }
 
-// The clock on the map is the time of the data. Live: the feed's own stamp.
-// Mock: a few seconds ago from the main source, unless told otherwise.
+/** One reading of each source. */
+async function readLive() {
+  const unset = ['KONTUR_API_KEY', 'ALERTS_IN_UA_TOKEN'].filter((name) => !process.env[name]?.trim());
+  if (unset.length) {
+    console.error(`Не задано: ${unset.join(', ')}`);
+    process.exit(1);
+  }
+  const live = createLiveSnapshot({
+    konturKey: process.env.KONTUR_API_KEY,
+    alertsToken: process.env.ALERTS_IN_UA_TOKEN,
+    getGeo: getGeoData,
+  });
+  live.start();
+  try {
+    return await live.get();
+  } finally {
+    live.stop();
+  }
+}
+
+// The clock on the map is the time of the data. Live: the oldest answer in use.
+// Mock: a few seconds ago, unless told otherwise.
 let data;
 if (mode === 'live') {
-  const snapshot = await fetchSnapshot();
-  const builtAt = Date.parse(snapshot.serverTime ?? '');
-  data = {
-    ...snapshot,
-    source: 'api',
-    ...(Number.isFinite(builtAt) ? { dataAt: builtAt, dataAgeMs: Math.max(0, Date.now() - builtAt) } : {}),
-  };
+  data = await readLive();
 } else {
   const ageMs = (Number(process.env.PREVIEW_DATA_AGE_S) || 8) * 1000;
-  data = { ...MOCK, dataAt: Date.now() - ageMs, dataAgeMs: ageMs, source: process.env.PREVIEW_SOURCE === 'stream' ? 'stream' : 'api' };
+  // PREVIEW_MISSING takes its targets off the picture, as the snapshot would.
+  const missing = (process.env.PREVIEW_MISSING ?? '').split(',').map((s) => s.trim()).filter(Boolean);
+  const gone = new Set(missing.flatMap((endpoint) => ENDPOINT_TYPES[endpoint] ?? []));
+  data = {
+    threats: MOCK.threats.filter((t) => !gone.has(t.type)),
+    alerts: process.env.PREVIEW_ALERTS === 'unknown' ? { oblasts: [], raions: [], cities: [], unknown: true } : MOCK.alerts,
+    missing,
+    dataAt: Date.now() - ageMs,
+    dataAgeMs: ageMs,
+  };
 }
 const { buffer, caption } = await renderNeptunMap({ ...data, focus });
 await fs.writeFile(out, buffer);

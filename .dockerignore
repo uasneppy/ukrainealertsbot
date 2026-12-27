@@ -10,9 +10,6 @@ npm-debug.log*
 .git
 .gitignore
 
-# GeoJSON cache — downloaded at runtime (see neptun/fetchGeo.js)
-neptun/geo
-
 # Tests & dev-only scripts — not needed in the production image
 __tests__
 scripts

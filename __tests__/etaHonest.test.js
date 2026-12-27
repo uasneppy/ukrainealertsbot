@@ -119,7 +119,7 @@ describe('what a chat is told', () => {
     ['Х-101', { type: 'missile', title: 'Х-101' }, 350, 800],
     ['Циркон', { type: 'missile', title: 'Циркон' }, 480, 7000],
     ['Х-32', { type: 'missile', title: 'Х-32' }, 390, 4000],
-    ['Іскандер-М', { type: 'ballistic', title: 'Іскандер-М' }, 380, 6000],
+    ['Х-22', { type: 'missile', title: 'Х-22', subtype: 'kh22' }, 380, 4000],
   ])('%s: every time given is the real time to the city, to within a minute', async (_name, threat, startKm, speed) => {
     const said = await fly({ threat, startKm, speed, stepS: speed > 2000 ? 2 : 10 });
     expect(said.length).toBeGreaterThanOrEqual(2);

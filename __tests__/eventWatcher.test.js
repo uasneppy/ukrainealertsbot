@@ -54,13 +54,13 @@ describe('createEventWatcher', () => {
     const { watcher, notify, box, advance } = make({ messages: [] });
     await watcher.tick();
 
-    box.messages = [msg('Зафіксовано зліт 7 бортів Ту-95МС з аеродрому Оленья', { channel: '@rozvidkaneba', date: at(20) })];
+    box.messages = [msg('Зафіксовано зліт 7 бортів Ту-95МС з аеродрому Оленья', { channel: '@monitorwarr', date: at(20) })];
     advance(20_000);
     const result = await watcher.tick();
 
     expect(result.announced).toHaveLength(1);
     expect(notify).toHaveBeenCalledWith(expect.objectContaining({
-      kind: 'strategic_takeoff', category: 'strategic', count: 7, channel: '@rozvidkaneba',
+      kind: 'strategic_takeoff', category: 'strategic', count: 7, channel: '@monitorwarr',
     }));
   });
 
@@ -82,7 +82,7 @@ describe('createEventWatcher', () => {
     box.messages = [msg('Зліт МіГ-31К!', { date: at(10) })];
     advance(10_000);
     await watcher.tick();
-    box.messages = [msg('Зліт МіГ-31К!', { date: at(10) }), msg('МіГ-31К в повітрі', { channel: '@rozvidkaneba', date: at(20) })];
+    box.messages = [msg('Зліт МіГ-31К!', { date: at(10) }), msg('МіГ-31К в повітрі', { channel: '@monitorwarr', date: at(20) })];
     advance(10_000);
     await watcher.tick();
     expect(notify).toHaveBeenCalledTimes(1);
@@ -120,7 +120,7 @@ describe('createEventWatcher', () => {
     expect(notify).not.toHaveBeenCalled();
   });
 
-  it('accepts "all" to trust every channel, and matches handles case-insensitively', async () => {
+  it('matches handles case-insensitively, and reads «all» as the three default channels', async () => {
     const { watcher, notify, box, advance } = make({ messages: [], channels: ['KPSZSU'] });
     await watcher.tick();
     box.messages = [msg('Пуски Калібрів!', { channel: '@KpSzSu', date: at(10) })];
@@ -131,6 +131,10 @@ describe('createEventWatcher', () => {
     const all = make({ messages: [], channels: 'all' });
     await all.watcher.tick();
     all.box.messages = [msg('Пуски Калібрів!', { channel: '@anyone', date: at(10) })];
+    all.advance(10_000);
+    await all.watcher.tick();
+    expect(all.notify).not.toHaveBeenCalled();
+    all.box.messages = [msg('Пуски Калібрів!', { channel: '@monitorwarr', date: at(20) })];
     all.advance(10_000);
     await all.watcher.tick();
     expect(all.notify).toHaveBeenCalledTimes(1);
@@ -170,7 +174,7 @@ describe('createEventWatcher', () => {
     await watcher.tick();
 
     expect(notify).toHaveBeenCalledTimes(1);
-    expect(notify.mock.calls[0][0]).toMatchObject({ kind: 'mig31k_takeoff', channel: 'NEPTUN', count: 2 });
+    expect(notify.mock.calls[0][0]).toMatchObject({ kind: 'mig31k_takeoff', channel: 'КОНТУР', count: 2 });
   });
 
   it('deduplicates the same take-off across the map and the channel feed', async () => {
@@ -264,7 +268,7 @@ describe('createEventWatcher — a new wave is told by its content, not by a clo
     advance(20_000);
     await watcher.tick();
     // Another channel rephrases it a minute later: still the first launch.
-    box.messages = [msg('Балістика з Курської області, пуск', { channel: '@rozvidkaneba', date: at(70) })];
+    box.messages = [msg('Балістика з Курської області, пуск', { channel: '@monitorwarr', date: at(70) })];
     advance(60_000);
     await watcher.tick();
     expect(notify).toHaveBeenCalledTimes(1);
@@ -293,7 +297,7 @@ describe('createEventWatcher — a new wave is told by its content, not by a clo
     box.messages = [msg('Зліт МіГ-31К з Саваслейки', { date: at(10) })];
     advance(20_000);
     await watcher.tick();
-    box.messages = [msg('МіГ-31К досі в повітрі', { channel: '@rozvidkaneba', date: at(500) })];
+    box.messages = [msg('МіГ-31К досі в повітрі', { channel: '@monitorwarr', date: at(500) })];
     advance(490_000);
     await watcher.tick();
     expect(notify).toHaveBeenCalledTimes(1);
@@ -304,7 +308,7 @@ describe('createEventWatcher — a new wave is told by its content, not by a clo
     box.messages = [msg('Пуск ~20 шахедів з Курська', { date: at(10) })];
     advance(20_000);
     await watcher.tick();
-    box.messages = [msg('Орієнтовно 20 шахедів, пуск з Курська', { channel: '@rozvidkaneba', date: at(200) })];
+    box.messages = [msg('Орієнтовно 20 шахедів, пуск з Курська', { channel: '@monitorwarr', date: at(200) })];
     advance(190_000);
     await watcher.tick();
     expect(notify).toHaveBeenCalledTimes(1);
@@ -346,7 +350,7 @@ describe('createEventWatcher — the type of a post may come from a slower, smar
     const { watcher, notify, box, advance } = makeWith(detect);
     await watcher.tick();
 
-    box.messages = [msg('По балістиці: пуск можливий, ризик застосування балістики підвищено', { channel: '@ukrainian_intelligence', date: at(20) })];
+    box.messages = [msg('По балістиці: пуск можливий, ризик застосування балістики підвищено', { channel: '@war_monitor', date: at(20) })];
     advance(20_000);
     await watcher.tick();
 
@@ -359,11 +363,11 @@ describe('createEventWatcher — the type of a post may come from a slower, smar
     const { watcher, box, advance } = makeWith(detect);
     await watcher.tick();
 
-    box.messages = [msg('Пуск балістики з Брянщини', { channel: '@rozvidkaneba', date: at(20) })];
+    box.messages = [msg('Пуск балістики з Брянщини', { channel: '@monitorwarr', date: at(20) })];
     advance(20_000);
     await watcher.tick();
 
-    expect(detect).toHaveBeenCalledWith('Пуск балістики з Брянщини', { channel: '@rozvidkaneba', date: at(20) });
+    expect(detect).toHaveBeenCalledWith('Пуск балістики з Брянщини', { channel: '@monitorwarr', date: at(20) });
   });
 
   it('announces nothing for a post the verdict clears', async () => {
@@ -437,7 +441,7 @@ describe('createEventWatcher — the type of a post may come from a slower, smar
 
     box.messages = [
       msg('Пуск балістики з Брянщини! Курс на Київ', { date: at(20) }),
-      msg('Балістика — тема сьогоднішнього ефіру', { channel: '@rozvidkaneba', date: at(22) }),
+      msg('Балістика — тема сьогоднішнього ефіру', { channel: '@monitorwarr', date: at(22) }),
     ];
     advance(25_000);
     await watcher.tick();

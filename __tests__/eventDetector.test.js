@@ -4,6 +4,7 @@
  * take-off is covered by the siren that follows; a false "Kalibr launched" at
  * 3 a.m. gets the bot muted, after which it warns nobody.
  */
+import { mentionedRegions } from '../neptun/regionMentions.js';
 import { describe, it, expect } from 'vitest';
 
 import { detectEvents, formatEventNotification, quoteMessage, mentionsSubject, EVENT_KINDS } from '../neptun/eventDetector.js';
@@ -401,5 +402,60 @@ describe('mentionsSubject — what a post must name before a kind can be announc
     expect(mentionsSubject('kalibr_launch', 'Пуск балістики з Брянщини')).toBe(false);
     expect(mentionsSubject('ballistic_launch', 'Пуски шахедів з Курська')).toBe(false);
     expect(mentionsSubject('uav_launch', 'Зліт МіГ-31К')).toBe(false);
+  });
+});
+
+describe('reads the posts of 25–26 December right', () => {
+  const kinds = (text) => detectEvents(text, { unsure: true }).map((e) => e.kind);
+
+  it.each(['По балістичних цілях чисто.', 'Наразі чисто.', 'По балістиці — чисто.'])(
+    '«%s» is neither a launch nor a stand-down', (text) => {
+      expect(kinds(text)).toEqual([]);
+    });
+
+  it('«чисто» does not take back a launch beside it, nor «чисто балістика»', () => {
+    expect(kinds('По балістиці чисто, але пуск на Харків.')).toContain('ballistic_launch');
+    expect(kinds('Чисто балістична атака на Київ.')).toContain('ballistic_launch');
+  });
+
+  it.each([
+    ['Балістика на Київ, по решті чисто.', 'ballistic_launch'],
+    ['Балістика на Харків, Київ чисто', 'ballistic_launch'],
+    ['2 балістики на Дніпро, по Запоріжжю чисто', 'ballistic_launch'],
+    ['Поки чисто, але загроза балістики зберігається.', 'ballistic_threat'],
+    ['Балістика на Харків! По Києву чисто.', 'ballistic_launch'],
+    ['Чисто балістична атака на Київ.', 'ballistic_launch'],
+    ['Чисто. Загроза балістики з Криму триває.', 'ballistic_threat'],
+  ])('«чисто» speaks only for its own clause: «%s» is %s', (text, kind) => {
+    expect(detectEvents(text).map((e) => e.kind)).toEqual([kind]);
+  });
+
+  it.each([
+    'По балістичних цілях чисто.', 'По балістиці чисто, відбою ще немає.', 'Балістика вже чисто',
+    'Було 3 балістики, зараз чисто.', 'Було 3 балістики на Київ, зараз чисто.',
+  ])('«%s» stays nothing, for the second reader too', (text) => {
+    expect(kinds(text)).toEqual([]);
+  });
+
+  it('«Наближення Циркону» is a Zircon on its way, to both cities', () => {
+    const [event, ...rest] = detectEvents('❗ Наближення Циркону Київ/Бровари.');
+    expect(rest).toEqual([]);
+    expect(event).toMatchObject({ kind: 'zircon_launch', track: true });
+    expect([...mentionedRegions('❗ Наближення Циркону Київ/Бровари.')]).toEqual(expect.arrayContaining(['c:київ', 'c:бровари']));
+  });
+
+  it('an approach that is only possible stays a warning', () => {
+    expect(kinds('Загроза наближення Цирконів.')).toEqual(['zircon_threat']);
+    expect(kinds('Можливе наближення Циркону.')).toEqual([]);
+  });
+
+  it.each([
+    '🚀 Балістика повз Прилуки, курсом на Київщину.', 'Швидкісна ціль на Харків з півночі.', '❗ 6х балістичних ракет на Київ.',
+  ])('«%s» is a ballistic launch', (text) => {
+    expect(detectEvents(text).map((e) => e.kind)).toEqual(['ballistic_launch']);
+  });
+
+  it.each(['☄ Вихід у напрямку Києва', 'Повторний вихід'])('«%s» names no weapon', (text) => {
+    expect(kinds(text)).toEqual([]);
   });
 });

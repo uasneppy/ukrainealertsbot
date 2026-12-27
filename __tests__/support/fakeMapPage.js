@@ -61,8 +61,10 @@ function makePage() {
         const x = Number((/left:(-?[\d.]+)px/.exec(attrs) || [])[1] || 0);
         const y = Number((/top:(-?[\d.]+)px/.exec(attrs) || [])[1] || 0);
         const w = len * CHAR_PX + 30;
-        return { left: x - w / 2, top: y - 11, w, h: 22 };
+        return { left: x - w / 2, top: y - 11, w, h: 22, centred: true };
       }
+      // Hung under the clock, left of the legend (CSS: top 52, right 252).
+      case 'data-missing': { const w = len * 8 + 20; return { left: W - 252 - w, top: 52, w, h: 30 }; }
       case 'legend': return { left: W - 235, top: 56, w: 224, h: 420 };
       case 'topbar': return { left: 0, top: 0, w: W, h: 44 };
       case 'footer': return { left: 0, top: H - 22, w: W, h: 22 };
@@ -84,12 +86,17 @@ function makePage() {
         const box = boxFor(cls, at, attrs, inner, size);
         if (!box) continue;
         const el = {
-          cls, text: text(inner), style: {}, offsetWidth: box.w, offsetHeight: box.h,
+          cls, text: text(inner),
+          // The inline position such an element is written with.
+          style: box.centred ? { left: `${box.left + box.w / 2}px`, top: `${box.top + box.h / 2}px` } : {},
+          offsetWidth: box.w, offsetHeight: box.h,
           getAttribute: (name) => (new RegExp(`${name}="([^"]*)"`).exec(attrs) || [])[1] ?? null,
           getBoundingClientRect() {
             const dy = Number((/translateY\((-?[\d.]+)px\)/.exec(el.style.transform || '') || [])[1] || 0);
-            const left = box.left + (box.offsetStyle ? parseFloat(el.style.left) || 0 : 0);
-            const top = box.top + dy + (box.offsetStyle ? parseFloat(el.style.top) || 0 : 0);
+            // A centred element's left/top is its middle, and the page may move it.
+            const moved = (prop, side, extent) => (box.centred && el.style[prop] ? parseFloat(el.style[prop]) - extent / 2 : side);
+            const left = moved('left', box.left, box.w) + (box.offsetStyle ? parseFloat(el.style.left) || 0 : 0);
+            const top = moved('top', box.top, box.h) + dy + (box.offsetStyle ? parseFloat(el.style.top) || 0 : 0);
             return { left, top, right: left + box.w, bottom: top + box.h, width: box.w, height: box.h };
           },
         };

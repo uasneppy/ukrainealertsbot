@@ -60,7 +60,7 @@ const DEFAULT_OFF_KEYS = new Set(NOTIFY_CATEGORIES.filter((c) => c.defaultOff).m
 export const CHAT_MODES = Object.freeze([
   { key: 'calm',     short: 'Спокійний',    label: 'спокійний',    hint: 'тривоги, цілі вже над регіоном або курсом на нього, балістика; уночі пуски та зльоти носіїв — без звуку' },
   { key: 'standard', short: 'Стандартний',  label: 'стандартний',  hint: 'те саме й цілі на підльоті: за хвилини до регіону, а не лише за кілометри' },
-  { key: 'max',      short: 'Максимальний', label: 'максимальний', hint: 'те саме й цілі на курсі, що ще далеко, та попередження в сусідніх районах' },
+  { key: 'max',      short: 'Максимальний', label: 'максимальний', hint: 'те саме й цілі на курсі, що ще далеко' },
 ]);
 export const DEFAULT_CHAT_MODE = 'standard';
 const MODE_KEYS = new Set(CHAT_MODES.map((m) => m.key));

@@ -86,7 +86,7 @@ describe('watching a source', () => {
     let at = T0;
     const presence = createTargetPresence({ settleMs: 10_000, now: () => at });
     const snapshots = [
-      { threats: [{ id: 7 }], alerts: {}, source: 'api' },
+      { threats: [{ id: 7 }], alerts: {}, source: 'live' },
       { threats: [], alerts: {}, source: 'stream' },
       null,
     ];
@@ -101,9 +101,71 @@ describe('watching a source', () => {
     expect(presence.gone(['7'], { since: T0 })).toBe(false);
   });
 
+  it('takes an absence only from a live read', async () => {
+    let at = T0;
+    const presence = createTargetPresence({ settleMs: 10_000, now: () => at });
+    let snapshot = { threats: [{ id: 7 }], source: 'live' };
+    const source = presence.watching({ get: async () => snapshot });
+    await source.get();
+    for (const name of ['api', 'live']) {
+      at += 15_000;
+      snapshot = { threats: [], source: name };
+      await source.get();
+      expect(presence.gone(['7'], { since: T0 })).toBe(name === 'live');
+    }
+  });
+
   it('lets a failing source fail', async () => {
     const presence = createTargetPresence();
     const source = presence.watching({ get: async () => { throw new Error('down'); } });
     await expect(source.get()).rejects.toThrow('down');
+  });
+});
+
+// Kontur fails one list at a time: a read without `guided-bombs` says nothing
+// about a bomb.
+describe('a read with a missing endpoint proves nothing gone', () => {
+  const read = (threats, missing = []) => ({ source: 'live', threats, missing });
+  const bomb = { id: 'k1', endpoint: 'guided-bombs' };
+  const rocket = { id: 'm1', endpoint: 'cruise-missiles' };
+  const timed = () => {
+    let clock = T0;
+    let snapshot = null;
+    const presence = createTargetPresence({ settleMs: 10_000, now: () => clock });
+    const source = presence.watching({ get: async () => snapshot });
+    return {
+      presence,
+      async read(threats, missing) {
+        snapshot = read(threats, missing);
+        await source.get();
+        clock += 30_000;
+      },
+    };
+  };
+
+  it('keeps an id of a missing endpoint, and drops one of an endpoint that answered', async () => {
+    const t = timed();
+    await t.read([bomb, rocket]);
+    await t.read([], ['guided-bombs']);
+    expect(t.presence.gone(['k1'], { since: T0 })).toBe(false);
+    expect(t.presence.gone(['m1'], { since: T0 })).toBe(true);
+    await t.read([]);
+    expect(t.presence.gone(['k1'], { since: T0 })).toBe(true);
+  });
+
+  it('says nothing about an id it never saw listed while anything is missing', async () => {
+    const t = timed();
+    await t.read([], ['drones']);
+    expect(t.presence.gone(['old'], { since: T0 - 60_000 })).toBe(false);
+    await t.read([]);
+    expect(t.presence.gone(['old'], { since: T0 - 60_000 })).toBe(true);
+  });
+
+  it('remembers the endpoint when another source lists the id without one', async () => {
+    const t = timed();
+    await t.read([bomb]);
+    t.presence.observe({ ids: ['k1'], at: T0 + 5_000 });
+    await t.read([], ['cruise-missiles']);
+    expect(t.presence.gone(['k1'], { since: T0 })).toBe(true);
   });
 });
