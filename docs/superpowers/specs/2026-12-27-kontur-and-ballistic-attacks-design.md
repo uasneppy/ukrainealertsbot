@@ -241,7 +241,9 @@ raion file, as they are today. Nothing is downloaded at start-up and the
 ### 2. When a source is missing
 
 - **Sirens unknown:** no transition is announced and none is seeded. Texts and
-  the map say «Стан тривоги невідомий», never "no alert".
+  the map say «Стан тривоги невідомий», never "no alert". A region that was
+  subscribed to in that time was shown no state, so an alert that is on when the
+  sirens return is announced to it.
 - **Targets unknown:** texts and the map say which kind is missing («Дані про
   балістику недоступні»). A target of that kind is never called gone.
 - People in the middle of something are told once and told again when it is back,
@@ -285,7 +287,16 @@ An attack starts with the first of these. It ends with a stand-down, or after 10
 minutes with nothing new and nothing listed (`BALLISTIC_WAVE_GAP_MS`). A bare
 threat with no launch ends after 60 minutes. What comes next is a new attack,
 except that a bare threat («загроза балістики триває») within 30 minutes of an
-attack that ended by silence is still about that one.
+attack that ended by silence is still about that one. If that attack never got
+past a threat, it is opened again without a sound: its message must not go on
+saying that nothing new has come. A post that is already older than the silence
+that ends an attack starts none.
+
+A stand-down ends only what is older than it. Posts are read late after an
+outage or a restart, and by then a new missile may be flying: a target that
+appeared, or a channel's post written, after the stand-down keeps the attack
+going. The stand-down's line gives the time the channel wrote it, not the time
+the bot read it. The same holds for the other stand-downs (aviation, MiG-31K).
 
 The attack hears every ballistic post that passed the detector, the AI reader and
 the age limit, before the "is this news" windows: those windows are for messages,
@@ -304,7 +315,10 @@ What the chat was last told is a step:
 3. **yours** — the target is one of the chat's regions, by Kontur, or a post names
    it. A post may name a region the missile only flies over («Балістична ракета
    на Сумщині, курсом на Чернігівщину»), so on a post alone the title says
-   «напрямок», and «ціль» only once Kontur gives the place.
+   «напрямок», and «ціль» only once Kontur gives the place. When Kontur names
+   only an oblast, that is the target of the oblast and of every city in it
+   (Київ for Київщина): nobody knows which one it is. The title names the oblast,
+   and the place line says «точне місце невідоме».
 
 The attack is nationwide, but a wave is counted per chat: if Харків is hit every
 8 minutes all night, a chat on Київ that was told "yours" at 01:00 hears a new
@@ -351,14 +365,16 @@ What it looks like:
   ask for. A warning never waits for it. It can say «дані про тривогу
   недоступні». Messages about cruise missiles, Х-22, KABs and drones get the
   same line, and events that come from Kontur are signed «КОНТУР, неофіційні
-  дані».
+  дані»; the attack message carries that signature in its last line while
+  anything in it comes from Kontur («Оновлено: 02:14 · КОНТУР, неофіційні дані»).
 - An older message of the same attack ends with «Далі — у новішому повідомленні
   нижче».
-- Edits: at least 5 s apart per chat, and only while no new warning is waiting
-  in the queue. A 429 on an edit pauses edits, not warnings.
+- Edits: at least 5 s apart per chat, and only while no message could go out at
+  that moment. One that waits for its own chat's 429, or for room in a group's
+  minute, holds nobody else's edits. A 429 on an edit pauses edits, not warnings.
 - A queued message is withheld when the chat has already been told a higher
-  step. One that expired or failed was not told: the next check writes it anew
-  from what is true then.
+  step. One that expired or failed was not told, nor was one withheld with
+  nothing newer behind it: the next check writes it anew from what is true then.
 - Settings: the «Балістика» category, a «Кинджал» among Kontur's targets
   included. A chat with it off and «МіГ-31К» on still gets a «Кинджал» launch
   from a post, as today. A MiG-31K stand-down does not end an attack.

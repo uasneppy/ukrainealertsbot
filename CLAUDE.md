@@ -163,12 +163,16 @@ missile was coming for it.
 gives a target and a count. So there is no distance, course or time for them,
 and a place counts as a chat's own only where it cannot be a neighbour's: a city
 within 15 km of its centre (or «поруч» inside its circle), an oblast inside its
-border, Київщина also for Київ. A message per track id and stage made eight
-missiles read as dozens: ids, posts and Kontur's alerts feed one record, and a
+border, Київщина also for Київ. A target that names only an oblast is every
+city's in it, with «точне місце невідоме». A message per track id and stage made
+eight missiles read as dozens: ids, posts and Kontur's alerts feed one record, and a
 chat gets one message that is edited, with sound only when something changes for
 the reader (a higher step, a second region, something new after a quiet gap).
 The total is the larger of Kontur's count and the channels', never their sum.
 An attack that falls silent is "no longer in the data", which is not a відбій.
+A stand-down ends only what is older than it: posts are read late after an
+outage, and one that called off a missile launched since would be the worst
+message this bot can send.
 Every message about a target carries the official siren's state, or says it is
 unavailable: Kontur's terms forbid warnings built on its data alone. A warning
 never waits for it.
