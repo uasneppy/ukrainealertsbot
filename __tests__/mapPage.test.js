@@ -34,9 +34,9 @@ const alerts = {
 const NOW = new Date('2026-12-18T00:14:17Z'); // 02:14:17 in Kyiv
 const KYIV = { kind: 'city', name: 'Київ', lat: 50.45, lon: 30.52, radiusKm: 60 };
 
-async function draw({ threats, focus = null, dataAt = NOW.getTime() - 6_000, source = 'api', tweak = null }) {
+async function draw({ threats, focus = null, dataAt = NOW.getTime() - 6_000, tweak = null }) {
   const built = await buildMapPayload({
-    threats, alerts, geo, focus, dataAt, dataAgeMs: NOW.getTime() - dataAt, source, now: NOW,
+    threats, alerts, geo, focus, dataAt, dataAgeMs: NOW.getTime() - dataAt, now: NOW,
   });
   if (tweak) tweak(built.payload);
   const page = await runMapPage(_renderOnPage, built.payload);
@@ -93,11 +93,10 @@ describe('national map', () => {
     expect(page.html).not.toMatch(/data-badge/);
   });
 
-  it('late data and the backup source are said next to the clock (D1, D2)', async () => {
-    const { page } = await draw({ threats, dataAt: NOW.getTime() - 200_000, source: 'stream' });
+  it('late data is said next to the clock (D1, D2)', async () => {
+    const { page } = await draw({ threats, dataAt: NOW.getTime() - 200_000 });
     expect(page.html).toMatch(/Дані на<\/span>02:10:57/);
     expect(page.html).toMatch(/data-badge mono">затримка 3 хв/);
-    expect(page.html).toMatch(/data-badge mono">Запасне джерело/);
   });
 
   it('a course line to the 4-minute point ends in a dot; a direction stub has none (A14)', async () => {
@@ -127,7 +126,8 @@ describe('national map', () => {
   });
 
   it('explains nothing that is not on the picture', async () => {
-    const { page } = await draw({ threats: [{ id: 'x', type: 'uav', title: 'БпЛА', lat: 50, lon: 31 }] });
+    // A quadcopter has no nose to begin with, so an unknown course needs no key.
+    const { page } = await draw({ threats: [{ id: 'x', type: 'fpv', title: 'FPV-дрон', lat: 50, lon: 31 }] });
     expect(page.html).not.toMatch(/Позначення/);
     expect(page.html).not.toMatch(/edge-arrow/);
   });

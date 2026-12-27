@@ -10,7 +10,8 @@
  *   node scripts/render-preview.js live /tmp/kharkiv.png "харківська область"
  *
  * To see the map's warnings about its own data (mock mode):
- *   PREVIEW_DATA_AGE_S=200 PREVIEW_SOURCE=stream node scripts/render-preview.js mock /tmp/late.png
+ *   PREVIEW_DATA_AGE_S=200 node scripts/render-preview.js mock /tmp/late.png
+ *   PREVIEW_MISSING=ballistic-missiles PREVIEW_ALERTS=unknown node scripts/render-preview.js mock /tmp/missing.png
  */
 
 import fs from 'fs/promises';
@@ -60,6 +61,12 @@ const MOCK = {
     // Beyond a Kyiv city frame, to the north and to the east: arrows on its edge.
     { id: 'f1', type: 'uav', title: 'Група БпЛА', count: 3, lat: 51.12, lon: 30.65, locality: 'Славутич', region: 'Київська область', heading: 185 },
     { id: 'f2', type: 'missile', title: 'Крилата ракета', lat: 50.59, lon: 32.39, locality: 'Прилуки', region: 'Чернігівська область', heading: 265 },
+    // A jet drone that has all but reached the place it was aimed at: no course.
+    { id: 'j2', type: 'uav', title: 'Реактивний БпЛА', lat: 50.4615, lon: 29.8092, region: 'Київська область', heading: null,
+      courseTo: { name: 'Макарів', lat: 50.4597, lon: 29.8092 }, trail: [{ lat: 50.4615, lon: 29.8092 }] },
+    // One with the next place named.
+    { id: 'j3', type: 'uav', title: 'БпЛА', lat: 49.95, lon: 36.05, region: 'Харківська область', heading: 250,
+      courseTo: { name: 'Валки', lat: 49.84, lon: 35.62 } },
     // Kyiv-area scenario for region previews (with trails, as in the live feed):
     {
       id: 'k1', type: 'uav', title: 'БпЛА', lat: 50.5111, lon: 30.7909,
@@ -80,8 +87,12 @@ const MOCK = {
     },
   ],
   alerts: {
-    // Levels as NEPTUN sends them since September 2026: red — missile /
-    // massive drone threat, yellow — drone threat.
+    // Sirens of single towns and hromadas: listed, never painted.
+    cities: [
+      { key: 'липецька', name: 'Липецька територіальна громада', oblast: 'Харківська область', since: '2026-07-18T14:01:00Z', place: 'hromada', ...RED },
+    ],
+    // Levels as alerts.in.ua sends them: red — missile / massive drone threat,
+    // yellow — drone threat.
     oblasts: [
       { key: 'харківська', name: 'Харківська область', since: '2026-07-18T17:20:00Z', ...RED },
       { key: 'луганська',  name: 'Луганська область',  since: '2022-04-04T16:45:00Z', level: 'red' },
@@ -106,6 +117,13 @@ const MOCK = {
   },
 };
 
+const ENDPOINT_TYPES = {
+  drones: ['uav', 'fpv', 'recon'],
+  'cruise-missiles': ['missile'],
+  'guided-bombs': ['kab'],
+  'ballistic-missiles': ['ballistic'],
+};
+
 const focus = regionArg ? resolveRegion(regionArg) : null;
 if (regionArg && (!focus || focus.kind === 'country')) {
   console.error(`Не вдалося розпізнати регіон: "${regionArg}"`);
@@ -125,7 +143,16 @@ if (mode === 'live') {
   };
 } else {
   const ageMs = (Number(process.env.PREVIEW_DATA_AGE_S) || 8) * 1000;
-  data = { ...MOCK, dataAt: Date.now() - ageMs, dataAgeMs: ageMs, source: process.env.PREVIEW_SOURCE === 'stream' ? 'stream' : 'api' };
+  // PREVIEW_MISSING takes its targets off the picture, as the snapshot would.
+  const missing = (process.env.PREVIEW_MISSING ?? '').split(',').map((s) => s.trim()).filter(Boolean);
+  const gone = new Set(missing.flatMap((endpoint) => ENDPOINT_TYPES[endpoint] ?? []));
+  data = {
+    threats: MOCK.threats.filter((t) => !gone.has(t.type)),
+    alerts: process.env.PREVIEW_ALERTS === 'unknown' ? { oblasts: [], raions: [], cities: [], unknown: true } : MOCK.alerts,
+    missing,
+    dataAt: Date.now() - ageMs,
+    dataAgeMs: ageMs,
+  };
 }
 const { buffer, caption } = await renderNeptunMap({ ...data, focus });
 await fs.writeFile(out, buffer);

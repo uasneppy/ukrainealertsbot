@@ -22,28 +22,23 @@ const AT = Date.parse('2026-12-18T00:14:05Z');
 
 describe('describeDataTime — whose time the map shows', () => {
   it('shows the time the data was true, not the time the picture was drawn', () => {
-    const d = describeDataTime({ dataAt: AT, dataAgeMs: 12_000, source: 'api', now: AT + 12_000 });
+    const d = describeDataTime({ dataAt: AT, dataAgeMs: 12_000, now: AT + 12_000 });
     expect(d.clock).toBe('02:14:05');
     expect(d.time).toBe('02:14');
     expect(d.known).toBe(true);
-    expect(d.backup).toBe(false);
   });
 
   it('says nothing about a delay while the data is seconds old', () => {
-    expect(describeDataTime({ dataAt: AT, dataAgeMs: 12_000, source: 'api', now: AT + 12_000 }).lag).toBe('');
+    expect(describeDataTime({ dataAt: AT, dataAgeMs: 12_000, now: AT + 12_000 }).lag).toBe('');
   });
 
   it('names the delay once the data is older than half a minute', () => {
-    expect(describeDataTime({ dataAt: AT, dataAgeMs: 45_000, source: 'api', now: AT + 45_000 }).lag).toBe('затримка 45 с');
-    expect(describeDataTime({ dataAt: AT, dataAgeMs: 200_000, source: 'api', now: AT + 200_000 }).lag).toBe('затримка 3 хв');
-  });
-
-  it('flags the backup source', () => {
-    expect(describeDataTime({ dataAt: AT, dataAgeMs: 4_000, source: 'stream', now: AT + 4_000 }).backup).toBe(true);
+    expect(describeDataTime({ dataAt: AT, dataAgeMs: 45_000, now: AT + 45_000 }).lag).toBe('затримка 45 с');
+    expect(describeDataTime({ dataAt: AT, dataAgeMs: 200_000, now: AT + 200_000 }).lag).toBe('затримка 3 хв');
   });
 
   it('works out the age from the clock when the snapshot gave none', () => {
-    expect(describeDataTime({ dataAt: AT, source: 'api', now: AT + 90_000 }).lag).toBe('затримка 2 хв');
+    expect(describeDataTime({ dataAt: AT, now: AT + 90_000 }).lag).toBe('затримка 2 хв');
   });
 
   it('falls back to the render time, marked as not known, when the data carries no time', () => {
@@ -51,7 +46,6 @@ describe('describeDataTime — whose time the map shows', () => {
     expect(d.clock).toBe('02:14:05');
     expect(d.known).toBe(false);
     expect(d.lag).toBe('');
-    expect(d.backup).toBe(false);
   });
 });
 

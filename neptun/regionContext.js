@@ -23,6 +23,8 @@ import {
 import { identifyWeapon } from './weapons.js';
 import { esc, b, i } from './telegramFormat.js';
 import { lastSeenAt, formatAge } from './threatFreshness.js';
+import { DATA_CREDIT } from './sourceNotes.js';
+import { hromadaKeyOf } from './regionResolver.js';
 
 // ── Geometry helpers ──────────────────────────────────────────────────────────
 
@@ -164,8 +166,8 @@ export function fmtKyivTime(iso) {
 }
 
 /**
- * "~31 км", or "~31 км (±10)" when NEPTUN's own uncertainty is a material part
- * of the distance. A bare "~31 км" for a position NEPTUN places within ±10 km
+ * "~31 км", or "~31 км (±10)" when the feed's own uncertainty is a material part
+ * of the distance. A bare "~31 км" for a position the feed places within ±10 km
  * reads as a measurement it isn't; ±4 on a 96 km distance is noise and stays
  * off the line.
  */
@@ -175,11 +177,31 @@ export function formatDistance(distanceKm, uncertaintyKm) {
   return u >= 5 && u * 4 >= d ? `~${d} км (±${u})` : `~${d} км`;
 }
 
+// Apostrophes are typed three ways, and a hromada missed for one is a siren missed.
+const plainKey = (value) => normalizeAlertKey(value).replace(/[’ʼ`´]/g, "'");
+
 // ── Region status ─────────────────────────────────────────────────────────────
+
+/** Closer to the next named place than this, the target is there, not headed there. */
+const AT_PLACE_KM = 1;
+
+/**
+ * The next place a moving target is aimed at, as the feed names it: `to` while
+ * it is on its way, `at` once it is there. A point that already is the
+ * destination, an oblast-wide track and a warning have neither.
+ */
+export function nextPlace(t) {
+  const name = t?.courseTo?.name;
+  if (!name || t.destination === true || isAreaOnly(t) || threatNature(t) === 'advisory') return { to: '', at: '' };
+  const { lat, lon } = t.courseTo;
+  const there = [t.lat, t.lon, lat, lon].every(Number.isFinite) && haversineKm(t.lat, t.lon, lat, lon) < AT_PLACE_KM;
+  return there ? { to: '', at: name } : { to: name, at: '' };
+}
 
 const describeThreat = (t, { distanceKm, direction, directionShort, inRegion, bearingFromRegion = null }) => {
   const type = String(t?.type ?? 'unknown').toLowerCase();
   const nature = threatNature(t);
+  const next = nextPlace(t);
   const weapon = identifyWeapon(t);
   return {
     id: t?.id,
@@ -199,7 +221,7 @@ const describeThreat = (t, { distanceKm, direction, directionShort, inRegion, be
     // is not an «Іскандер».
     name: weapon && nature === 'tracked' ? `${threatDisplayName(t)} ${weapon.name}` : threatDisplayName(t),
     emoji: THREAT_EMOJI[type] ?? THREAT_EMOJI.unknown,
-    // NEPTUN sets `destination` when lat/lon is where the target is *heading*
+    // The feed sets `destination` when lat/lon is where the target is *heading*
     // ("курсом на Обухів"), not where it is. "над Обухів" would then put it
     // overhead a town it hasn't reached.
     destination: t?.destination === true && !isAreaOnly(t),
@@ -208,7 +230,8 @@ const describeThreat = (t, { distanceKm, direction, directionShort, inRegion, be
     // would fly an already estimated position forward again.
     positionEstimated: t?.positionEstimated === true,
     title: t?.title ?? '',
-    locality: t?.locality ?? '',
+    locality: t?.locality || next.at,
+    courseTo: next.to,
     sourceRegion: t?.region ?? '',
     // An area-only track has no position — the feed's lat/lon is the oblast
     // centroid — so it has no coordinates, course or distance here either.
@@ -290,8 +313,9 @@ const areaConcerns = (t, region, geo) => {
  *
  * @param {object} opts
  * @param {object} opts.region   Descriptor from resolveRegion() (kind oblast|city)
- * @param {Array}  opts.threats  NEPTUN threat objects
- * @param {object} opts.alerts   { oblasts: [], raions: [] }
+ * @param {Array}  opts.threats  the snapshot's threats
+ * @param {object} opts.alerts   { oblasts: [], raions: [], cities?: [], unknown?: boolean };
+ *        `unknown` means the siren source is down, not that nothing is on
  * @param {object} opts.geo      { oblasts, raions, ukraine } GeoJSON
  * @param {(threat: object) => number} [opts.reachKm]
  *        How far beyond the usual "nearby" range a given threat is still worth
@@ -304,6 +328,7 @@ export function buildRegionStatus({ region, threats = [], alerts = {}, geo = {},
   const oblastEntries = alerts.oblasts ?? [];
   const raionEntries = alerts.raions ?? [];
   const raionKeySet = new Set(extractAlertKeys(raionEntries));
+  const cityEntries = alerts.cities ?? [];
 
   const threatsIn = [];
   const threatsNear = [];
@@ -318,6 +343,7 @@ export function buildRegionStatus({ region, threats = [], alerts = {}, geo = {},
   let alertScope = null;
   let alertSince = '';
   let alertedRaions = [];
+  let alertedLocal = [];
   let oblastAlert = null;
   let applicable = [];
   let refPoint = null;
@@ -342,6 +368,11 @@ export function buildRegionStatus({ region, threats = [], alerts = {}, geo = {},
     alertedRaions = raionEntries
       .filter((e) => e && typeof e === 'object' && normalizeAlertKey(e.oblast) === region.geoKey)
       .map((e) => describeAlertEntry(e));
+    // Towns and hromadas under their own siren. They never put the oblast under
+    // alert: some have been on for months.
+    alertedLocal = cityEntries
+      .filter((e) => normalizeAlertKey(e?.oblast) === region.geoKey)
+      .map((e) => ({ ...describeAlertEntry(e), place: e.place, raionKey: normalizeAlertKey(e.raion) }));
 
     if (oblastEntry) {
       alertScope = 'oblast';
@@ -394,6 +425,12 @@ export function buildRegionStatus({ region, threats = [], alerts = {}, geo = {},
       ? oblastEntries.find((e) => normalizeAlertKey(e) === parentOblastKey) ?? null
       : null;
 
+    // Its own siren can be listed as the town or as its hromada, and hromada
+    // names repeat across oblasts, so the oblast has to match too.
+    const ownKeys = { city: plainKey(region.name), hromada: plainKey(hromadaKeyOf(region)) };
+    const ownEntries = cityEntries.filter((e) =>
+      plainKey(e?.key) === ownKeys[e.place] && normalizeAlertKey(e.oblast) === region.oblastGeoKey);
+
     // Every entry that covers the city: its own alert, the whole parent
     // oblast, its raion. The most severe one is what the city is under, so it
     // also decides which scope the report names; among equals the old
@@ -401,6 +438,7 @@ export function buildRegionStatus({ region, threats = [], alerts = {}, geo = {},
     // alert subsumes raion entries (feeds often list both at once).
     const covering = [
       cityEntry && { scope: 'city', entry: describeAlertEntry(cityEntry, cityKey) },
+      ...ownEntries.map((e) => ({ scope: 'city', entry: describeAlertEntry(e) })),
       oblastEntry && { scope: 'oblast', entry: describeAlertEntry(oblastEntry, parentOblastKey) },
       raionEntry && typeof raionEntry === 'object' && { scope: 'raion', entry: describeAlertEntry(raionEntry, region.raionKey) },
     ].filter(Boolean);
@@ -437,6 +475,7 @@ export function buildRegionStatus({ region, threats = [], alerts = {}, geo = {},
     }
   }
 
+  alertedLocal.sort((a, b) => ALERT_LEVEL_RANK[b.level] - ALERT_LEVEL_RANK[a.level]);
   threatsIn.sort((a, b) => a.distanceKm - b.distanceKm);
   threatsNear.sort((a, b) => a.distanceKm - b.distanceKm);
   threatsFar.sort((a, b) => a.distanceKm - b.distanceKm);
@@ -445,6 +484,15 @@ export function buildRegionStatus({ region, threats = [], alerts = {}, geo = {},
 
   return {
     region,
+    alertUnknown: alerts.unknown === true,
+    // For the siren line of a chat that follows the whole country. A district
+    // alert counts: «областей — 0» under one would read as a quiet country.
+    ...(region.kind === 'country' ? {
+      oblastsOnAlert: new Set([
+        ...extractAlertKeys(oblastEntries),
+        ...extractAlertKeys(raionEntries.map((e) => e?.oblast)),
+      ]).size,
+    } : {}),
     alertActive: alertScope != null,
     alertScope, // 'oblast' | 'raions' | 'city' | 'raion' | null
     alertSince,
@@ -454,6 +502,7 @@ export function buildRegionStatus({ region, threats = [], alerts = {}, geo = {},
     alertReasons: level.reasons,
     oblastAlert,
     alertedRaions,
+    alertedLocal,
     threatsIn,
     threatsNear,
     // Only filled when `reachKm` asks for it (the alert watcher).
@@ -507,11 +556,39 @@ const raionGroupLines = (raions, f, { max = 5 } = {}) => {
   return lines;
 };
 
+// «Липецька громада», «м. Нікополь».
+const localName = (entry) => entry.name.replace(/територіальна громада$/u, 'громада');
+
+const MAX_LOCAL = 5;
+const localNames = (entries, label) => {
+  const extra = entries.length > MAX_LOCAL ? ` та ще ${entries.length - MAX_LOCAL}` : '';
+  return `${entries.slice(0, MAX_LOCAL).map(label).join(', ')}${extra}`;
+};
+
+// Towns whose siren is worse than the one already listed over them. Where the
+// entry names no listed district, the mildest listed level is what a reader
+// there may take for their own.
+const worseLocalLine = (status, f) => {
+  const { alertedLocal = [], alertedRaions, oblastAlert } = status;
+  const rankOf = (e) => ALERT_LEVEL_RANK[e.level];
+  const floor = alertedRaions.length ? Math.min(...alertedRaions.map(rankOf)) : 0;
+  const covering = (entry) => {
+    if (oblastAlert) return rankOf(oblastAlert);
+    const own = alertedRaions.find((r) => r.key === entry.raionKey);
+    return own ? rankOf(own) : floor;
+  };
+  const worse = alertedLocal.filter((e) => rankOf(e) > covering(e));
+  if (!worse.length) return '';
+  const label = (e) => `${f.esc(localName(e))}${e.levelKnown ? ` — ${ALERT_LEVEL_WORDS[e.level]}` : ''}`;
+  return `${f.b('Окремо:')} ${localNames(worse, label)}`;
+};
+
 const alertLine = (status, f) => {
   const { region, alertScope, alertSince, alertedRaions, oblastAlert } = status;
   const overall = { reasons: status.alertReasons, level: status.alertLevel, levelKnown: status.alertLevelKnown };
   const head = (text, level = status.alertLevel) => `${levelEmoji(level)} ${f.b(text)}${f.i(sinceSuffix(alertSince))}`;
   const withReason = (line, summary = overall) => [line, reasonLine(summary, f)].filter(Boolean).join('\n');
+  if (status.alertUnknown) return `⚪ ${f.b('Стан тривоги невідомий')}`;
   switch (alertScope) {
     case 'oblast': {
       // A city under its parent oblast's alert: one line, like its own alert.
@@ -522,32 +599,38 @@ const alertLine = (status, f) => {
       const lines = [withReason(head('Тривога — вся область', oblastAlert.level), oblastAlert)];
       const rank = ALERT_LEVEL_RANK[oblastAlert.level];
       lines.push(...raionGroupLines(alertedRaions.filter((r) => ALERT_LEVEL_RANK[r.level] > rank), f));
-      return lines.join('\n');
+      lines.push(worseLocalLine(status, f));
+      return lines.filter(Boolean).join('\n');
     }
     case 'city':
       return withReason(head(`Тривога у м. ${region.name}`));
     case 'raion':
       return withReason(head(`Тривога — ${alertedRaions[0]?.name ?? 'район міста'}`));
     case 'raions':
-      return raionGroupLines(alertedRaions, f).join('\n');
-    default:
-      return `🟢 ${f.b('Тривоги немає')}`;
+      return [...raionGroupLines(alertedRaions, f), worseLocalLine(status, f)].filter(Boolean).join('\n');
+    default: {
+      const local = status.alertedLocal ?? [];
+      if (!local.length) return `🟢 ${f.b('Тривоги немає')}`;
+      return `${levelEmoji(local[0].level)} ${f.b('Тривога лише в окремих громадах:')} ${localNames(local, (e) => f.esc(localName(e)))}`;
+    }
   }
 };
 
 // One threat, one line. A single " · " separator throughout — mixing "—",
 // commas and "(…)" is what made these hard to scan on a phone.
-// Where a threat is, in words: "курсом на X" when the feed marks the point as
-// the destination, plain locality otherwise. An advisory has no course — it is
-// a warning about a place, not an object moving toward it.
+// Where a threat is, in words: "курсом на X" when the feed names the place it
+// is aimed at or marks the point as the destination, plain locality otherwise.
+// An advisory has no course — it is a warning about a place, not an object
+// moving toward it.
 const threatPlace = (t) => {
+  if (t.courseTo) return `курсом на ${t.courseTo}`;
   const place = t.locality || t.sourceRegion || '';
   if (t.destination && t.locality && t.nature !== 'advisory') return `курсом на ${t.locality}`;
   return place;
 };
 
 const threatCourse = (t, short) => {
-  if (t.nature === 'advisory' || t.destination || !t.headingWord) return '';
+  if (t.nature === 'advisory' || t.destination || t.courseTo || !t.headingWord) return '';
   return `курс ${short ? t.headingShort : t.headingWord}`;
 };
 
@@ -587,6 +670,8 @@ const statusBlocks = (status, { maxIn = 8, maxNear = 5, maxArea = 3, short = fal
   const f = fmt(html);
   const blocks = [alertLine(status, f)];
   const area = status.threatsArea ?? [];
+  const missing = data?.missing;
+  if (missing) blocks.push(`⚠️ ${f.b(missing)}`);
 
   if (status.threatsIn.length) {
     const lines = [`⚠️ ${f.b(`У регіоні — ${status.threatsIn.length}`)}`];
@@ -609,7 +694,7 @@ const statusBlocks = (status, { maxIn = 8, maxNear = 5, maxArea = 3, short = fal
     blocks.push(lines.join('\n'));
   }
 
-  if (!status.threatsIn.length && !status.threatsNear.length && !area.length) {
+  if (!missing && !status.threatsIn.length && !status.threatsNear.length && !area.length) {
     // "Nothing seen" is the line people decide to stay in bed on, so it says
     // as of when — and how late that is — rather than reading as a standing
     // fact. Without a data time it stays the plain line.
@@ -623,19 +708,17 @@ const statusBlocks = (status, { maxIn = 8, maxNear = 5, maxArea = 3, short = fal
 
 /**
  * The last line of a caption: the time, and whose data it is. With `data`
- * (mapScene.describeDataTime) it is the time the data was true, and a late or
- * backup-source answer is flagged; without it, the time the caption was built,
- * as before.
+ * (mapScene.describeDataTime) it is the time the data was true, and a late
+ * answer is flagged; without it, the time the caption was built.
  */
 export const footerLine = (date, f = PLAIN, data = null) => {
   if (data?.known) {
-    const notes = [data.lag, data.backup ? 'запасне джерело' : ''].filter(Boolean);
-    return f.i([`${notes.length ? '⚠️' : '🕐'} Дані на ${data.time} за Києвом`, ...notes, '© neptun.in.ua'].join(' · '));
+    return f.i([`${data.lag ? '⚠️' : '🕐'} Дані на ${data.time} за Києвом`, data.lag, DATA_CREDIT].filter(Boolean).join(' · '));
   }
   const timeStr = date.toLocaleTimeString('uk-UA', {
     hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Kyiv',
   });
-  return f.i(`🕐 ${timeStr} за Києвом · © neptun.in.ua`);
+  return f.i(`🕐 ${timeStr} за Києвом · ${DATA_CREDIT}`);
 };
 
 /**
@@ -656,7 +739,7 @@ export function formatRegionReport(status, opts = {}) {
  */
 export function buildFocusCaption(status, date = new Date(), { extra = '', data = null } = {}) {
   // Captions are only ever read by Telegram, so they are always HTML.
-  const header = `🗺 ${b(`NEPTUN — ${status.region.name}`)}`;
+  const header = `🗺 ${b(status.region.name)}`;
   const footer = footerLine(date, RICH, data);
 
   let maxIn = 7;

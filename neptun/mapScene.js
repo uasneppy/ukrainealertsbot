@@ -10,7 +10,8 @@
  * the code that runs there is the code the tests ran.
  */
 
-import { haversineKm, bearingDeg } from './regionContext.js';
+import { haversineKm, bearingDeg, nextPlace } from './regionContext.js';
+import { missingNote } from './sourceNotes.js';
 import { projectPoint, typicalSpeedKmh } from './kinematics.js';
 import { threatAgeMs, formatAge } from './threatFreshness.js';
 import {
@@ -34,9 +35,10 @@ const kyiv = (ms, withSeconds) => new Date(ms).toLocaleTimeString('uk-UA', {
  * "12 с тому": a picture sits in a chat for hours, and a relative age baked
  * into it would be wrong from the moment it is sent.
  *
- * @returns {{ at: number, time: string, clock: string, lag: string, backup: boolean, known: boolean }}
+ * @returns {{ at: number, time: string, clock: string, lag: string, known: boolean, missing: string }}
+ *   `missing` is the note to show about targets that are not in the data.
  */
-export function describeDataTime({ dataAt, dataAgeMs, source, now = Date.now() } = {}) {
+export function describeDataTime({ dataAt, dataAgeMs, missing = [], now = Date.now() } = {}) {
   const known = Number.isFinite(dataAt);
   const at = known ? dataAt : now;
   const age = !known ? 0 : Number.isFinite(dataAgeMs) ? dataAgeMs : Math.max(0, now - dataAt);
@@ -49,10 +51,8 @@ export function describeDataTime({ dataAt, dataAgeMs, source, now = Date.now() }
     time: kyiv(at, false),
     clock: kyiv(at, true),
     lag,
-    // The REST snapshot is the map's source; the live stream stands in only
-    // when it can't be reached (liveState.js).
-    backup: source === 'stream',
     known,
+    missing: missingNote(missing),
   };
 }
 
@@ -67,15 +67,19 @@ export const COURSE_AHEAD_MIN = 4;
 export const COURSE_MAX_KM = 150;
 
 /**
- * Where a target will be in a few minutes if it holds its course, as
- * [lat, lon]. Null when there is no course to hold: no heading, a point that
- * is the destination rather than the position, an oblast-wide track, a warning
- * with no object behind it.
+ * Where a target will be in a few minutes if it holds its course, or the next
+ * named place when that is nearer, as [lat, lon]. Null when there is no course
+ * to hold: no heading, a point that is the destination rather than the
+ * position, an oblast-wide track, a warning with no object behind it.
  */
 export function courseAhead(threat, { minutes = COURSE_AHEAD_MIN, maxKm = COURSE_MAX_KM } = {}) {
   if (!Number.isFinite(threat?.lat) || !Number.isFinite(threat?.lon) || !Number.isFinite(threat?.heading)) return null;
   if (threat.destination === true || isAreaOnly(threat) || threatNature(threat) === 'advisory') return null;
   const km = Math.min((typicalSpeedKmh(threat) * minutes) / 60, maxKm);
+  const next = threat.courseTo;
+  if (Number.isFinite(next?.lat) && Number.isFinite(next?.lon) && haversineKm(threat.lat, threat.lon, next.lat, next.lon) < km) {
+    return [next.lat, next.lon];
+  }
   const to = projectPoint(threat.lat, threat.lon, threat.heading, km);
   return [to.lat, to.lon];
 }
@@ -98,6 +102,8 @@ export function slimTarget(t, { focus = false, now = Date.now() } = {}) {
     const to = courseAhead(t);
     if (to) entry.to = to;
   }
+  // No course to show: the page must not leave the silhouette's nose pointing north.
+  if (entry.heading === undefined) entry.noCourse = true;
   // The point is where the target is going, not where it is: the page draws
   // it as a ring, never as an object standing over that town.
   if (dest) entry.dest = true;
@@ -118,7 +124,9 @@ export function slimTarget(t, { focus = false, now = Date.now() } = {}) {
     const age = t?.stale === true ? threatAgeMs(t, now) : null;
     const name = entry.cls === 'jet' ? THREAT_NAMES_UA.jet : threatDisplayName(t);
     if (name) entry.labelName = escapeHtml(name);
-    const place = t?.locality ? (dest ? `курсом на ${t.locality}` : t.locality) : null;
+    const next = nextPlace(t);
+    const named = t?.locality || next.at;
+    const place = next.to ? `курсом на ${next.to}` : named && dest ? `курсом на ${named}` : named;
     const meta = [place, age != null ? formatAge(age) : null].filter(Boolean).join(' · ');
     if (meta) entry.labelMeta = escapeHtml(meta);
   }
@@ -148,6 +156,16 @@ export function buildAreaChips(threats = []) {
     label: escapeHtml(`${[...g.names].map(([n, c]) => (c > 1 ? `${n} ×${c}` : n)).join(', ')} · по області`),
     items: [...g.classes].map(([cls, count]) => ({ cls, count })),
   }));
+}
+
+// ── Nationwide warnings ───────────────────────────────────────────────────────
+
+/**
+ * A MiG-31K warning is about the whole country, and its point, when it has one,
+ * is the carrier's base in Russia: never a marker, never something to point at.
+ */
+export function isNationwide(threat) {
+  return threatClass(threat) === 'mig31k' && threatNature(threat) === 'advisory';
 }
 
 // ── Beyond the frame ──────────────────────────────────────────────────────────

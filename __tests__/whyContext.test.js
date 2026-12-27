@@ -80,7 +80,7 @@ describe('describeNationalSituation', () => {
   it('says when there is nothing', () => {
     const text = describeNationalSituation({ alerts: {}, threats: [], now: NOW });
     expect(text).toContain('Повітряних тривог зараз немає.');
-    expect(text).toContain('Активних загроз на радарі NEPTUN немає.');
+    expect(text).toContain('Активних загроз за даними КОНТУР немає.');
   });
 });
 

@@ -5,7 +5,7 @@
  * dates and no current time. At 3 a.m. after a quiet hour those posts are
  * yesterday evening's, and the model, told they are "the latest", reported
  * them as what is happening now — the stale answers Ray saw. Everything here
- * carries a time: the live NEPTUN state (alerts with their start, threats with
+ * carries a time: the live state (alerts with their start, threats with
  * their last update), and only posts from the last WHY_WINDOW_MS, each stamped
  * with its Kyiv time and age. With no fresh posts the prompt says so instead
  * of falling back to older ones.
@@ -21,6 +21,7 @@ import {
 import { relevantRegionKeys, messageConcerns } from './regionMentions.js';
 import { fmtKyivTime } from './regionContext.js';
 import { formatAge } from './threatFreshness.js';
+import { missingNote } from './sourceNotes.js';
 
 /** Posts older than this are history, not the reason for an alert now. */
 export const WHY_WINDOW_MS = 45 * 60_000;
@@ -86,15 +87,20 @@ export function formatPostLines(posts = [], now = Date.now()) {
 
 /**
  * The national picture as plain text: which oblasts are under alert since
- * when, and what NEPTUN tracks right now, with how many of them have gone
- * quiet (threats arrive here already passed through freshThreats()).
+ * when, and what КОНТУР tracks right now, with how many of them
+ * have gone quiet (threats arrive here already passed through freshThreats()).
+ * What a source did not answer is said as unknown, or the model reads the gap
+ * as quiet.
  */
-export function describeNationalSituation({ threats = [], alerts = {}, now = Date.now() } = {}) {
+export function describeNationalSituation({ threats = [], alerts = {}, missing = [], now = Date.now() } = {}) {
   const lines = [];
   const { levelsKnown } = computeAlertLevels(alerts);
   const oblasts = (alerts?.oblasts ?? []).filter(Boolean);
   const raions = (alerts?.raions ?? []).filter(Boolean);
-  if (oblasts.length || raions.length) {
+  const cities = (alerts?.cities ?? []).filter(Boolean);
+  if (alerts?.unknown === true) {
+    lines.push('Стан тривоги невідомий: дані про офіційну тривогу недоступні.');
+  } else if (oblasts.length || raions.length || cities.length) {
     const fmt = (e) => {
       const name = (typeof e === 'object' && (e.name || e.key)) || String(e);
       const notes = [];
@@ -104,6 +110,7 @@ export function describeNationalSituation({ threats = [], alerts = {}, now = Dat
     };
     if (oblasts.length) lines.push(`Тривога в областях (${oblasts.length}): ${oblasts.slice(0, 25).map(fmt).join('; ')}`);
     if (raions.length) lines.push(`Тривога в окремих районах: ${raions.length} (${raions.slice(0, 15).map(fmt).join('; ')})`);
+    if (cities.length) lines.push(`Тривога в окремих містах і громадах: ${cities.length} (${cities.slice(0, 15).map(fmt).join('; ')})`);
   } else {
     lines.push('Повітряних тривог зараз немає.');
   }
@@ -119,8 +126,10 @@ export function describeNationalSituation({ threats = [], alerts = {}, now = Dat
     if (place && row.places.size < 6) row.places.add(String(place));
     byType.set(type, row);
   }
+  const note = missingNote(missing);
+  if (note) lines.push(`${note}.`);
   if (byType.size) {
-    lines.push('Загрози на радарі NEPTUN зараз:');
+    lines.push('Загрози за даними КОНТУР зараз:');
     for (const [type, row] of byType) {
       const name = THREAT_NAMES_UA[type] ?? type;
       const notes = [];
@@ -128,8 +137,8 @@ export function describeNationalSituation({ threats = [], alerts = {}, now = Dat
       if (row.stale) notes.push(`${row.stale} з них давно без оновлень`);
       lines.push(`• ${name} ×${row.count}${notes.length ? ` (${notes.join('; ')})` : ''}`);
     }
-  } else {
-    lines.push('Активних загроз на радарі NEPTUN немає.');
+  } else if (!note) {
+    lines.push('Активних загроз за даними КОНТУР немає.');
   }
   return lines.join('\n');
 }
@@ -144,7 +153,7 @@ export function postsFingerprint(posts = []) {
 }
 
 /**
- * Without the model the same facts still answer the question: the NEPTUN
+ * Without the model the same facts still answer the question: the live-data
  * block the caller already has, then the fresh posts with their times —
  * never undated ones. `neptunHtml` must already be Telegram HTML.
  */

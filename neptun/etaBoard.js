@@ -16,7 +16,7 @@
 
 import { ETA_CITIES } from './regionResolver.js';
 import {
-  buildRegionStatus, haversineKm, bearingToWord, formatDistance, fmtKyivTime, findOblastFeature,
+  buildRegionStatus, haversineKm, bearingToWord, formatDistance, fmtKyivTime, findOblastFeature, nextPlace,
 } from './regionContext.js';
 import { typicalSpeedKmh, estimatePosition, etaToPoint, etaToFeature, formatEta, formatEtaTo } from './kinematics.js';
 import { lastSeenAt } from './threatFreshness.js';
@@ -176,7 +176,8 @@ function itemLine({ state, threat, eta }) {
   const head = `${threat.emoji} ${b(times(threat.name, threat.count))}`;
   if (state === 'area') return `${head}: ${esc(threat.sourceRegion || threat.locality || 'область')} · точне місце невідоме`;
   if (state === 'dest') return `${head}: курсом на ${esc(threat.locality || 'регіон')} · час невідомий`;
-  const place = threat.locality ? ` · ${esc(threat.locality)}` : '';
+  const where = threat.courseTo ? `курсом на ${threat.courseTo}` : threat.locality;
+  const place = where ? ` · ${esc(where)}` : '';
   const away = Number.isFinite(threat.distanceKm)
     ? ` · ${formatDistance(threat.distanceKm, threat.uncertaintyKm)}${threat.direction ? ` на ${threat.direction}` : ''}`
     : '';
@@ -189,7 +190,9 @@ function itemLine({ state, threat, eta }) {
 function untimedLine(t) {
   const head = `${THREAT_EMOJI[t.type]} ${b(times(nameOf(t), groupSize(t)))}`;
   if (isAreaOnly(t)) return `${head}: ${esc(t.region || t.locality || 'область')} · точне місце невідоме`;
-  const place = t.locality ? ` · ${esc(t.locality)}` : '';
+  const next = nextPlace(t);
+  const where = next.to ? `курсом на ${next.to}` : t.locality || next.at;
+  const place = where ? ` · ${esc(where)}` : '';
   if (t.destination === true) return `${head}: курсом на ${esc(t.locality || 'невідоме місце')} · час невідомий`;
   return `${head}: ${t.stale ? OLD_REPORT : 'курс невідомий'}${place}`;
 }
@@ -218,7 +221,8 @@ function missilesWord(n) {
  * @param {object} board  from buildEtaBoard()
  * @param {object} [opts]
  * @param {string} [opts.alertLine]  the region's alert state, already HTML
- * @param {object} [opts.data]       describeDataTime() of the snapshot
+ * @param {object} [opts.data]       describeDataTime() of the snapshot; with targets
+ *        missing from it, no line may read as «нічого не летить»
  * @param {Array} [opts.recent]      missile events the channels reported lately (eventWatcher.recent())
  */
 export function formatEtaBoard(board, { alertLine = '', data = null, recent = [] } = {}) {
@@ -227,10 +231,13 @@ export function formatEtaBoard(board, { alertLine = '', data = null, recent = []
   let timed = false;
   let estimated = false;
 
+  const missing = data?.missing;
+  const warning = missing ? [`⚠️ ${b(missing)}`] : [];
+
   if (region) {
-    blocks.push([`🛰 ${b(`Підліт — ${region.name}`)}`, ...(alertLine ? [alertLine] : [])].join('\n'));
+    blocks.push([`🛰 ${b(`Підліт — ${region.name}`)}`, ...(alertLine ? [alertLine] : []), ...warning].join('\n'));
     if (board.items.length) blocks.push(capped(board.items.map(itemLine), MAX_FLIGHTS + 2).join('\n'));
-    else blocks.push('Ракет і балістики на цей регіон зараз немає в даних моніторингу.');
+    else if (!missing) blocks.push('Ракет і балістики на цей регіон зараз немає в даних моніторингу.');
     timed = board.items.some((item) => item.eta);
     estimated = board.items.some((item) => item.eta?.estimated);
     // «Деінде», not «не сюди»: the course of some of them is not known.
@@ -246,9 +253,10 @@ export function formatEtaBoard(board, { alertLine = '', data = null, recent = []
       blocks.push(`${THREAT_EMOJI.fpv} БпЛА в регіоні: ${board.dronesIn}`);
     }
   } else {
-    blocks.push(`🛰 ${b('Що летить зараз')}`);
-    if (board.own.length) blocks.push(board.own.map(ownLine).join('\n'));
-    if (!board.missiles) blocks.push('Ракет і балістики в даних зараз немає.');
+    blocks.push([`🛰 ${b('Що летить зараз')}`, ...warning].join('\n'));
+    const own = board.own.filter(({ items }) => items.length || !missing);
+    if (own.length) blocks.push(own.map(ownLine).join('\n'));
+    if (!board.missiles && !missing) blocks.push('Ракет і балістики в даних зараз немає.');
     const flights = board.flights.map((f) => {
       const head = `${f.emoji} ${b(times(f.name, f.count))}, курс на ${bearingToWord(f.heading)}`;
       const cities = f.arrivals.slice(0, MAX_CITIES).map(({ city, minutes }) => `${esc(city)} ${formatEta(minutes)}`);
@@ -276,7 +284,7 @@ export function formatEtaBoard(board, { alertLine = '', data = null, recent = []
   const notes = [];
   if (timed) notes.push(`Час — якщо ракета не змінить курсу${estimated ? '; частина — оцінка за останнім відомим місцем' : ''}.`);
   if (!(region ? board.items.length : board.missiles)) notes.push('Це не відбій: дані можуть запізнюватися, орієнтуйтеся на офіційну тривогу.');
-  if (data?.time) notes.push(`Дані на ${data.time}${data.lag ? ` (${data.lag})` : ''}${data.backup ? ', резервне джерело' : ''}.`);
+  if (data?.time) notes.push(`Дані на ${data.time}${data.lag ? ` (${data.lag})` : ''}.`);
   if (notes.length) blocks.push(i(notes.join(' ')));
   return blocks.join('\n\n');
 }
