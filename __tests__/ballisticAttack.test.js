@@ -1,0 +1,422 @@
+/**
+ * One record of the attack going on. What it gets wrong is told to people as
+ * missiles, or leaves them without a warning for the next ones.
+ */
+import { describe, it, expect } from 'vitest';
+
+import { announcedCount, createBallisticAttack, summarize } from '../neptun/ballisticAttack.js';
+
+const T0 = Date.parse('2026-12-27T00:00:00Z');
+const MIN = 60_000;
+const at = (min) => T0 + min * MIN;
+const iso = (min) => new Date(at(min)).toISOString();
+
+const PLACES = {
+  'Київ': { lat: 50.45, lon: 30.52, region: 'м. Київ' },
+  'Харків': { lat: 49.99, lon: 36.23, region: 'Харківська область' },
+};
+
+function missile(id, min, { place = 'Київ', count, ...rest } = {}) {
+  return {
+    id, type: 'ballistic', locality: place, ...PLACES[place], updatedAt: iso(min),
+    ...(count > 1 ? { count } : {}), ...rest,
+  };
+}
+
+const post = (kind, min, fields = {}) => ({
+  kind, count: null, regions: [], origin: null, channel: 'kpszsu', at: at(min), ...fields,
+});
+
+/** A module that has had its first, empty read: what appears next is new. */
+function started(options) {
+  const attack = createBallisticAttack(options);
+  attack.targets([], { known: true }, at(-1));
+  return attack;
+}
+const read = (attack, min, threats, known = true) => attack.targets(threats, { known }, at(min));
+const send = (attack, kind, min, fields) => attack.post(post(kind, min, fields), at(min));
+const total = (attack) => summarize(attack.current()).total;
+
+describe('announcedCount', () => {
+  it.each([
+    ['‼️ Київ — спуск балістики! Восьма', 8],
+    ['‼️ Київ — спуск балістики! П\'ята', 5],
+    ['‼️ Київ — спуск балістики! П’ята', 5],
+    ['‼️ Київ — спуск балістики! Пʼята', 5],
+    ['❗ 6х балістичних ракет на Київ.', 6],
+    ['❗ 4х балістичні ракети на Київ.', 4],
+    ['2 балістики на Харків', 2],
+    ['13та', 13],
+    ['‼️ Київ — спуск балістики! 14-та!', 14],
+    ['Двадцять перша!', 21],
+  ])('%s → %i', (text, n) => {
+    expect(announcedCount(text)).toBe(n);
+  });
+
+  it.each([
+    'Балістика на Київ!',
+    'Загроза балістики до 02:30',
+    'Іскандер-М, С-400, пуск балістики',
+    'Балістика на Київ, підліт 3 хв',
+    'О 2 ночі балістика на Київ',
+    'Друга хвиля балістики',
+    'Циркон на Київ, 120 км',
+    'Може бути до 6 балістичних ракет',
+    'Очікуємо 5-6 балістичних ракет',
+    '45 балістичних ракет',
+    '2 балістики на Харків і 3 балістики на Київ',
+    '',
+  ])('%s → no number', (text) => {
+    expect(announcedCount(text)).toBeNull();
+  });
+});
+
+describe('createBallisticAttack — what is counted', () => {
+  it('counts each id once, at its highest', () => {
+    const attack = started();
+    read(attack, 0, [missile('a', 0, { count: 2 })]);
+    read(attack, 1, [missile('a', 1, { count: 3 }), missile('b', 1)]);
+    read(attack, 2, [missile('a', 2), missile('b', 2)]);
+    expect(total(attack)).toBe(4);
+    expect(summarize(attack.current()).listed).toBe(4);
+    read(attack, 3, []);
+    expect(total(attack)).toBe(4);
+    expect(summarize(attack.current()).listed).toBe(0);
+    read(attack, 4, [missile('a', 4, { count: 3 })]);
+    expect(total(attack)).toBe(4);
+  });
+
+  it('takes the larger of Kontur and the channels, never the sum', () => {
+    const attack = started();
+    read(attack, 0, [missile('a', 0, { count: 3 })]);
+    send(attack, 'ballistic_launch', 1, { count: 8 });
+    expect(total(attack)).toBe(8);
+    send(attack, 'ballistic_launch', 2, { count: 2 });
+    expect(total(attack)).toBe(8);
+  });
+
+  it('gives no total when nobody gave a number', () => {
+    const attack = started();
+    send(attack, 'ballistic_launch', 0);
+    expect(total(attack)).toBeNull();
+  });
+
+  it('groups by place, most first', () => {
+    const attack = started();
+    read(attack, 0, [
+      missile('a', 0, { place: 'Харків' }),
+      missile('b', 0, { count: 2 }),
+      missile('c', 0, { subtype: 'zircon' }),
+    ]);
+    const { places } = summarize(attack.current());
+    expect(places).toEqual([
+      {
+        place: 'Київ', ...PLACES['Київ'], area: false, total: 3, listed: 3, lastNewAt: at(0),
+        weapons: [{ name: 'балістика', count: 2 }, { name: '«Циркон»', count: 1 }],
+      },
+      {
+        place: 'Харків', ...PLACES['Харків'], area: false, total: 1, listed: 1, lastNewAt: at(0),
+        weapons: [{ name: 'балістика', count: 1 }],
+      },
+    ]);
+  });
+
+  it('takes ballistic targets only, and no advisory', () => {
+    const attack = started();
+    read(attack, 0, [missile('a', 0, { advisory: true }), missile('b', 0, { type: 'missile' })]);
+    expect(attack.current()).toBeNull();
+  });
+
+  it('a post naming a region only as the origin does not name it as a target; a threat names none', () => {
+    const attack = started();
+    send(attack, 'ballistic_threat', 0, { regions: ['c:київ'], origin: 'Брянськ' });
+    expect(summarize(attack.current()).named).toEqual([]);
+    send(attack, 'ballistic_launch', 1, { origin: 'Крим' });
+    send(attack, 'ballistic_launch', 2, { regions: ['c:київ'] });
+    send(attack, 'ballistic_launch', 3, { regions: ['c:київ'] });
+    expect(summarize(attack.current()).named).toEqual([{ key: 'c:київ', lastAt: at(3) }]);
+    expect(attack.current().origins).toEqual(['Брянськ', 'Крим']);
+  });
+
+  it('summarize since a later moment leaves out what came before it', () => {
+    const attack = started();
+    read(attack, 0, [missile('a', 0, { place: 'Харків', count: 5 })]);
+    send(attack, 'ballistic_launch', 0, { count: 9, regions: ['c:харків'] });
+    read(attack, 5, [missile('b', 5)]);
+    const wave = summarize(attack.current(), { since: at(5) });
+    expect(wave.total).toBe(1);
+    expect(wave.listed).toBe(1);
+    expect(wave.places.map((p) => p.place)).toEqual(['Київ']);
+    expect(wave.named).toEqual([]);
+  });
+
+  it('a target that changes place is new for that city and still one target', () => {
+    const attack = started();
+    read(attack, 0, [missile('a', 0)]);
+    read(attack, 3, [missile('a', 3, { place: 'Харків' })]);
+    expect(attack.current().targets).toEqual([expect.objectContaining({ place: 'Харків', firstAt: at(3) })]);
+    expect(total(attack)).toBe(1);
+  });
+
+  it('a post written before it was read still counts in the attack it started', () => {
+    const attack = started();
+    attack.post(post('ballistic_launch', -1, { count: 2 }), at(0));
+    expect(total(attack)).toBe(2);
+  });
+
+  it('an older post from a slower channel counts too', () => {
+    const attack = started();
+    read(attack, 0, [missile('a', 0)]);
+    attack.post(post('ballistic_launch', -1, { count: 4 }), at(1));
+    expect(total(attack)).toBe(4);
+  });
+
+  it('other kinds do nothing', () => {
+    const attack = started();
+    send(attack, 'cruise_launch', 0);
+    send(attack, 'mig31k_over', 0);
+    expect(attack.current()).toBeNull();
+    expect(attack.running()).toBe(false);
+  });
+});
+
+describe('createBallisticAttack — when it ends', () => {
+  it('a threat turns into a launch in the same attack', () => {
+    const attack = started();
+    send(attack, 'ballistic_threat', 0);
+    const { id, step } = attack.current();
+    expect(step).toBe('threat');
+    send(attack, 'kinzhal_launch', 5);
+    expect(attack.current()).toMatchObject({ id, step: 'launch', startedAt: at(0) });
+  });
+
+  it('a threat alone ends after 60 min, a launch after 10 quiet minutes', () => {
+    const threat = started();
+    send(threat, 'zircon_threat', 0);
+    threat.tick(at(59));
+    expect(threat.running()).toBe(true);
+    threat.tick(at(60));
+    expect(threat.current().ended).toEqual({ at: at(60), reason: 'quiet', channel: null });
+
+    const launch = started();
+    send(launch, 'zircon_launch', 0);
+    launch.tick(at(9));
+    expect(launch.running()).toBe(true);
+    launch.tick(at(10));
+    expect(launch.running()).toBe(false);
+    expect(launch.current().ended.reason).toBe('quiet');
+  });
+
+  it('it does not end while a target is listed, and the quiet starts when it is gone', () => {
+    const attack = started();
+    read(attack, 0, [missile('a', 0)]);
+    read(attack, 30, [missile('a', 0)]);
+    attack.tick(at(30));
+    expect(attack.running()).toBe(true);
+    read(attack, 31, []);
+    attack.tick(at(39));
+    expect(attack.running()).toBe(true);
+    attack.tick(at(40));
+    expect(attack.running()).toBe(false);
+  });
+
+  it('a higher count starts the quiet again, a lower one does not', () => {
+    const attack = started();
+    send(attack, 'ballistic_launch', 0);
+    read(attack, 0, [missile('a', 0, { count: 2 })]);
+    read(attack, 1, []);
+    read(attack, 8, [missile('a', 8, { count: 3 })]);
+    read(attack, 9, []);
+    attack.tick(at(17));
+    expect(attack.running()).toBe(true);
+    expect(summarize(attack.current()).places[0].lastNewAt).toBe(at(8));
+  });
+
+  it('the next launch after that is a new attack', () => {
+    const attack = started();
+    send(attack, 'ballistic_launch', 0);
+    const { id } = attack.current();
+    send(attack, 'ballistic_launch', 15);
+    expect(attack.current().id).not.toBe(id);
+    expect(attack.current().startedAt).toBe(at(15));
+  });
+
+  it('a stand-down ends it at once, with the channel', () => {
+    const attack = started();
+    read(attack, 0, [missile('a', 0)]);
+    send(attack, 'ballistic_over', 2, { channel: 'war_monitor' });
+    expect(attack.running()).toBe(false);
+    expect(attack.current().ended).toEqual({ at: at(2), reason: 'over', channel: 'war_monitor' });
+  });
+
+  it('a stand-down written before the attack began is not about it', () => {
+    const attack = started();
+    send(attack, 'ballistic_launch', 5);
+    attack.post(post('ballistic_over', 4), at(6));
+    expect(attack.running()).toBe(true);
+  });
+
+  it('one within 60 min of a quiet end replaces the reason', () => {
+    const attack = started();
+    send(attack, 'ballistic_launch', 0);
+    attack.tick(at(10));
+    send(attack, 'ballistic_over', 69);
+    expect(attack.current().ended).toEqual({ at: at(69), reason: 'over', channel: 'kpszsu' });
+
+    const late = started();
+    send(late, 'ballistic_launch', 0);
+    late.tick(at(10));
+    send(late, 'ballistic_over', 71);
+    expect(late.current().ended.reason).toBe('quiet');
+  });
+
+  it('a stand-down with no attack does nothing', () => {
+    const attack = started();
+    send(attack, 'ballistic_over', 0);
+    expect(attack.current()).toBeNull();
+  });
+
+  it('«загроза триває» after a quiet end is not a new attack for 30 min', () => {
+    const attack = started();
+    send(attack, 'ballistic_launch', 0);
+    attack.tick(at(10));
+    const { id } = attack.current();
+    send(attack, 'ballistic_threat', 39);
+    expect(attack.current().id).toBe(id);
+    expect(attack.running()).toBe(false);
+    send(attack, 'ballistic_threat', 40);
+    expect(attack.current().id).not.toBe(id);
+    expect(attack.running()).toBe(true);
+  });
+
+  it('after a stand-down a threat is a new attack at once', () => {
+    const attack = started();
+    send(attack, 'ballistic_launch', 0);
+    send(attack, 'ballistic_over', 1);
+    send(attack, 'ballistic_threat', 2);
+    expect(attack.running()).toBe(true);
+    expect(attack.current()).toMatchObject({ step: 'threat', startedAt: at(2) });
+  });
+
+  it.each([['a launch'], ['a target']])('%s is a new attack at once after a quiet end', (what) => {
+    const attack = started();
+    send(attack, 'ballistic_launch', 0);
+    attack.tick(at(10));
+    const { id } = attack.current();
+    if (what === 'a launch') send(attack, 'ballistic_launch', 11);
+    else read(attack, 11, [missile('a', 11)]);
+    expect(attack.running()).toBe(true);
+    expect(attack.current().id).not.toBe(id);
+  });
+
+  it('an id of an earlier attack does not start another', () => {
+    const attack = started();
+    read(attack, 0, [missile('a', 0)]);
+    send(attack, 'ballistic_over', 1);
+    read(attack, 2, [missile('a', 2)]);
+    read(attack, 3, []);
+    read(attack, 40, [missile('a', 40, { place: 'Харків' })]);
+    expect(attack.running()).toBe(false);
+  });
+
+  it('an id that comes back after an hour away is still the same target', () => {
+    const attack = started();
+    read(attack, 0, [missile('a', 0), missile('b', 0)]);
+    read(attack, 30, [missile('b', 30)]);
+    read(attack, 65, [missile('b', 65)]);
+    read(attack, 66, [missile('a', 66), missile('b', 66)]);
+    expect(attack.current().targets.map((t) => t.firstAt)).toEqual([at(0), at(0)]);
+  });
+
+  it('lets an id go once it has not been listed for long', () => {
+    const attack = started();
+    read(attack, 0, [missile('a', 0)]);
+    read(attack, 1, []);
+    read(attack, 30, []);
+    expect(Object.keys(attack.state().seen)).toEqual(['a']);
+    read(attack, 62, []);
+    expect(attack.state().seen).toEqual({});
+  });
+
+  it('does not end by silence while Kontur is missing, at most until threatMaxMs', () => {
+    const attack = started();
+    read(attack, 0, [missile('a', 0)]);
+    read(attack, 1, [], false);
+    attack.tick(at(59));
+    expect(attack.running()).toBe(true);
+    expect(summarize(attack.current()).listed).toBe(1);
+    attack.tick(at(60));
+    expect(attack.running()).toBe(false);
+  });
+});
+
+describe('createBallisticAttack — first read and restart', () => {
+  it('on the first read only a report under 3 min old starts an attack', () => {
+    const old = createBallisticAttack();
+    read(old, 0, [missile('a', -4)]);
+    read(old, 1, [missile('a', -4)]);
+    expect(old.current()).toBeNull();
+
+    const fresh = createBallisticAttack();
+    read(fresh, 0, [missile('a', -3)]);
+    expect(fresh.current()).toMatchObject({ startedAt: at(0), step: 'launch' });
+  });
+
+  it('the same on the first read after Kontur was missing', () => {
+    const attack = started();
+    read(attack, 0, [], false);
+    read(attack, 10, [missile('a', 5)]);
+    expect(attack.current()).toBeNull();
+    read(attack, 11, [missile('b', 5)]);
+    expect(attack.running()).toBe(true);
+  });
+
+  it('an old report is counted in a running attack, at its own time', () => {
+    const attack = createBallisticAttack();
+    attack.post(post('ballistic_launch', -8), at(-8));
+    read(attack, 0, [missile('a', -5)]);
+    expect(attack.current().targets).toEqual([expect.objectContaining({ id: 'a', firstAt: at(-5) })]);
+  });
+
+  it('an old target that turns to another city is heard', () => {
+    const attack = createBallisticAttack();
+    read(attack, 0, [missile('a', -10)]);
+    read(attack, 1, [missile('a', 1, { place: 'Харків' })]);
+    expect(attack.running()).toBe(true);
+  });
+
+  it('restored from state(), known ids are not new', () => {
+    const before = started();
+    read(before, 0, [missile('a', 0)]);
+    const saved = JSON.parse(JSON.stringify(before.state()));
+    const after = createBallisticAttack({ initialState: saved });
+    expect(after.current()).toEqual(before.current());
+    read(after, 1, [missile('a', 1)]);
+    expect(after.current()).toMatchObject({ id: before.current().id, startedAt: at(0) });
+    expect(after.current().targets).toEqual([expect.objectContaining({ firstAt: at(0) })]);
+
+    send(after, 'ballistic_over', 2);
+    const later = createBallisticAttack({ initialState: JSON.parse(JSON.stringify(after.state())) });
+    read(later, 3, [missile('a', 3)]);
+    expect(later.running()).toBe(false);
+  });
+
+  it('a restored attack is not ended before the first read says what is listed', () => {
+    const before = started();
+    read(before, 0, [missile('a', 0)]);
+    const after = createBallisticAttack({ initialState: before.state() });
+    after.tick(at(20));
+    expect(after.running()).toBe(true);
+  });
+
+  it.each([
+    ['text', 'broken'],
+    ['an old shape', { attack: { startedAt: 'yesterday' }, seen: ['a'] }],
+    ['damaged lists', { attack: { id: 'x', startedAt: T0, step: 'launch', targets: [null, 3], posts: {}, origins: 5 }, seen: { a: null } }],
+  ])('does not throw on %s', (_, initialState) => {
+    const attack = createBallisticAttack({ initialState });
+    read(attack, 0, [missile('a', 0)]);
+    attack.tick(at(1));
+    expect(summarize(attack.current()).total).toBe(1);
+  });
+});
