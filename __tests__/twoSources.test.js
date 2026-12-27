@@ -129,8 +129,7 @@ describe('the first known siren state is compared with what was last told', () =
     const w = make({ initialStates: { [KYIV_OBLAST.cacheKey]: { confirmed: false, at: T0 - MIN } }, lastAliveAt: T0 - MIN });
     await w.after(0);
     w.box.regions = [...w.box.regions, { region: KYIV_OBLAST, chatIds: ['2'] }];
-    w.set([], { alerts: UNKNOWN });
-    await w.after(8_000);
+    // Its sirens are known at once, so the reply to /subscribe showed this.
     w.set([], { alerts: { ...QUIET, oblasts: [{ key: 'київська', level: 'red' }] } });
     expect(await w.after(8_000, 'alert')).toEqual([]);
   });
@@ -527,5 +526,75 @@ describe('an alert lists what is aimed at the region apart from what is in it', 
 
   it('both', () => {
     expect(text([aimed, located])).toContain('\n\n⚠️ У регіоні:\n  • БпЛА ×2\n⚠️ Курсом на регіон:\n  • Балістика ×1\n\n');
+  });
+});
+
+/**
+ * Subscribed while the sirens could not be read, a person was told the state is
+ * unknown. Nothing else has shown it to them when the sirens return.
+ */
+describe('a region first seen with unknown sirens', () => {
+  it('is told of the alert that is on when they return, once', async () => {
+    const w = make();
+    w.set([], { alerts: UNKNOWN });
+    await w.after(0);
+    w.set([], { alerts: ON });
+    expect(await w.after(5 * MIN, 'alert')).toEqual([
+      expect.objectContaining({ active: true, level: 'red', previousLevel: null }),
+    ]);
+    expect(w.record).toHaveBeenLastCalledWith(KYIV.cacheKey, true, expect.any(Number), 'red');
+    expect(await w.after(MIN, 'alert')).toEqual([]);
+  });
+
+  it('is told too when the whole read was missing', async () => {
+    const w = make();
+    w.box.snapshot = null;
+    await w.after(0);
+    w.set([], { alerts: ON });
+    expect(await w.after(MIN, 'alert')).toHaveLength(1);
+  });
+
+  it('records silently that there is none', async () => {
+    const w = make();
+    w.set([], { alerts: UNKNOWN });
+    await w.after(0);
+    w.set([], { alerts: QUIET });
+    expect(await w.after(MIN, 'alert')).toEqual([]);
+    expect(w.record).toHaveBeenLastCalledWith(KYIV.cacheKey, false, expect.any(Number), null);
+  });
+
+  it('forgets that once nobody follows it', async () => {
+    const w = make();
+    w.set([], { alerts: UNKNOWN });
+    await w.after(0);
+    const followed = w.box.regions;
+    // Unsubscribed while still blind, subscribed again once the reply could show the alert.
+    w.box.snapshot = null;
+    w.box.regions = [{ region: KYIV_OBLAST, chatIds: ['2'] }];
+    await w.after(MIN);
+    w.box.regions = followed;
+    w.set([], { alerts: ON });
+    expect((await w.after(MIN, 'alert')).filter((a) => a.region === KYIV)).toEqual([]);
+  });
+
+  it('after a long downtime is told when the first read was unknown, not when it was known', async () => {
+    const initialStates = { [KYIV.cacheKey]: { confirmed: false, at: T0 - 24 * 60 * MIN } };
+    const blind = make({ initialStates, staleStateMs: 60 * MIN });
+    blind.set([], { alerts: UNKNOWN });
+    await blind.after(0);
+    blind.set([], { alerts: ON });
+    expect(await blind.after(MIN, 'alert')).toHaveLength(1);
+
+    const known = make({ initialStates, staleStateMs: 60 * MIN });
+    known.set([], { alerts: ON });
+    expect(await known.after(0, 'alert')).toEqual([]);
+  });
+
+  it('with a usable remembered state is judged against it, not announced again', async () => {
+    const w = make({ initialStates: { [KYIV.cacheKey]: { confirmed: true, level: 'red', at: T0 - MIN } } });
+    w.set([], { alerts: UNKNOWN });
+    await w.after(0);
+    w.set([], { alerts: ON });
+    expect(await w.after(MIN, 'alert')).toEqual([]);
   });
 });

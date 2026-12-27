@@ -267,6 +267,8 @@ export function createAlertWatcher({
    * `targetAt` when each endpoint last had a target that concerns it.
    */
   const states = new Map();
+  /** Regions followed while their sirens could not be read, none known yet. */
+  const shownUnknown = new Set();
   let timer = null;
   let ticking = false;   // re-entrancy guard: periodic + wake() must not overlap
   let lastTickAt = 0;
@@ -596,6 +598,12 @@ export function createAlertWatcher({
 
   const alertRunning = (state) => state.confirmedLevel !== null && state.confirmedLevel !== 'off';
 
+  function forgetUnlisted(regions) {
+    const listed = new Set(regions.map(({ region }) => region.cacheKey));
+    for (const key of [...states.keys()]) if (!listed.has(key)) states.delete(key);
+    for (const key of [...shownUnknown]) if (!listed.has(key)) shownUnknown.delete(key);
+  }
+
   /** A running hold counts known reads only, so it starts over after a blind spell. */
   function restartHold(state) {
     state.candidateLevel = state.confirmedLevel;
@@ -642,6 +650,8 @@ export function createAlertWatcher({
 
   /** Neither source can be read: nothing is announced from that but the outages. */
   async function blindTick(regions, t) {
+    forgetUnlisted(regions);
+    for (const { region } of regions) shownUnknown.add(region.cacheKey);
     for (const state of states.values()) restartHold(state);
     const announced = [
       judgeGap('targets', true, KONTUR_ENDPOINTS, regions, t),
@@ -655,7 +665,7 @@ export function createAlertWatcher({
    * The first known siren state of a region. It is compared with what was last
    * told before a restart, when the region was there at the restart.
    */
-  function seedSirens(state, status, t, { record, announce }) {
+  function seedSirens(state, status, t, { record, announce, toldUnknown }) {
     const { remembered } = state;
     // How long we were down decides; the state's own `at` only stands in
     // when there is no heartbeat to tell.
@@ -684,6 +694,9 @@ export function createAlertWatcher({
 
     if (rememberedLevel === undefined) {
       record(seeded);
+      // Recorded silently when the reply to /subscribe has just shown it. Here
+      // the reply said the state is unknown, so an alert that is on is news.
+      if (toldUnknown && seeded !== 'off') announce('off', seeded);
     } else if (rememberedLevel === null) {
       if (seeded === 'off') {
         // Held like any відбій below; unknown level counts as a full alert.
@@ -715,6 +728,7 @@ export function createAlertWatcher({
       // a region re-subscribed after an alert ended must seed, not announce
       // a відбій for an alert it left hours ago.
       states.clear();
+      shownUnknown.clear();
       bootReconciled = true;
       gaps.targets = null;
       gaps.alerts = null;
@@ -737,8 +751,7 @@ export function createAlertWatcher({
 
     // Same reasoning per region: an unsubscribed region's state is dropped,
     // so its next subscriber starts from what is true then.
-    const listed = new Set(regions.map(({ region }) => region.cacheKey));
-    for (const key of [...states.keys()]) if (!listed.has(key)) states.delete(key);
+    forgetUnlisted(regions);
 
     for (const { region, chatIds } of regions) {
       const status = buildRegionStatus({
@@ -787,8 +800,9 @@ export function createAlertWatcher({
       // ── Alert transition (тривога / level change / відбій) ──
       if (status.alertUnknown) {
         restartHold(state);
+        if (state.confirmedLevel === null) shownUnknown.add(region.cacheKey);
       } else if (state.confirmedLevel === null) {
-        seedSirens(state, status, t, { record, announce });
+        seedSirens(state, status, t, { record, announce, toldUnknown: shownUnknown.delete(region.cacheKey) });
       } else {
         const current = regionLevel(status, state.confirmedLevel !== 'off' ? state.confirmedLevel : null);
         if (current !== state.candidateLevel) {
