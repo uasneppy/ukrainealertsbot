@@ -303,3 +303,29 @@ describe('a chat is quoted the line about its own region', () => {
     expect(text.dnipro).toContain("До 7 груп КР повз Новий Буг, Миколаївщина.\nДалі Кам'янський район Дніпропетровщини");
   });
 });
+
+describe('a launch the attack also tells of', () => {
+  const KINZHAL = { ...LAUNCH, kind: 'kinzhal_launch', category: 'mig31k', attack: true, quote: 'Пуск «Кинджала» на Київ' };
+  const SETTINGS = { off: { ballistic: false }, on: {}, neither: { ballistic: false, mig31k: false } };
+  function fanoutFor(event) {
+    const sent = [];
+    const settings = (chatId) => SETTINGS[chatId] ?? {};
+    const fanout = createEventFanout({
+      chatNotifier: createChatNotifier({ sendTo: (chatId) => { sent.push(chatId); }, getSettings: settings }),
+      subscriptions: () => Object.keys(SETTINGS).map((chatId) => ({ chatId, regions: [resolveRegion('київ')] })),
+      getMode: () => 'standard',
+      getSettings: settings,
+    });
+    fanout(event);
+    return sent;
+  }
+
+  it('kinzhal_launch still reaches a chat with «Балістика» off and «МіГ-31К» on, and only such a chat', () => {
+    expect(fanoutFor(KINZHAL)).toEqual(['off']);
+    expect(fanoutFor({ ...KINZHAL, scope: 'regions', track: true })).toEqual(['off']);
+  });
+
+  it('without the mark it goes to every chat that has «МіГ-31К» on', () => {
+    expect(fanoutFor({ ...KINZHAL, attack: undefined })).toEqual(['off', 'on']);
+  });
+});

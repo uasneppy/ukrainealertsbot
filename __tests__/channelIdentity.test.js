@@ -69,7 +69,7 @@ describe('channel names', () => {
   });
 });
 
-describe('the event watcher hears a channel under either name', () => {
+describe('the event watcher knows a channel by its handle', () => {
   const T0 = Date.parse('2026-12-22T16:00:00Z');
   async function hear(channel, options = {}) {
     const box = { messages: [] };
@@ -84,56 +84,31 @@ describe('the event watcher hears a channel under either name', () => {
     return { notify, watcher, onMessages };
   }
 
-  it('announces a take-off filed under the display title, naming the handle', async () => {
-    const { notify, onMessages } = await hear('Повітряні Сили ЗСУ');
+  it('announces a take-off, naming the handle', async () => {
+    const { notify } = await hear('@KPSZSU');
     expect(notify).toHaveBeenCalledTimes(1);
     expect(notify.mock.calls[0][0]).toMatchObject({ kind: 'strategic_takeoff', channel: '@kpszsu' });
-    // The night log and «чому тривога» look the Air Force up by handle too.
-    expect(onMessages.mock.calls.at(-1)[0][0].channel).toBe('@kpszsu');
   });
 
-  it('EVENT_CHANNELS may be written with titles', async () => {
-    const { notify } = await hear('Повітряні Сили ЗСУ', { channels: ['повітряні сили зсу', 'розвідка неба'] });
+  it('a title is not a handle: a list of titles means the default channels', async () => {
+    const { notify } = await hear('@kpszsu', { channels: ['повітряні сили зсу', 'розвідка неба'] });
     expect(notify).toHaveBeenCalledTimes(1);
   });
 
-  it('…also with a title only the directory knows, before and after it is read', async () => {
-    const posts = [];
-    const notify = vi.fn();
-    let clock = T0;
-    let answer;
-    const directory = createChannelDirectory({ fetchSources: () => new Promise((resolve) => { answer = resolve; }), now: () => clock, log: quiet });
-    const watcher = createEventWatcher({ fetchMessages: async () => posts, notify, directory, channels: ['Радар Дніпра'], now: () => clock, log: quiet });
-    const post = async (text) => {
-      clock += 40 * 60_000;
-      posts.push({ channel: 'Радар Дніпра', text, date: new Date(clock).toISOString() });
-      await watcher.tick();
-    };
-    await watcher.tick();
-    await post('Зліт 3 бортів Ту-95МС');
-    expect(notify).toHaveBeenCalledTimes(1);
-    answer(SOURCES);
-    await new Promise((resolve) => setImmediate(resolve));
-    await post('Зліт 5 бортів Ту-160');
-    expect(notify).toHaveBeenCalledTimes(2);
-    expect(notify.mock.calls[1][0].channel).toBe('@radar_dnipra');
-    expect(watcher.stats().channels).toEqual([{ channel: '@radar_dnipra', lastPostAt: clock }]);
-  });
-
-  it('an untrusted title is still untrusted', async () => {
-    const { notify } = await hear('Радар Дніпра');
+  it('a channel outside the list is still untrusted', async () => {
+    const { notify } = await hear('@radar_dnipra');
     expect(notify).not.toHaveBeenCalled();
   });
 
-  it('@war_monitor is trusted by default', () => {
-    expect(DEFAULT_EVENT_CHANNELS).toContain('@war_monitor');
+  it('@monitorwarr and @war_monitor are trusted by default', () => {
+    expect(DEFAULT_EVENT_CHANNELS).toEqual(['@kpszsu', '@monitorwarr', '@war_monitor']);
   });
 
   it('tells /status which trusted channels it has heard', async () => {
-    const { watcher } = await hear('Повітряні Сили ЗСУ');
+    const { watcher } = await hear('@kpszsu');
     const { channels } = watcher.stats();
     expect(channels.find((c) => c.channel === '@kpszsu').lastPostAt).toBe(T0 + 10_000);
-    expect(channels.find((c) => c.channel === '@rozvidkaneba').lastPostAt).toBe(0);
+    expect(channels.find((c) => c.channel === '@monitorwarr').lastPostAt).toBe(0);
   });
 });
 

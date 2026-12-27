@@ -81,6 +81,13 @@ const TO_OBLAST_RE = re(`${B}на [а-яіїєґ'-]+(?:щин|ччин)у|${B}н
 // «заходять на…», «входження у повітряний простір» — or simply counted next to
 // a place («Черкаси 4 групи КР», «Чернігів 3х Х-32»).
 const MOVE_RE     = re(`${B}повз|${B}напрям|${B}вектор|${B}дал${I}(?![а-яіїєґ])|${B}через |${B}заход[ия]|${B}зайшл|${B}вх${I}д|${B}входжен|${B}ув${I}йшл|${B}прол${I}т|${B}прол[еі]т|на м${I}сто|${B}атак(?!ува|ован)`);
+// «Наближення Циркону Київ/Бровари» names no course and no verb. Read for
+// Zircon alone: a drone or an aircraft «наближається» in every other post.
+const APPROACH_RE = re(`${B}наближенн`);
+// «По балістичних цілях чисто»: nothing was launched, and it is no all-clear
+// either, which would take people out of the shelter on a monitoring channel's
+// word. «Чисто балістична атака» means «purely» and is left alone.
+const CLEAR_RE    = re(`${B}чисто(?![а-яіїєґ])(?!\\s+бал)`);
 const GROUPS_RE   = re(`${B}груп(?:а|и|у)?(?![а-яіїєґ])|(?<!\\d)\\d{1,2}\\s?[хx×](?![\\s-]?\\d)`);
 // Shot down, lost or being looked for: nothing is coming.
 const DOWNED_RE   = re(`${B}м${I}нус|${B}зби(?:т|л|в)|${B}знищ|${B}впал|${B}дорозв${I}д`);
@@ -463,7 +470,9 @@ function judgeClause(s, { strict = false, far = false, concrete = false } = {}) 
     if (!on) continue;
     if (launch || left) add(launchKind);
     else if (named || threatNoun) add(threatKind);
-    else if (moving) add(launchKind, { track: true });
+    else if (moving || (launchKind === 'zircon_launch' && !hedged && !downed && APPROACH_RE.test(s))) {
+      add(launchKind, { track: true });
+    }
   }
 
   if (subj.kalibr) {
@@ -479,7 +488,11 @@ function judgeClause(s, { strict = false, far = false, concrete = false } = {}) 
     else if (moving) add('cruise_inbound', { track: true });
   }
 
-  if (subj.ballistic && !subj.mig31k) {
+  // A launch beside «чисто», in a part of its own, is still a launch.
+  const cleared = CLEAR_RE.test(s) && !clausesOf(s).some((c) => !CLEAR_RE.test(c.text)
+    && (LAUNCH_RE.test(c.text) || MISSILE_OUT_RE.test(c.text) || COURSE_WORD_RE.test(c.text) || DESCENT_RE.test(c.text)));
+
+  if (subj.ballistic && !subj.mig31k && !cleared) {
     // Any concrete report — a launch, a course, a "fast target" — is a launch;
     // "загроза застосування" wording is the advisory. A bare mention with
     // neither is how the channels shout a launch («Балістика на Харків!»),
@@ -689,7 +702,9 @@ export function formatEventNotification({ kind, count = null, quote = '', channe
   }
   const time = date ? fmtTime(date) : '';
   const age = time && ageMs >= AGE_NOTE_MS ? ` (${Math.round(ageMs / 60_000)} хв тому)` : '';
-  const source = [channel, `${time}${age}`].filter(Boolean).join(' · ');
+  // Kontur is an aggregate of open sources, and its terms ask that it says so.
+  const by = channel === 'КОНТУР' ? 'КОНТУР, неофіційні дані' : channel;
+  const source = [by, `${time}${age}`].filter(Boolean).join(' · ');
   if (source) {
     lines.push('');
     lines.push(`📡 ${esc(source)}`);

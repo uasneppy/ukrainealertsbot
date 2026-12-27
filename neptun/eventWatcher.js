@@ -2,12 +2,15 @@
  * Watches for nationwide threat events and announces each once.
  *
  * Two sources feed it:
- *   • the channel feed NEPTUN aggregates (/api/v1/messages) — the Air Force
- *     and intelligence channels say "зліт стратегічної авіації", "носії
- *     Калібрів у морі", "пуск 30 шахедів"; eventDetector turns those into
- *     kinds;
- *   • the threat map, for the one nationwide event it carries structurally:
- *     a `mig31k` marker is a MiG-31K in the air.
+ *   • the posts of a few public channels — the Air Force and monitoring
+ *     channels say "зліт стратегічної авіації", "носії Калібрів у морі",
+ *     "пуск 30 шахедів"; eventDetector turns those into kinds;
+ *   • the live snapshot, for what Kontur says structurally: drone launches and
+ *     ballistic alerts (`facts`), and a `mig31k` entry, which is a MiG-31K in
+ *     the air.
+ *
+ * The ballistic kinds are not announced when there is an attack to hand them
+ * to (`onBallistic`): it tells each chat in one message of its own.
  *
  * The rules mirror the alert watcher's, for the same reasons:
  *  1. The first poll of a new installation only seeds. After a restart the
@@ -24,7 +27,8 @@
  *  3. Only the configured channels count. Hyperlocal channels narrate every
  *     rumour; a nationwide warning to every subscriber needs an official or
  *     intelligence source behind it.
- *  4. A failed poll is a skipped tick, never a guess.
+ *  4. A failed poll is a skipped tick, never a guess, and a list that is
+ *     missing from the snapshot proves nothing gone.
  *  5. An attack is followed through. Preparation, take-off, readiness, launch
  *     and missiles in our airspace are separate kinds, so an earlier stage
  *     never swallows a later one. Once missiles are flying, a channel posts
@@ -39,17 +43,13 @@ import {
   detectEvents, leadingEvents, quoteMessage, normalizeText, mentionsSubject, namesWeapon, EVENT_KINDS, CLOSES,
 } from './eventDetector.js';
 import { mentionedRegions, targetRegions } from './regionMentions.js';
-import { createChannelDirectory } from './channelIdentity.js';
+import { announcedCount } from './ballisticAttack.js';
+import { canonicalChannel, chooseChannels, DEFAULT_CHANNELS } from '../sources/channelFeed.js';
 
-/**
- * Channels whose messages may trigger a nationwide event: NEPTUN's official
- * and intelligence tier, and @war_monitor, which reports launches and missiles
- * in flight the other three often leave out. Its nightly outlooks and
- * after-action tallies are turned away by the detector, not here.
- */
-export const DEFAULT_EVENT_CHANNELS = ['@kpszsu', '@rozvidkaneba', '@ukrainian_intelligence', '@war_monitor'];
-/** The feed holds ~10 minutes; polling well inside that never misses a message. */
-export const DEFAULT_EVENT_POLL_MS = 20_000;
+/** Channels whose messages may trigger a nationwide event. */
+export const DEFAULT_EVENT_CHANNELS = DEFAULT_CHANNELS;
+/** A ballistic missile is minutes away from its launch post. */
+export const DEFAULT_EVENT_POLL_MS = 10_000;
 /** Same take-off is re-reported for the better part of an hour. */
 export const DEFAULT_EVENT_COOLDOWN_MS = 30 * 60 * 1000;
 /**
@@ -129,17 +129,56 @@ const AIRBORNE_MS = {
   zircon_launch: 10 * MIN_MS,
 };
 
+/** What the ballistic attack hears, when there is one. */
+const ATTACK_KINDS = new Set([
+  'ballistic_threat', 'ballistic_launch', 'zircon_threat', 'zircon_launch', 'kinzhal_launch', 'ballistic_over',
+]);
+
+/** Where each kind of fact is listed; a MiG-31K is listed with the alerts. */
+const FACT_ENDPOINTS = { uav_launch: 'drone-launches', ballistic_threat: 'ballistic-alerts' };
+const MIG_ENDPOINT = 'ballistic-alerts';
+const FACT_FORGET_MS = 60 * 60_000;
+
+// A short list on purpose: a direction read out of any «з …» would sooner or
+// later be an invented one.
+const ORIGINS = [
+  ['Брянськ', 'брянськ|брянська'],
+  ['Курськ', 'курськ|курська'],
+  ['Бєлгород', 'бєлгород|бєлгорода|бєлгороду'],
+  ['Воронеж', 'воронеж|воронежа|воронежу'],
+  ['Крим', 'крим|криму'],
+  ['Ростов', 'ростов|ростова|ростову'],
+  ['Таганрог', 'таганрог|таганрога|таганрогу'],
+];
+const ORIGIN_RE = new RegExp(
+  `(?<!\\p{L})(?:з боку|з району|зі|з|із|від)\\s+(?:${ORIGINS.map(([, forms]) => `(${forms})`).join('|')})(?![\\p{L}'])`,
+  'u',
+);
+
+/** Where a post says it comes from, in the nominative, or null. */
+function originOf(text) {
+  const match = ORIGIN_RE.exec(normalizeText(text));
+  return match ? ORIGINS[match.slice(1).findIndex(Boolean)][0] : null;
+}
+
 /** A message older than this on a poll (after an outage) is history, not news. */
 export const DEFAULT_MAX_MESSAGE_AGE_MS = 15 * 60 * 1000;
 
+/**
+ * @param {object}   options
+ * @param {(post: object) => void} [options.onBallistic]  takes the ballistic
+ *   kinds, `{ kind, count, regions, origin, channel, at }`, instead of `notify`
+ * @param {() => boolean} [options.ballisticRunning]  whether an attack is going on
+ */
 export function createEventWatcher({
   fetchMessages,
   getSnapshot = null,
   notify,
+  onBallistic = null,
+  ballisticRunning = () => false,
   onMessages = null,     // (messages) => void — every fetched post, any channel; feeds the night log
   hasAudience = () => true,
   channels = DEFAULT_EVENT_CHANNELS,
-  directory = createChannelDirectory(), // handle ↔ title; see channelIdentity.js
   cooldownMs = DEFAULT_EVENT_COOLDOWN_MS,
   uavCooldownMs = DEFAULT_UAV_COOLDOWN_MS,
   prepareCooldownMs = DEFAULT_PREPARE_COOLDOWN_MS,
@@ -160,12 +199,11 @@ export function createEventWatcher({
   if (typeof fetchMessages !== 'function') throw new Error('fetchMessages is required');
   if (typeof notify !== 'function') throw new Error('notify is required');
 
-  const allowAll = channels === 'all' || (Array.isArray(channels) && channels.includes('all'));
-  // Resolved anew on every poll: a title only NEPTUN's directory knows becomes
-  // a handle once that is read, and the posts change their name with it. Fixed
-  // at the start, the list went deaf to that channel minutes later.
-  const channelNames = (Array.isArray(channels) ? channels : []).filter((c) => c !== 'all' && directory.canonical(c));
-  const trusted = () => new Set(channelNames.map(directory.canonical));
+  const chosen = chooseChannels([].concat(channels));
+  if (chosen.ignored.length) {
+    log.warn?.(`[event-watcher] not channel handles: ${chosen.ignored.join(', ')}; trusting ${chosen.channels.join(', ')}`);
+  }
+  const trusted = new Set(chosen.channels);
 
   const seenMessages = new Map(); // key → seen-at (pruned by age)
   // kind → { announcedAt, lastSeenAt, count, regions, sigs } — the event as
@@ -180,17 +218,22 @@ export function createEventWatcher({
   // Kinds a stand-down ended: the next one is news even inside the per-chat
   // repeat window, which knows nothing about stand-downs.
   const rearmed = new Set();
-  const official = new Set(officialChannels.map(directory.canonical));
+  const official = new Set(officialChannels.map(canonicalChannel));
   // kind → the latest event of that kind in AIRBORNE_MS, for recent().
   const airborne = new Map();
   let knownMigIds = new Set();
   let seeded = false;
   let migSeeded = false;
+  // id → { kind, at: last listed }, and the endpoints whose first answer was taken.
+  const knownFacts = new Map();
+  const factsRead = new Set();
+  // One reading of the snapshot at a time, in the order they were asked for.
+  let factsQueue = Promise.resolve();
   let timer = null;
   let ticking = false;
   // When each trusted channel was last heard. A channel the feed stopped
   // carrying, or renamed, looks exactly like a quiet night; /status shows it.
-  const heard = new Map(channelNames.map((name) => [name, 0]));
+  const heard = new Map(chosen.channels.map((name) => [name, 0]));
   const startedAt = now();
   const stats = { lastPollAt: 0, lastOkAt: 0, lastEventAt: 0, announced: 0, lastError: null };
 
@@ -302,22 +345,76 @@ export function createEventWatcher({
     return true;
   }
 
-  /** @returns {boolean} true when the stand-down is to be told now */
+  /** What a stand-down ended is over: not in the air, and news the next time. */
+  function close(over) {
+    open.delete(over);
+    for (const kind of CLOSES[over]) airborne.delete(kind);
+    for (const kind of CLOSES[over]) if (waves.delete(kind)) rearmed.add(kind);
+  }
+
+  /**
+   * @returns the entry it ended; false when another channel still stands by the
+   *   threat; null when there was nothing open to end
+   */
   function standDown(over, channel, t) {
     const entry = open.get(over);
-    if (!entry) return false;
+    if (!entry) return null;
     entry.voices.delete(channel);
     for (const [c, at] of entry.voices) if (t - at >= assertionMs) entry.voices.delete(c);
     if (entry.voices.size && !official.has(channel)) {
       entry.withdrawn.add(channel);
       return false;
     }
-    open.delete(over);
-    for (const kind of CLOSES[over]) airborne.delete(kind);
-    for (const kind of CLOSES[over]) if (waves.delete(kind)) rearmed.add(kind);
-    // Nobody was warned (muted feed, or a threat from before the bot knew):
-    // an all-clear out of nowhere only puzzles.
-    return entry.told;
+    close(over);
+    return entry;
+  }
+
+  function attackRunning() {
+    try {
+      return ballisticRunning() === true;
+    } catch (err) {
+      log.warn?.('[event-watcher] ballisticRunning failed:', err?.message ?? err);
+      return false;
+    }
+  }
+
+  /** The attack is not waited for, and its failure costs nothing else. */
+  function handOn(post) {
+    const failed = (err) => log.error?.(`[event-watcher] onBallistic failed for ${post.kind}:`, err?.message ?? err);
+    try {
+      onBallistic(post)?.catch?.(failed);
+    } catch (err) {
+      failed(err);
+    }
+  }
+
+  /**
+   * A post's ballistic event, to the attack. No `judge` here: the windows are
+   * about messages, and the attack has to hear every post once.
+   */
+  function hearBallistic({ kind, sentence }, m, t) {
+    if (CLOSES[kind]) {
+      const ended = standDown(kind, m.channel, t);
+      // The official channel needs nobody's agreement; anyone may end what only
+      // Kontur saw, which no channel stands by.
+      if (!ended && !official.has(m.channel) && !(ended === null && attackRunning())) return;
+      close(kind);
+    } else if (CLOSED_BY[kind] === 'ballistic_over') {
+      assertThreat(CLOSED_BY[kind], m.channel, t);
+    }
+    const regions = [...regionsOf(kind, m.text)];
+    if (!CLOSES[kind]) {
+      noteAirborne({ kind, quote: quoteMessage(sentence ? sentence : m.text), channel: m.channel, date: m.date ?? null, regions }, t);
+    }
+    const postedAt = Date.parse(m.date ?? '');
+    handOn({
+      kind,
+      count: announcedCount(m.text),
+      regions,
+      origin: originOf(m.text),
+      channel: m.channel,
+      at: Number.isFinite(postedAt) ? postedAt : t,
+    });
   }
 
   function noteAirborne(event, t) {
@@ -338,7 +435,9 @@ export function createEventWatcher({
 
   function judgePost(event, m, t) {
     const { kind, count = null, sentence, track = false } = event;
-    if (CLOSES[kind]) return standDown(kind, m.channel, t) ? { wave: true, scope: 'all' } : null;
+    // Nobody was warned (muted feed, or a threat from before the bot knew):
+    // an all-clear out of nowhere only puzzles.
+    if (CLOSES[kind]) return standDown(kind, m.channel, t)?.told ? { wave: true, scope: 'all' } : null;
     const over = CLOSED_BY[kind];
     const reopened = over ? assertThreat(over, m.channel, t) : false;
     // «… спуск балістики! 13та» and «… 14та» are two missiles in one sentence's
@@ -358,7 +457,9 @@ export function createEventWatcher({
 
   // ── What survives a restart ──
   const plainState = () => ({
-    seen: Object.fromEntries(seenMessages),
+    // Null until the channels were read: an empty list would pass for «read,
+    // nothing there», and the next start would announce the whole feed.
+    seen: seeded ? Object.fromEntries(seenMessages) : null,
     waves: Object.fromEntries([...waves].map(([kind, w]) => [kind, { ...w, regions: [...w.regions], sigs: Object.fromEntries(w.sigs) }])),
     open: Object.fromEntries([...open].map(([over, e]) => [over, {
       told: e.told, voices: Object.fromEntries(e.voices), withdrawn: [...e.withdrawn],
@@ -366,6 +467,8 @@ export function createEventWatcher({
     rearmed: [...rearmed],
     dated: Object.fromEntries(dated),
     migs: migSeeded ? [...knownMigIds] : null,
+    facts: Object.fromEntries(knownFacts),
+    factsRead: [...factsRead],
   });
 
   const timesIn = (obj) => Object.entries(obj && typeof obj === 'object' ? obj : {}).filter(([, at]) => Number.isFinite(at));
@@ -374,8 +477,15 @@ export function createEventWatcher({
   /** Takes over the saved state. Anything malformed in it is left out. */
   function restore() {
     const saved = typeof initialState === 'function' ? initialState() : initialState;
-    if (!saved?.seen || typeof saved.seen !== 'object') return;
-    for (const [key, at] of timesIn(saved.seen)) seenMessages.set(key, at);
+    if (!saved || typeof saved !== 'object') return;
+    if (saved.seen && typeof saved.seen === 'object') {
+      for (const [key, at] of timesIn(saved.seen)) seenMessages.set(key, at);
+      seeded = true;
+    }
+    for (const [id, fact] of Object.entries(saved.facts ?? {})) {
+      if (FACT_ENDPOINTS[fact?.kind] && Number.isFinite(fact.at)) knownFacts.set(id, { kind: fact.kind, at: fact.at });
+    }
+    for (const endpoint of list(saved.factsRead)) factsRead.add(endpoint);
     for (const [kind, w] of Object.entries(saved.waves ?? {})) {
       if (!EVENT_KINDS[kind] || !Number.isFinite(w?.announcedAt) || !Number.isFinite(w?.lastSeenAt)) continue;
       waves.set(kind, {
@@ -395,9 +505,208 @@ export function createEventWatcher({
       knownMigIds = new Set(saved.migs);
       migSeeded = true;
     }
-    seeded = true;
   }
   let restored = false;
+
+  function ensureRestored() {
+    if (restored) return;
+    restored = true;
+    try {
+      restore();
+    } catch (err) {
+      log.warn?.('[event-watcher] saved state not usable:', err?.message ?? err);
+    }
+  }
+
+  // ── What the snapshot says ──
+  const konturEvent = (kind, { quote, count = null, date, wave }, t) => {
+    const postedAt = Date.parse(date ?? '');
+    return {
+      kind,
+      category: EVENT_KINDS[kind].category,
+      count,
+      quote,
+      channel: 'КОНТУР',
+      date: date ?? null,
+      wave,
+      scope: 'all',
+      regions: [],
+      ...(Number.isFinite(postedAt) ? { ageMs: Math.max(0, t - postedAt) } : {}),
+    };
+  };
+
+  /** The facts not handed on before; an endpoint's first answer is only noted. */
+  function newFacts(snapshot, missing, t) {
+    const fresh = [];
+    let changed = false;
+    if (!Array.isArray(snapshot.facts)) return { fresh, changed };
+    for (const [kind, endpoint] of Object.entries(FACT_ENDPOINTS)) {
+      if (missing.has(endpoint)) continue;
+      const first = !factsRead.has(endpoint);
+      factsRead.add(endpoint);
+      changed ||= first;
+      for (const fact of snapshot.facts) {
+        if (fact?.kind !== kind || !fact.id) continue;
+        const known = knownFacts.has(fact.id);
+        knownFacts.set(fact.id, { kind, at: t });
+        if (known) continue;
+        changed = true;
+        const age = t - Date.parse(fact.at);
+        if (!first && !(age > maxMessageAgeMs)) fresh.push(fact);
+      }
+    }
+    for (const [id, { kind, at }] of knownFacts) {
+      if (t - at >= FACT_FORGET_MS && !missing.has(FACT_ENDPOINTS[kind])) {
+        knownFacts.delete(id);
+        changed = true;
+      }
+    }
+    return { fresh, changed };
+  }
+
+  /** One drone-launch event for all the launches of one reading. */
+  function droneLaunches(facts, t) {
+    if (!facts.length) return [];
+    const sites = new Map();
+    let total = 0;
+    for (const { place, count } of facts) {
+      sites.set(place, (sites.get(place) ?? 0) + (count ?? 0));
+      total += count ?? 0;
+    }
+    const count = total || null;
+    const verdict = judge('uav_launch', { count, sig: `kontur:${facts.map((f) => f.id).join()}` }, t);
+    if (!verdict) return [];
+    const quote = [...sites].filter(([place]) => place).map(([place, n]) => (n ? `${place} ×${n}` : place)).join(', ');
+    const date = facts.map((f) => f.at).sort().at(-1);
+    return [konturEvent('uav_launch', { quote, count, date, wave: verdict.wave }, t)];
+  }
+
+  /**
+   * Kontur's place is where the threat was detected: an origin, never a region
+   * at risk.
+   */
+  function ballisticAlerts(facts, t) {
+    if (!facts.length) return [];
+    if (onBallistic) {
+      for (const fact of facts) {
+        const at = Date.parse(fact.at);
+        handOn({
+          kind: 'ballistic_threat',
+          count: fact.count ?? null,
+          regions: [],
+          origin: fact.place || null,
+          channel: 'КОНТУР',
+          at: Number.isFinite(at) ? at : t,
+        });
+      }
+      return [];
+    }
+    const verdict = judge('ballistic_threat', { sig: `kontur:${facts.map((f) => f.id).join()}` }, t);
+    if (!verdict) return [];
+    markTold(CLOSED_BY.ballistic_threat);
+    const places = [...new Set(facts.map((f) => f.place).filter(Boolean))];
+    const quote = places.length ? `Загроза з боку: ${places.join(', ')}` : '';
+    return [konturEvent('ballistic_threat', { quote, date: facts[0].at, wave: verdict.wave }, t)];
+  }
+
+  /**
+   * Something Kontur alone raised was told, so a stand-down has something to
+   * end. Kontur is no voice in it: it never calls anything off, and must not
+   * keep a channel from doing so.
+   */
+  function markTold(over) {
+    const entry = open.get(over);
+    if (entry) entry.told = true;
+    else open.set(over, { told: true, voices: new Map(), withdrawn: new Set() });
+  }
+
+  function migTakeoffs(snapshot, missing, t) {
+    const events = [];
+    if (missing.has(MIG_ENDPOINT)) return { events, changed: false };
+    const migs = (snapshot.threats ?? []).filter((th) => th?.id && String(th.type).toLowerCase() === 'mig31k');
+    const current = new Set(migs.map((th) => th.id));
+    if (!migSeeded) {
+      migSeeded = true;
+    } else {
+      for (const th of migs) {
+        if (knownMigIds.has(th.id) || !announceable('mig31k_takeoff', t)) continue;
+        const { wave } = judge('mig31k_takeoff', { count: null, sig: `map:${th.id}` }, t);
+        markTold(CLOSED_BY.mig31k_takeoff);
+        const said = String(th.explanationShort ?? th.title ?? '').trim();
+        const date = th.confirmedAt ?? th.updatedAt ?? null;
+        noteAirborne({
+          kind: 'mig31k_takeoff',
+          quote: said || EVENT_KINDS.mig31k_takeoff.title,
+          channel: 'КОНТУР',
+          date,
+          regions: [],
+        }, t);
+        events.push(konturEvent('mig31k_takeoff', {
+          quote: said,
+          count: Number.isFinite(th.count) && th.count > 0 ? th.count : null,
+          date,
+          wave,
+        }, t));
+      }
+    }
+    const changed = current.size !== knownMigIds.size || [...current].some((id) => !knownMigIds.has(id));
+    knownMigIds = current;
+    return { events, changed };
+  }
+
+  /** Reads the snapshot and decides; nothing is sent from here. */
+  async function readSnapshot() {
+    let snapshot = null;
+    try {
+      snapshot = await getSnapshot();
+    } catch (err) {
+      log.warn?.('[event-watcher] snapshot failed:', err?.message ?? err);
+    }
+    if (!snapshot) return { events: [], changed: false };
+    // From here to the end without waiting, so that a channel poll going on
+    // beside this one never sees the state half changed.
+    ensureRestored();
+    const t = now();
+    const missing = new Set(snapshot.missing ?? []);
+    const { fresh, changed } = newFacts(snapshot, missing, t);
+    const mig = migTakeoffs(snapshot, missing, t);
+    return {
+      events: [
+        ...droneLaunches(fresh.filter((f) => f.kind === 'uav_launch'), t),
+        ...ballisticAlerts(fresh.filter((f) => f.kind === 'ballistic_threat'), t),
+        ...mig.events,
+      ],
+      changed: changed || mig.changed,
+    };
+  }
+
+  function takeSnapshot() {
+    if (!getSnapshot) return Promise.resolve({ events: [], changed: false });
+    const reading = factsQueue.then(readSnapshot);
+    factsQueue = reading.catch(() => {});
+    return reading;
+  }
+
+  async function publish(events) {
+    for (const event of events) {
+      stats.announced += 1;
+      stats.lastEventAt = now();
+      try {
+        await notify(event);
+      } catch (err) {
+        log.error?.(`[event-watcher] notify failed for ${event.kind}:`, err?.message ?? err);
+      }
+    }
+  }
+
+  function save() {
+    if (!onState) return;
+    try {
+      onState(plainState());
+    } catch (err) {
+      log.error?.('[event-watcher] state not saved:', err?.message ?? err);
+    }
+  }
 
   async function runTick() {
     // Nobody to tell → nothing to fetch. Seeding is deferred too, so the first
@@ -408,19 +717,15 @@ export function createEventWatcher({
     stats.lastPollAt = t;
     const announced = [];
     let changed = false;
-    if (!restored) {
-      restored = true;
-      try {
-        restore();
-      } catch (err) {
-        log.warn?.('[event-watcher] saved state not usable:', err?.message ?? err);
-      }
-    }
+    ensureRestored();
 
     // ── Channel feed ──
     let messages;
     try {
-      messages = directory.canonicalize(await fetchMessages());
+      messages = (await fetchMessages()).map((m) => {
+        const handle = canonicalChannel(m.channel);
+        return handle && handle !== m.channel ? { ...m, channel: handle } : m;
+      });
       stats.lastOkAt = t;
       stats.lastError = null;
     } catch (err) {
@@ -437,13 +742,10 @@ export function createEventWatcher({
           log.error?.('[event-watcher] onMessages failed:', err?.message ?? err);
         }
       }
-      const channelSet = trusted();
-      const nameOf = new Map(channelNames.map((name) => [directory.canonical(name), name]));
       const fresh = messages.filter((m) => {
         const at = Date.parse(m.date ?? '');
-        const name = nameOf.get(m.channel);
-        if (name && at > heard.get(name)) heard.set(name, at);
-        if (!allowAll && !channelSet.has(m.channel)) return false;
+        if (!trusted.has(m.channel)) return false;
+        if (at > heard.get(m.channel)) heard.set(m.channel, at);
         return !Number.isFinite(at) || t - at <= maxMessageAgeMs;
       });
       // Oldest first, so a take-off is announced before the launch that followed it.
@@ -451,21 +753,30 @@ export function createEventWatcher({
 
       const unseen = fresh.filter((m) => !seenMessages.has(messageKey(m)));
       changed = unseen.length > 0 || !seeded;
+      // All posts of one poll are read side by side — a reader that asks
+      // a model must not make the third post wait for the first two — and
+      // then judged in feed order. Whatever was in the feed before the first
+      // poll of all is not news.
+      const verdicts = seeded ? await Promise.all(unseen.map(read)) : null;
+      // Noted only once read: a state saved while the reader is still at work
+      // must not call these posts done.
       for (const m of fresh) seenMessages.set(messageKey(m), t);
       for (const [key, at] of seenMessages) if (t - at > maxMessageAgeMs * 2) seenMessages.delete(key);
 
-      if (!seeded) {
-        seeded = true; // whatever was already in the feed is not news
+      if (!verdicts) {
+        seeded = true;
       } else {
-        // All posts of one poll are read side by side — a reader that asks
-        // a model must not make the third post wait for the first two — and
-        // then judged in feed order.
-        const verdicts = await Promise.all(unseen.map(read));
         for (const [i, m] of unseen.entries()) {
           if (verdicts[i].length && isRepost(m, t)) continue;
           for (const event of leadingEvents(verdicts[i])) {
             const { kind, sentence } = event;
             if (!EVENT_KINDS[kind]) continue;
+            const attack = Boolean(onBallistic) && ATTACK_KINDS.has(kind);
+            if (attack) {
+              hearBallistic(event, m, t);
+              // A «Кинджал» is announced too, for the chats the attack leaves out.
+              if (kind !== 'kinzhal_launch') continue;
+            }
             const verdict = judgePost(event, m, t);
             if (!verdict) continue;
             const regions = [...regionsOf(kind, m.text)];
@@ -490,6 +801,7 @@ export function createEventWatcher({
               scope: verdict.scope,
               regions,
               text: m.text,
+              ...(attack ? { attack: true } : {}),
               ...(event.track ? { track: true } : {}),
               ...(event.note ? { note: quoteMessage(event.note) } : {}),
               ...(Number.isFinite(postedAt) ? { ageMs: Math.max(0, t - postedAt) } : {}),
@@ -499,71 +811,14 @@ export function createEventWatcher({
       }
     }
 
-    // ── MiG-31K on the threat map ──
-    if (getSnapshot) {
-      let snapshot = null;
-      try {
-        snapshot = await getSnapshot();
-      } catch (err) {
-        log.warn?.('[event-watcher] snapshot failed:', err?.message ?? err);
-      }
-      if (snapshot) {
-        const migs = (snapshot.threats ?? []).filter((th) => th?.id && String(th.type).toLowerCase() === 'mig31k');
-        const current = new Set(migs.map((th) => th.id));
-        if (!migSeeded) {
-          migSeeded = true;
-        } else {
-          for (const th of migs) {
-            if (knownMigIds.has(th.id) || !announceable('mig31k_takeoff', t)) continue;
-            const { wave } = judge('mig31k_takeoff', { count: null, sig: `map:${th.id}` }, t);
-            // The marker is a voice too, so the channels' «відбій» has
-            // something to end; it never withdraws by itself.
-            assertThreat(CLOSED_BY.mig31k_takeoff, 'neptun', t);
-            open.get(CLOSED_BY.mig31k_takeoff).told = true;
-            noteAirborne({
-              kind: 'mig31k_takeoff',
-              quote: String(th.explanationShort ?? th.title ?? '').trim() || EVENT_KINDS.mig31k_takeoff.title,
-              channel: 'NEPTUN',
-              date: th.confirmedAt ?? th.updatedAt ?? null,
-              regions: [],
-            }, t);
-            announced.push({
-              kind: 'mig31k_takeoff',
-              category: EVENT_KINDS.mig31k_takeoff.category,
-              count: Number.isFinite(th.count) && th.count > 0 ? th.count : null,
-              quote: String(th.explanationShort ?? th.title ?? '').trim(),
-              channel: 'NEPTUN',
-              date: th.confirmedAt ?? th.updatedAt ?? null,
-              wave,
-              scope: 'all',
-              regions: [],
-            });
-          }
-        }
-        changed ||= current.size !== knownMigIds.size || [...current].some((id) => !knownMigIds.has(id));
-        knownMigIds = current;
-      }
-    }
+    // Before the snapshot is read: a launch must not wait for it.
+    await publish(announced);
 
-    for (const event of announced) {
-      stats.announced += 1;
-      stats.lastEventAt = t;
-      try {
-        await notify(event);
-      } catch (err) {
-        log.error?.(`[event-watcher] notify failed for ${event.kind}:`, err?.message ?? err);
-      }
-    }
+    const facts = await takeSnapshot();
+    await publish(facts.events);
+    if (changed || facts.changed) save();
 
-    if (onState && changed) {
-      try {
-        onState(plainState());
-      } catch (err) {
-        log.error?.('[event-watcher] state not saved:', err?.message ?? err);
-      }
-    }
-
-    return { skipped: messages ? null : 'fetch-failed', announced };
+    return { skipped: messages ? null : 'fetch-failed', announced: [...announced, ...facts.events] };
   }
 
   async function tick() {
@@ -576,8 +831,17 @@ export function createEventWatcher({
     }
   }
 
+  /** The snapshot alone, for whenever it changes: no channel is fetched. */
+  async function tickFacts() {
+    if (!hasAudience()) return;
+    const { events, changed } = await takeSnapshot();
+    await publish(events);
+    if (changed) save();
+  }
+
   return {
     tick,
+    tickFacts,
     /**
      * What the channels last reported in the air, newest first, one per kind,
      * without what has landed or been called off since.
@@ -587,13 +851,7 @@ export function createEventWatcher({
       .filter((event) => now() - event.at < AIRBORNE_MS[event.kind])
       .sort((a, b) => b.at - a.at),
     stats() {
-      // A channel listed both by handle and by title is still one channel.
-      const byChannel = new Map();
-      for (const [name, at] of heard) {
-        const channel = directory.canonical(name);
-        byChannel.set(channel, Math.max(at, byChannel.get(channel) ?? 0));
-      }
-      return { ...stats, startedAt, channels: [...byChannel].map(([channel, lastPostAt]) => ({ channel, lastPostAt })) };
+      return { ...stats, startedAt, channels: [...heard].map(([channel, lastPostAt]) => ({ channel, lastPostAt })) };
     },
     start() {
       if (timer) return;

@@ -1006,8 +1006,8 @@ if (token && !isTestEnv) {
   const eventWatcher = eventChannels && eventChannels.length === 0
     ? null
     : createEventWatcher({
-        fetchMessages: fetchChannelMessages,
-        directory: channelDirectory,
+        // NEPTUN's feed names some channels by title; the watcher goes by handle.
+        fetchMessages: async () => channelDirectory.canonicalize(await fetchChannelMessages()),
         getSnapshot: () => watcherSnapshot.get(),
         detect: (text, meta) => eventClassifier.classify(text, meta),
         onMessages: (list) => {

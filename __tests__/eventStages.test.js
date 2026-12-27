@@ -126,7 +126,7 @@ describe('every stage is told', () => {
   it('preparation, take-off, launch, in the air — four different things to say', async () => {
     const h = await running();
     await h.post(0.5, '📻 Відмічено комунікації пунктів управління стратегічної авіації рф.');
-    await h.post(100, '🔴 📻 Відмічено дії рф, які вказують на підготовку до нанесення ракетного удару із застосуванням стратегічної авіації', '@rozvidkaneba');
+    await h.post(100, '🔴 📻 Відмічено дії рф, які вказують на підготовку до нанесення ракетного удару із застосуванням стратегічної авіації', '@monitorwarr');
     await h.post(120, '⚠️ Відмічено зліт 7х бортів Ту-95мс з ае "Оленья" станом на 03:20.');
     await h.post(200, 'Пуски крилатих ракет Х-101');
     await h.post(260, 'Входження крилатих ракет (далі КР) у повітряний простір України.');
@@ -171,16 +171,16 @@ describe('stand-down', () => {
   it('one channel standing down while another still warns ends nothing yet', async () => {
     const h = await running();
     await h.post(1, THREAT);
-    await h.post(2, 'Загроза застосування балістичного озброєння з Курська, рф', '@rozvidkaneba');
+    await h.post(2, 'Загроза застосування балістичного озброєння з Курська, рф', '@monitorwarr');
     await h.post(10, OVER);
     expect(h.nationwide()).toEqual(['ballistic_threat']);
-    await h.post(12, '⚪️ Відбій загрози застосування балістичного озброєння', '@rozvidkaneba');
+    await h.post(12, '⚪️ Відбій загрози застосування балістичного озброєння', '@monitorwarr');
     expect(h.nationwide()).toEqual(['ballistic_threat', 'ballistic_over']);
   });
 
   it('a channel that warned long ago and never said more does not hold the stand-down for ever', async () => {
     const h = await running();
-    await h.post(1, '‼️ Загроза балістики з Курська', '@ukrainian_intelligence');
+    await h.post(1, '‼️ Загроза балістики з Курська', '@monitorwarr');
     await h.post(2, THREAT);
     await h.post(20, 'Загроза балістики триває.');
     await h.post(35, OVER);
@@ -192,7 +192,7 @@ describe('stand-down', () => {
     await h.post(1, '☄️ Загроза застосування балістичного озброєння.', '@kpszsu');
     await h.post(10, '📢 Відбій загрози застосування балістичного озброєння.', '@kpszsu');
     await h.post(11, OVER);
-    await h.post(12, '⚪️ Відбій загрози застосування балістичного озброєння', '@rozvidkaneba');
+    await h.post(12, '⚪️ Відбій загрози застосування балістичного озброєння', '@monitorwarr');
     expect(h.nationwide()).toEqual(['ballistic_threat', 'ballistic_over']);
   });
 
@@ -204,11 +204,11 @@ describe('stand-down', () => {
 
   it('a channel that called it off and warns again is heard, even if another never called it off', async () => {
     const h = await running();
-    await h.post(1, '‼️ Загроза балістики з Курська', '@ukrainian_intelligence');
+    await h.post(1, '‼️ Загроза балістики з Курська', '@monitorwarr');
     await h.post(2, THREAT);
     await h.post(12, OVER);
     await h.post(18, THREAT);
-    await h.post(19, '‼️ Загроза балістики з Курська', '@ukrainian_intelligence');
+    await h.post(19, '‼️ Загроза балістики з Курська', '@monitorwarr');
     expect(h.nationwide()).toEqual(['ballistic_threat', 'ballistic_threat']);
     expect(h.sent().at(-1).wave).toBe(true);
   });
@@ -283,7 +283,7 @@ describe('the same words again', () => {
   it('from another channel, minutes later, they are a copy', async () => {
     const h = await running();
     await h.post(1, DESCENT, '@war_monitor');
-    await h.post(8, DESCENT, '@rozvidkaneba');
+    await h.post(8, DESCENT, '@monitorwarr');
     expect(h.sent()).toHaveLength(1);
   });
 

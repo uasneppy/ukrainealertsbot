@@ -1,6 +1,9 @@
 /**
  * From an event the watcher announces to the message each chat gets.
  *
+ * An event the ballistic attack also tells of (`attack: true`) goes only to the
+ * chats that have «Балістика» off: the rest hear it in the attack's message.
+ *
  * Two scopes. A nationwide event reaches every chat with a subscription. A
  * regional one — «6 груп КР на Черкаси» while missiles are already flying —
  * reaches only the chats of the region it names, because a channel posts every
@@ -47,12 +50,14 @@ function quoteFor(event, own) {
  * @param {() => Array<{ chatId: string, regions: object[] }>} deps.subscriptions
  *   every chat with a subscription and the regions it follows
  * @param {(chatId: string) => string} deps.getMode   the chat's mode
+ * @param {(chatId: string) => object} [deps.getSettings]  the chat's categories
  * @returns {(event: object) => void}
  */
 export function createEventFanout({
   chatNotifier,
   subscriptions,
   getMode,
+  getSettings = () => ({}),
   repeatMs = DEFAULT_REGIONAL_REPEAT_MS,
   now = () => Date.now(),
 }) {
@@ -135,7 +140,9 @@ export function createEventFanout({
   }
 
   return function announceEvent(event) {
-    const chats = subscriptions();
+    const chats = event.attack
+      ? subscriptions().filter(({ chatId }) => getSettings(String(chatId))?.ballistic === false)
+      : subscriptions();
     if (event.scope === 'regions') regional(event, chats);
     else nationwide(event, chats);
   };
