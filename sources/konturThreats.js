@@ -13,8 +13,10 @@ import { THREAT_NAMES_UA } from '../neptun/threatMeta.js';
 
 /**
  * The take-off warning. Kontur lists it among the ballistic alerts, but it is
- * not one: read as a fact it would be announced as a ballistic threat, and the
- * take-off never.
+ * not one: read as a ballistic fact it would be announced as a ballistic threat,
+ * and the take-off never. It is a threat, which the take-off is announced from,
+ * and a fact of its own kind, which the answers say it from: a threat belongs to
+ * no region and ages out after half an hour, while Kontur still lists it.
  */
 const MIG = 'mig31k';
 const JET = { type: 'uav', title: 'Реактивний БпЛА' };
@@ -249,6 +251,11 @@ export function createKonturMapper({ now = () => Date.now() } = {}) {
         }
         const threat = toThreat(endpoint, entry, typeName, memory, at);
         if (threat) threats.push(threat);
+        // No place: the label is not a locality, and the carrier's base is not
+        // the place at risk.
+        if (typeName === MIG) {
+          facts.push({ ...toFact(entry, 'mig31k_takeoff', memory), place: '', count: null });
+        }
       }
       latest.set(endpoint, { threats, facts });
       for (const [id, memory] of memories) {

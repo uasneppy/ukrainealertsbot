@@ -368,7 +368,22 @@ describe('MiG-31K take-off', () => {
       id: mig.threat_id, endpoint: 'ballistic-alerts', updatedAt: mig.timestamp,
       lat: 53.136237, lon: 37.71694, region: null,
     });
-    expect(facts.map((f) => [f.id, f.kind, f.place])).toEqual([[alert.threat_id, 'ballistic_threat', 'Крим']]);
+    expect(facts.map((f) => [f.id, f.kind, f.place])).toEqual([
+      [alert.threat_id, 'ballistic_threat', 'Крим'],
+      // The carrier is a fact too, with no place: its base is not one.
+      [mig.threat_id, 'mig31k_takeoff', ''],
+    ]);
+  });
+
+  it('gives a fact whose time does not creep, with no place and no count', () => {
+    const mapper = createKonturMapper();
+    const first = '2026-12-27T18:14:00.000Z';
+    const later = '2026-12-27T18:30:00.000Z';
+    mapper.observe('ballistic-alerts', [{ ...mig, timestamp: first, count: 2 }], Date.parse(first));
+    mapper.observe('ballistic-alerts', [{ ...mig, timestamp: later, count: 2 }], Date.parse(later));
+    expect(mapper.view({ geo }).facts).toEqual([
+      { id: mig.threat_id, kind: 'mig31k_takeoff', at: later, since: first, place: '', count: null },
+    ]);
   });
 
   it('keeps a type nobody has seen there as a ballistic threat', () => {

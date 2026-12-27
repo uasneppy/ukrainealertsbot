@@ -1,10 +1,11 @@
 /**
- * Drone launches and ballistic alerts that are on, as lines for any answer.
+ * Drone launches, ballistic alerts and a MiG-31K in the air, as lines for any
+ * answer.
  *
- * Neither is a target: a launch has a place it left from and no course, an
- * alert is a warning with no object behind it. So they are never counted,
- * drawn or timed, only said — and a list that is down is said too, because an
- * empty one then means nothing.
+ * None is a target: a launch has a place it left from and no course, an alert
+ * is a warning with no object behind it, and the carrier is no missile. So they
+ * are never counted, drawn or timed, only said — and a list that is down is said
+ * too, because an empty one then means nothing.
  */
 
 import { fmtKyivTime } from './regionContext.js';
@@ -14,15 +15,19 @@ const newestFirst = (facts, kind, timeOf) => facts
   .filter((fact) => fact.kind === kind)
   .sort((a, b) => Date.parse(timeOf(b)) - Date.parse(timeOf(a)));
 
-const launchedAt = (fact) => fact.at;
-const alertSince = (fact) => fact.since ?? fact.at;
+const since = (fact) => fact.since ?? fact.at;
+// Printed only when the entry carried a time: without one `at` is when the bot
+// first saw it, which is not when it began.
+const sinceTime = (fact) => (fact.since ? fmtKyivTime(fact.since) : '');
 
 export function describeActive({ facts = [], missing = [] } = {}) {
   const all = facts ?? [];
   return {
-    launches: newestFirst(all, 'uav_launch', launchedAt).map(({ place, count, at }) => ({ place, count, time: fmtKyivTime(at) })),
-    alerts: newestFirst(all, 'ballistic_threat', alertSince)
-      .map((fact) => ({ place: fact.place, time: fmtKyivTime(alertSince(fact)) })),
+    launches: newestFirst(all, 'uav_launch', since)
+      .map((fact) => ({ place: fact.place, count: fact.count, time: sinceTime(fact) })),
+    alerts: newestFirst(all, 'ballistic_threat', since)
+      .map((fact) => ({ place: fact.place, time: sinceTime(fact) })),
+    carriers: newestFirst(all, 'mig31k_takeoff', since).map((fact) => ({ time: sinceTime(fact) })),
     alertsUnknown: (missing ?? []).includes('ballistic-alerts'),
     missing: missingFactsNote(missing),
   };
@@ -35,7 +40,7 @@ const listed = (items, max, one) => [
 
 export function activeLines(active, f, { max = 3 } = {}) {
   if (!active) return [];
-  const { launches, alerts, missing } = active;
+  const { launches, alerts, carriers, missing } = active;
   const place = (name) => f.esc(name || 'місце невідоме');
   const lines = [];
   if (launches.length) {
@@ -53,9 +58,18 @@ export function activeLines(active, f, { max = 3 } = {}) {
       lines.push([title, since && `з ${since}`].filter(Boolean).join(' · '));
     }
   }
+  if (carriers.length) {
+    // One line however many are listed, with the earliest time there is.
+    const from = carriers.findLast((c) => c.time)?.time;
+    lines.push([`🛩️ ${f.b('Зліт МіГ-31К')}`, from && `з ${from}`].filter(Boolean).join(' · '));
+  }
   if (missing) lines.push(`⚠️ ${f.b(missing)}`);
   return lines;
 }
 
-/** Whether nothing may be called quiet: an alert is on, or nobody can tell. */
-export const ballisticsOpen = (active) => Boolean(active && (active.alerts.length || active.alertsUnknown));
+/**
+ * Whether nothing may be called quiet: an alert is on, a MiG-31K is up, or
+ * nobody can tell.
+ */
+export const ballisticsOpen = (active) =>
+  Boolean(active && (active.alerts.length || active.carriers.length || active.alertsUnknown));

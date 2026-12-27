@@ -133,7 +133,8 @@ function regionArrivals(missiles, region, geo, now) {
  */
 export function buildEtaBoard({ threats = [], geo = {}, now = Date.now(), region = null, own = [], cities = ETA_CITIES }) {
   const list = threats.map((t) => ({ ...t, type: String(t?.type ?? '').toLowerCase() }));
-  const warnings = list.filter((t) => (isMissile(t) || t.type === 'mig31k') && threatNature(t) === 'advisory');
+  // A MiG-31K is not among them: its line comes with the launches and alerts.
+  const warnings = list.filter((t) => isMissile(t) && threatNature(t) === 'advisory');
   const missiles = list.filter((t) => isMissile(t) && threatNature(t) !== 'advisory');
   const drones = list.filter((t) => isDrone(t) && threatNature(t) !== 'advisory');
   const board = {
@@ -141,7 +142,7 @@ export function buildEtaBoard({ threats = [], geo = {}, now = Date.now(), region
     missiles: count(missiles),
     drones: { total: count(drones), jets: count(drones.filter((t) => threatClass(t) === 'jet')) },
     warnings: [...new Set(warnings.map((t) => {
-      const place = t.type === 'mig31k' ? '' : t.locality || t.region || '';
+      const place = t.locality || t.region || '';
       return `${THREAT_EMOJI[t.type]} ${threatDisplayName(t)}${place ? ` — ${place}` : ''}`;
     }))],
   };

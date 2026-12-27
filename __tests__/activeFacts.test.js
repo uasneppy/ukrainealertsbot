@@ -10,8 +10,12 @@ import { buildEtaBoard, formatEtaBoard } from '../neptun/etaBoard.js';
 import { describeNationalSituation } from '../neptun/whyContext.js';
 import { dataFingerprint } from '../bot.js';
 
-const launch = (over) => ({ id: 'l1', kind: 'uav_launch', at: '2026-12-27T18:10:00Z', place: 'Орел', count: 3, ...over }); // 20:10 in Kyiv
-const alert = (over) => ({ id: 'b1', kind: 'ballistic_threat', at: '2026-12-27T18:14:00Z', place: 'Крим', count: null, ...over });
+// As the mapper builds them: `since` is there when the entry carried a time.
+const dated = (fact) => ({ since: fact.at, ...fact });
+const launch = (over) => dated({ id: 'l1', kind: 'uav_launch', at: '2026-12-27T18:10:00Z', place: 'Орел', count: 3, ...over }); // 20:10 in Kyiv
+const alert = (over) => dated({ id: 'b1', kind: 'ballistic_threat', at: '2026-12-27T18:14:00Z', place: 'Крим', count: null, ...over });
+const carrier = (over) => dated({ id: 'm1', kind: 'mig31k_takeoff', at: '2026-12-27T17:51:00Z', place: '', count: null, ...over }); // 19:51
+const MIG_LINE = '🛩️ <b>Зліт МіГ-31К</b> · з 19:51';
 const plain = { esc: String, b: String, i: String };
 const lines = (facts, missing = []) => activeLines(describeActive({ facts, missing }), plain);
 
@@ -193,7 +197,7 @@ describe('region report and caption', () => {
 });
 
 describe('«що летить»', () => {
-  const warning = { id: 'w1', type: 'mig31k', title: 'МіГ-31К', lat: 46.1, lon: 33.6 };
+  const warning = { id: 'w1', type: 'missile', title: 'Загроза ракет', advisory: true, lat: 46.1, lon: 33.6 };
   const board = (region) => formatEtaBoard(buildEtaBoard({ threats: [warning], region, geo }), {
     data: dataWith([launch(), alert()]),
   });
@@ -241,5 +245,74 @@ describe('dataFingerprint', () => {
     expect(fp([launch({ count: 4 }), alert()])).not.toBe(base);
     expect(fp([launch()])).not.toBe(base);
     expect(fp([alert(), launch()])).toBe(base);
+  });
+});
+
+describe('MiG-31K in the air', () => {
+  const warning = { id: 'm1', type: 'mig31k', title: 'МіГ-31К', advisory: true, lat: 53.1, lon: 37.7, region: null };
+  const data = () => dataWith([carrier()]);
+  const status = () => buildRegionStatus({ region: kyivCity, threats: [warning], alerts: {}, geo });
+
+  it('is one line, after the ballistic alert, from the earliest time, with no count or place', () => {
+    const facts = [carrier({ id: 'm2', at: '2026-12-27T18:00:00Z', count: 2 }), carrier({ place: 'Саваслейка' }), alert()];
+    expect(lines(facts)).toEqual(['⚠️ Загроза балістики з боку: Крим · з 20:14', '🛩️ Зліт МіГ-31К · з 19:51']);
+    expect(describeActive({ facts }).carriers).toHaveLength(2);
+  });
+
+  it('gives no time when the entry carried none', () => {
+    expect(lines([carrier({ since: undefined })])).toEqual(['🛩️ Зліт МіГ-31К']);
+  });
+
+  it('keeps anything from being called quiet', () => {
+    expect(ballisticsOpen(describeActive({ facts: [carrier()] }))).toBe(true);
+  });
+
+  it.each([
+    ['region report', () => formatRegionReport(status(), { html: true, data: data() })],
+    ['region caption', () => buildFocusCaption(status(), new Date(NOW), { data: data() })],
+    ['national report', () => buildNationalReport({ threats: [warning], alerts: {}, data: data() })],
+    ['«що летить»', () => formatEtaBoard(buildEtaBoard({ threats: [warning], geo }), { data: data() })],
+    ['«підліт»', () => formatEtaBoard(buildEtaBoard({ threats: [warning], region: kyivCity, geo }), { data: data() })],
+  ])('%s says it once, with no ✅', (_, answer) => {
+    const text = answer();
+    expect(text).toContain(MIG_LINE);
+    expect(text.match(/МіГ-31К/g)).toHaveLength(1);
+    expect(text).not.toContain('✅');
+  });
+
+  it('is said once in the situation given to «чому тривога»', () => {
+    const text = describeNationalSituation({ threats: [warning], facts: [carrier()], now: NOW });
+    expect(text.match(/МіГ-31К/g)).toHaveLength(1);
+    expect(text).toContain('Цілей у повітрі за даними КОНТУР немає.');
+    expect(text).not.toContain('Активних загроз за даними КОНТУР немає.');
+  });
+
+  it('keeps the other targets in the list', () => {
+    const uav = { id: 'u', type: 'uav', title: 'БпЛА', lat: 50, lon: 30 };
+    const text = buildNationalReport({ threats: [warning, uav], alerts: {}, data: data() });
+    expect(text).toContain('БпЛА ×1');
+    expect(text.match(/МіГ-31К/g)).toHaveLength(1);
+  });
+
+  // With no line to stand in its place, taking it off the list would be silence.
+  it('stays in the national list when the data carries no fact of it', () => {
+    const text = buildNationalReport({ threats: [warning], alerts: {}, data: dataWith() });
+    expect(text).toContain('МіГ-31К ×1');
+    expect(text).not.toContain('✅');
+  });
+});
+
+describe('the time of a line', () => {
+  const NO_TIME = { since: undefined };
+
+  it('is left out for an entry that carried no time', () => {
+    expect(lines([launch(NO_TIME), alert(NO_TIME)]))
+      .toEqual(['🛫 Пуски БпЛА: Орел ×3', '⚠️ Загроза балістики з боку: Крим']);
+    expect(lines([alert({ ...NO_TIME, place: '' })])).toEqual(['⚠️ Загроза балістики']);
+  });
+
+  it('is the first report’s for a launch, however its timestamp moves', () => {
+    expect(lines([launch({ at: '2026-12-27T18:40:00Z', since: '2026-12-27T18:10:00Z' })]))
+      .toEqual(['🛫 Пуски БпЛА: Орел ×3 · 20:10']);
   });
 });

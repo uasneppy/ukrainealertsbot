@@ -262,8 +262,15 @@ export function computeTypeMeta(threats = []) {
  * available to draw them.
  */
 export function buildNationalReport({ threats = [], alerts = {}, date = new Date(), data = null } = {}) {
-  return buildCaption(computeTypeMeta(threats), alerts, date, data);
+  return buildCaption(computeTypeMeta(listedInCaption(threats, data)), alerts, date, data);
 }
+
+/**
+ * The targets the national text lists: a MiG-31K with a line of its own is not
+ * listed a second time. Without that line it stays, or nothing would say it.
+ */
+const listedInCaption = (threats, data) =>
+  (data?.active?.carriers.length ? threats.filter((t) => !isNationwide(t)) : threats);
 
 function buildSkeletonHtml({ js, css, fonts = '' }) {
   const C = MAP_COLORS;
@@ -1279,7 +1286,7 @@ export async function renderNeptunMap({
     const buffer = await page.screenshot({ type: 'png', fullPage: false });
     const caption = focusStatus
       ? buildFocusCaption(focusStatus, now, { extra: captionExtra, data: dataTime })
-      : buildCaption(typeMeta, alerts, now, dataTime);
+      : buildCaption(computeTypeMeta(listedInCaption(threats, dataTime)), alerts, now, dataTime);
 
     return { buffer, caption };
   } finally {

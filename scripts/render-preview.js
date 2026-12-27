@@ -130,8 +130,10 @@ const FACTS = [
   { id: 'l1', kind: 'uav_launch', at: minutesAgo(7), place: 'Орел', count: 3 },
   { id: 'l2', kind: 'uav_launch', at: minutesAgo(4), place: 'Брянськ', count: 1 },
   { id: 'b1', kind: 'ballistic_threat', at: minutesAgo(2), place: 'Крим', count: null },
-];
-const FACT_ENDPOINTS = { uav_launch: 'drone-launches', ballistic_threat: 'ballistic-alerts' };
+  // The fact of the MiG-31K among the threats above.
+  { id: 'm8', kind: 'mig31k_takeoff', at: minutesAgo(9), place: '', count: null },
+].map((fact) => ({ since: fact.at, ...fact }));
+const FACT_ENDPOINTS = { uav_launch: 'drone-launches', ballistic_threat: 'ballistic-alerts', mig31k_takeoff: 'ballistic-alerts' };
 
 const ENDPOINT_TYPES = {
   drones: ['uav', 'fpv', 'recon'],

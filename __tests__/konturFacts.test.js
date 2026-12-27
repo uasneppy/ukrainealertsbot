@@ -413,3 +413,23 @@ describe('the channels', () => {
     expect(h.watcher.stats().channels.map((c) => c.channel)).toEqual(['@kpszsu', '@monitorwarr', '@war_monitor']);
   });
 });
+
+describe('a MiG-31K, which the snapshot lists as a threat and as a fact', () => {
+  const fact = (id, min) => ({ id, kind: 'mig31k_takeoff', at: iso(min), since: iso(min), place: '', count: null });
+
+  it.each([['no attack', {}], ['an attack running', { attack: true, running: () => true }]])(
+    'is announced once and never enters the attack (%s)', async (_, options) => {
+      const h = await running(options);
+      await h.facts(1, [fact('m', 1)], { threats: [mig('m')] });
+      await h.facts(2, [fact('m', 1)], { threats: [mig('m')] });
+      expect(h.kinds()).toEqual(['mig31k_takeoff']);
+      expect(h.heard).not.toHaveBeenCalled();
+    });
+
+  it('is not announced again when only the fact is left', async () => {
+    const h = await running();
+    await h.facts(1, [fact('m', 1)], { threats: [mig('m')] });
+    await h.facts(40, [fact('m', 1)]);
+    expect(h.kinds()).toEqual(['mig31k_takeoff']);
+  });
+});

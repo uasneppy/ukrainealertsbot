@@ -25,6 +25,7 @@ import { formatAge } from './threatFreshness.js';
 import { missingNote } from './sourceNotes.js';
 import { describeActive, activeLines, ballisticsOpen } from './activeFacts.js';
 import { isAimed } from './salvo.js';
+import { isNationwide } from './mapScene.js';
 
 /** Posts older than this are history, not the reason for an alert now. */
 export const WHY_WINDOW_MS = 45 * 60_000;
@@ -118,8 +119,11 @@ export function describeNationalSituation({ threats = [], alerts = {}, missing =
     lines.push('Повітряних тривог зараз немає.');
   }
 
+  const active = describeActive({ facts, missing });
   const byType = new Map();
   for (const t of threats) {
+    // Said once: a MiG-31K with a line of its own is not also a target.
+    if (active.carriers.length && isNationwide(t)) continue;
     // A named drone is its own row: its name stands where the type would.
     const type = droneName(t) ?? String(t?.type ?? 'unknown').toLowerCase();
     const row = byType.get(type) ?? { count: 0, stale: 0, area: 0, places: new Set(), aimedAt: new Set() };
@@ -134,7 +138,6 @@ export function describeNationalSituation({ threats = [], alerts = {}, missing =
   }
   const note = missingNote(missing);
   if (note) lines.push(`${note}.`);
-  const active = describeActive({ facts, missing });
   if (byType.size) {
     lines.push('Загрози за даними КОНТУР зараз:');
     for (const [type, row] of byType) {
