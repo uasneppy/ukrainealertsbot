@@ -240,11 +240,19 @@ export function advisoryLabel(type) {
   return ADVISORY_LABELS_UA[key] ?? `Загроза: ${THREAT_NAMES_UA[key] ?? key}`;
 }
 
+const DRONE_NAMES_UA = { geran5: 'Герань-5', molniya: 'Молнія', lancet: 'Ланцет' };
+
+/** What a drone is called when the feed says more than «БпЛА»; null when it does not. */
+export function droneName(threat) {
+  if (String(threat?.type ?? '').toLowerCase() !== 'uav') return null;
+  return DRONE_NAMES_UA[threat.subtype] ?? (threatClass(threat) === 'jet' ? THREAT_NAMES_UA.jet : null);
+}
+
 /** Display name that already says whether this is a warning or a tracked object. */
 export function threatDisplayName(threat) {
   const type = String(threat?.type ?? 'unknown').toLowerCase();
   if (threatNature(threat) === 'advisory') return advisoryLabel(type);
-  return THREAT_NAMES_UA[type] ?? (threat?.title || type);
+  return droneName(threat) ?? THREAT_NAMES_UA[type] ?? (threat?.title || type);
 }
 
 const JET_TITLE_RE = /реактивн/iu;

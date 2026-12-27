@@ -21,7 +21,7 @@ import {
 import { typicalSpeedKmh, estimatePosition, etaToPoint, etaToFeature, formatEta, formatEtaTo } from './kinematics.js';
 import { lastSeenAt } from './threatFreshness.js';
 import { identifyWeapon } from './weapons.js';
-import { groupSize, isAreaOnly, threatClass, threatDisplayName, threatNature, THREAT_EMOJI } from './threatMeta.js';
+import { droneName, groupSize, isAreaOnly, threatClass, threatDisplayName, threatNature, THREAT_EMOJI } from './threatMeta.js';
 import { relevantRegionKeys } from './regionMentions.js';
 import { joinSalvos } from './salvo.js';
 import { b, i, esc } from './telegramFormat.js';
@@ -249,7 +249,8 @@ export function formatEtaBoard(board, { alertLine = '', data = null, recent = []
       const away = region.kind === 'city' && drone.distanceKm < 5
         ? 'менш як 5 км від центру'
         : `${formatDistance(drone.distanceKm, drone.uncertaintyKm)}${drone.direction ? ` на ${drone.direction}` : ''}`;
-      blocks.push(`${THREAT_EMOJI.fpv} Найближчий БпЛА: ${away}`);
+      const kind = droneName(drone);
+      blocks.push(`${THREAT_EMOJI.fpv} Найближчий БпЛА: ${kind ? `${kind} · ` : ''}${away}`);
     } else if (board.dronesIn) {
       blocks.push(`${THREAT_EMOJI.fpv} БпЛА в регіоні: ${board.dronesIn}`);
     }

@@ -211,6 +211,7 @@ const describeThreat = (t, { distanceKm, direction, directionShort, inRegion, be
     // as the target having gone. Not the type: «Бандероль» is a missile that
     // arrives with the drones.
     ...(t?.endpoint ? { endpoint: t.endpoint } : {}),
+    ...(t?.subtype ? { subtype: t.subtype } : {}),
     // «Х-101», with its speed, when the feed or its sources name the missile.
     weapon,
     motion: t?.motion ?? null,

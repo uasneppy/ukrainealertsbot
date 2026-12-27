@@ -14,6 +14,7 @@ import { esc, b, i } from './telegramFormat.js';
 import {
   THREAT_NAMES_UA,
   computeAlertLevels,
+  droneName,
   entryAlertLevel,
   groupSize,
   isAreaOnly,
@@ -118,7 +119,8 @@ export function describeNationalSituation({ threats = [], alerts = {}, missing =
 
   const byType = new Map();
   for (const t of threats) {
-    const type = String(t?.type ?? 'unknown').toLowerCase();
+    // A named drone is its own row: its name stands where the type would.
+    const type = droneName(t) ?? String(t?.type ?? 'unknown').toLowerCase();
     const row = byType.get(type) ?? { count: 0, stale: 0, area: 0, places: new Set(), aimedAt: new Set() };
     row.count += groupSize(t);
     if (t.stale) row.stale += groupSize(t);

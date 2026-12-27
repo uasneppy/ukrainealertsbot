@@ -36,7 +36,7 @@ export function joinSalvos(threats = []) {
       out.push(t);
       continue;
     }
-    // The class too: a jet drone and a Shahed share a shown name.
+    // The class too: it decides colour and speed, so two that differ are never one.
     const key = JSON.stringify([threatClass(t), shownName(t), t.locality || [t.lat, t.lon], t.stale === true]);
     const at = places.get(key);
     if (at === undefined) {

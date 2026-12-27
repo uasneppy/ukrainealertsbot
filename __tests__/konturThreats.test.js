@@ -51,11 +51,11 @@ const only = (endpoint, entry) => mapOne(endpoint, [entry]).threats[0];
 describe('types', () => {
   it.each([
     ['Drone', 'uav', undefined, 'uav'],
-    ['StrikeUav', 'uav', undefined, 'uav'],
+    ['StrikeUav', 'uav', 'molniya', 'uav'],
     ['JetUav', 'uav', undefined, 'jet'],
-    ['Geran5', 'uav', undefined, 'jet'],
+    ['Geran5', 'uav', 'geran5', 'jet'],
     ['ReconUav', 'recon', undefined, 'recon'],
-    ['Lancet', 'uav', undefined, 'uav'],
+    ['Lancet', 'uav', 'lancet', 'uav'],
     ['Fpv', 'fpv', undefined, 'fpv'],
     ['Banderol', 'missile', 'banderol', 'missile'],
     ['Missile', 'missile', undefined, 'missile'],

@@ -123,7 +123,7 @@ export function slimTarget(t, { focus = false, now = Date.now() } = {}) {
     // the label is read as "what is over my city". The group size is on
     // the badge, the age of a stale track after the place.
     const age = t?.stale === true ? threatAgeMs(t, now) : null;
-    const name = entry.cls === 'jet' ? THREAT_NAMES_UA.jet : threatDisplayName(t);
+    const name = threatDisplayName(t);
     // Several on one spot: the badge alone is easy to read past, and the label
     // of what is aimed at a city must say how many.
     if (name) entry.labelName = escapeHtml(dest && size > 1 ? `${name} ×${size}` : name);

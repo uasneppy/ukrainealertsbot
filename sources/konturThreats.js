@@ -22,11 +22,11 @@ const JET = { type: 'uav', title: 'Реактивний БпЛА' };
 /** Keys are Kontur's `threat_type`, lower-cased. */
 const TYPES = new Map(Object.entries({
   drone: { type: 'uav' },
-  strikeuav: { type: 'uav' },
+  strikeuav: { type: 'uav', subtype: 'molniya' },
   jetuav: JET,
-  geran5: JET,
+  geran5: { ...JET, subtype: 'geran5' },
   reconuav: { type: 'recon' },
-  lancet: { type: 'uav', title: 'Ланцет' },
+  lancet: { type: 'uav', subtype: 'lancet', title: 'Ланцет' },
   fpv: { type: 'fpv' },
   banderol: { type: 'missile', subtype: 'banderol' },
   missile: { type: 'missile' },
