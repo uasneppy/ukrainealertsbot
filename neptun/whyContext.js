@@ -22,6 +22,7 @@ import { relevantRegionKeys, messageConcerns } from './regionMentions.js';
 import { fmtKyivTime } from './regionContext.js';
 import { formatAge } from './threatFreshness.js';
 import { missingNote } from './sourceNotes.js';
+import { isAimed } from './salvo.js';
 
 /** Posts older than this are history, not the reason for an alert now. */
 export const WHY_WINDOW_MS = 45 * 60_000;
@@ -118,12 +119,14 @@ export function describeNationalSituation({ threats = [], alerts = {}, missing =
   const byType = new Map();
   for (const t of threats) {
     const type = String(t?.type ?? 'unknown').toLowerCase();
-    const row = byType.get(type) ?? { count: 0, stale: 0, area: 0, places: new Set() };
+    const row = byType.get(type) ?? { count: 0, stale: 0, area: 0, places: new Set(), aimedAt: new Set() };
     row.count += groupSize(t);
     if (t.stale) row.stale += groupSize(t);
     if (isAreaOnly(t)) row.area += 1;
+    // Where an aimed one is going is no place it is near.
+    const places = isAimed(t) ? row.aimedAt : row.places;
     const place = t.locality || t.region;
-    if (place && row.places.size < 6) row.places.add(String(place));
+    if (place && places.size < 6) places.add(String(place));
     byType.set(type, row);
   }
   const note = missingNote(missing);
@@ -134,6 +137,7 @@ export function describeNationalSituation({ threats = [], alerts = {}, missing =
       const name = THREAT_NAMES_UA[type] ?? type;
       const notes = [];
       if (row.places.size) notes.push(`біля: ${[...row.places].join(', ')}`);
+      if (row.aimedAt.size) notes.push(`курсом на: ${[...row.aimedAt].join(', ')}`);
       if (row.stale) notes.push(`${row.stale} з них давно без оновлень`);
       lines.push(`• ${name} ×${row.count}${notes.length ? ` (${notes.join('; ')})` : ''}`);
     }

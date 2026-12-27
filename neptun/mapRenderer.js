@@ -34,6 +34,7 @@ import { buildRegionStatus, buildFocusCaption, footerLine } from './regionContex
 import {
   describeDataTime, slimTarget, buildAreaChips, offFrameTargets, isNationwide, PAGE_HELPERS, COURSE_AHEAD_MIN,
 } from './mapScene.js';
+import { joinSalvos } from './salvo.js';
 
 const require = createRequire(import.meta.url);
 
@@ -845,7 +846,7 @@ export async function _renderOnPage(payload) {
         .filter((t) => typeof t.lat === 'number' && typeof t.lon === 'number' && !inView(t))
         .map((t) => {
           const at = H.edgePoint(origin.x, origin.y, t.bearing, rect);
-          return { x: at.x, y: at.y, km: t.km, count: t.count || 1, cls: t.cls, label: t.label, sev: t.sev || 0, bearing: t.bearing };
+          return { x: at.x, y: at.y, km: t.km, count: t.count || 1, cls: t.cls, label: t.label, sev: t.sev || 0, bearing: t.bearing, aimed: t.aimed, to: t.to };
         });
       H.mergeEdgeArrows(items, 96, 10).forEach((a) => {
         edgeObjects += a.count;
@@ -1185,7 +1186,9 @@ export async function buildMapPayload({
   // Slim the payload (mapScene.js). Course, group size and the trail on
   // every view: the national map is where the user asks "what is where, and
   // where to". In focused mode every target also gets a text label.
-  const slimThreats = threats
+  // One marker for a salvo on one city (salvo.js).
+  const shown = joinSalvos(threats);
+  const slimThreats = shown
     .filter((t) => !isAreaOnly(t) && !isNationwide(t))
     .map((t) => slimTarget(t, { focus: Boolean(focus), now: now.getTime() }));
 
@@ -1204,7 +1207,7 @@ export async function buildMapPayload({
 
   // City view: what the tight frame leaves out, for arrows on its edge.
   const offFrame = focusView && focusView.kind === 'city'
-    ? offFrameTargets({ centre: focusView, frameKm: focusView.frameKm, threats })
+    ? offFrameTargets({ centre: focusView, frameKm: focusView.frameKm, threats: shown })
     : [];
 
   const payload = {

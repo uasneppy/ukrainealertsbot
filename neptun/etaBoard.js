@@ -23,6 +23,7 @@ import { lastSeenAt } from './threatFreshness.js';
 import { identifyWeapon } from './weapons.js';
 import { groupSize, isAreaOnly, threatClass, threatDisplayName, threatNature, THREAT_EMOJI } from './threatMeta.js';
 import { relevantRegionKeys } from './regionMentions.js';
+import { joinSalvos } from './salvo.js';
 import { b, i, esc } from './telegramFormat.js';
 
 /** A course passing a city closer than this is a course through it. */
@@ -96,7 +97,7 @@ function regionArrivals(missiles, region, geo, now) {
   const raw = new Map(missiles.map((t) => [t.id, t]));
   const items = [];
   for (const d of status.threatsArea) items.push({ state: 'area', threat: d });
-  for (const d of [...status.threatsIn, ...status.threatsNear, ...status.threatsFar]) {
+  for (const d of joinSalvos([...status.threatsIn, ...status.threatsNear, ...status.threatsFar])) {
     const t = raw.get(d.id);
     const inside = d.inRegion;
     let eta = null;
@@ -154,7 +155,7 @@ export function buildEtaBoard({ threats = [], geo = {}, now = Date.now(), region
     return board;
   }
   board.flights = groupFlights(missiles.filter(canBeTimed), now, cities);
-  board.untimed = missiles.filter((t) => !canBeTimed(t));
+  board.untimed = joinSalvos(missiles.filter((t) => !canBeTimed(t)));
   board.own = own.map((r) => ({ region: r, items: regionArrivals(missiles, r, geo, now) }));
   return board;
 }

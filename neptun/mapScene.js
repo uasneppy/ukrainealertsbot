@@ -17,6 +17,7 @@ import { threatAgeMs, formatAge } from './threatFreshness.js';
 import {
   THREAT_NAMES_UA, isAreaOnly, groupSize, threatNature, threatDisplayName, threatClass, normalizeAlertKey,
 } from './threatMeta.js';
+import { isAimed } from './salvo.js';
 
 // ── The time on the map ───────────────────────────────────────────────────────
 
@@ -123,7 +124,9 @@ export function slimTarget(t, { focus = false, now = Date.now() } = {}) {
     // the badge, the age of a stale track after the place.
     const age = t?.stale === true ? threatAgeMs(t, now) : null;
     const name = entry.cls === 'jet' ? THREAT_NAMES_UA.jet : threatDisplayName(t);
-    if (name) entry.labelName = escapeHtml(name);
+    // Several on one spot: the badge alone is easy to read past, and the label
+    // of what is aimed at a city must say how many.
+    if (name) entry.labelName = escapeHtml(dest && size > 1 ? `${name} ×${size}` : name);
     const next = nextPlace(t);
     const named = t?.locality || next.at;
     const place = next.to ? `курсом на ${next.to}` : named && dest ? `курсом на ${named}` : named;
@@ -203,6 +206,9 @@ export function offFrameTargets({ centre, frameKm, threats = [] } = {}) {
       bearing: bearingDeg(centre.lat, centre.lon, t.lat, t.lon),
       label: escapeHtml(THREAT_NAMES_UA[cls] ?? threatDisplayName(t)),
       sev: EDGE_SEVERITY[cls] ?? 0,
+      // `km` is then how far the place is, which no arrow may give as the
+      // target's distance: it names the place instead.
+      ...(isAimed(t) ? { aimed: true, to: escapeHtml(t.locality ?? '') } : {}),
     });
   }
   return out.sort((a, b) => a.km - b.km);
@@ -235,23 +241,30 @@ export function edgePoint(cx, cy, bearing, rect) {
 
 /**
  * Arrows closer together than `minGap` px become one, at the nearest target's
- * spot and distance, counting every object behind it and showing the most
- * dangerous kind among them. `items` come nearest first. Nothing is dropped:
- * past `limit` arrows, the rest fold into the closest arrow already placed.
+ * spot, counting every object behind it and showing the most dangerous kind
+ * among them, with the place it is aimed at if it is aimed. The distance is
+ * that of the nearest target with a position of its own. `items` come nearest
+ * first. Nothing is dropped: past `limit` arrows, the rest fold into the
+ * closest arrow already placed.
  */
 export function mergeEdgeArrows(items, minGap, limit) {
   const kept = [];
   // `by` counts objects per kind behind one arrow, so the arrow can say "one
   // missile and three more" instead of putting the missile's name on a total
-  // that is mostly drones.
+  // that is mostly drones. What is aimed elsewhere is another kind here: the
+  // arrow names one place and must not send the rest to it.
+  const kindOf = (item) => (item.aimed ? item.cls + '>' + item.to : item.cls);
   const fold = (into, item) => {
     const n = item.count || 1;
     into.count += n;
-    into.by[item.cls] = (into.by[item.cls] || 0) + n;
+    into.by[kindOf(item)] = (into.by[kindOf(item)] || 0) + n;
+    if (into.km === null && !item.aimed) into.km = item.km;
     if ((item.sev || 0) > (into.sev || 0)) {
       into.cls = item.cls;
       into.label = item.label;
       into.sev = item.sev;
+      into.aimed = item.aimed;
+      into.to = item.to;
     }
   };
   for (const item of items || []) {
@@ -264,22 +277,27 @@ export function mergeEdgeArrows(items, minGap, limit) {
     if (nearest && (nearestD < minGap || kept.length >= limit)) fold(nearest, item);
     else {
       const n = item.count || 1;
-      kept.push({ ...item, count: n, mixed: false, by: { [item.cls]: n } });
+      kept.push({ ...item, km: item.aimed ? null : item.km, count: n, mixed: false, by: { [kindOf(item)]: n } });
     }
   }
-  return kept.map(({ by, ...k }) => ({ ...k, mixed: Object.keys(by).length > 1, own: by[k.cls] || k.count }));
+  return kept.map(({ by, ...k }) => ({ ...k, mixed: Object.keys(by).length > 1, own: by[kindOf(k)] || k.count }));
 }
 
 /**
  * The words on an edge arrow. `own` is how many objects of the named kind are
  * behind it, `count` all of them: «Ракета та ще 3 · 61 км» is one missile and
- * three other targets, never four missiles.
+ * three other targets, never four missiles. An aimed one has no distance:
+ * «Балістика · курсом на Біла Церква».
  */
 export function edgeArrowText(a) {
   const total = a.count || 1;
   const own = a.mixed ? Math.min(a.own || 1, total) : total;
   const rest = total - own;
-  return a.label + (own > 1 ? ' ×' + own : '') + (rest > 0 ? ' та ще ' + rest : '') + ' · ' + a.km + ' км';
+  const named = a.label + (own > 1 ? ' ×' + own : '');
+  const others = rest > 0 ? ' та ще ' + rest : '';
+  if (!a.aimed) return named + others + ' · ' + a.km + ' км';
+  // The others come after the course, or they would read as sharing it.
+  return a.to ? named + ' · курсом на ' + a.to + (others && ',' + others) : named + others;
 }
 
 /**

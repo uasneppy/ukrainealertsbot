@@ -22,6 +22,7 @@ import {
 } from './threatMeta.js';
 import { identifyWeapon } from './weapons.js';
 import { esc, b, i } from './telegramFormat.js';
+import { joinSalvos, isAimed } from './salvo.js';
 import { lastSeenAt, formatAge } from './threatFreshness.js';
 import { DATA_CREDIT } from './sourceNotes.js';
 import { hromadaKeyOf } from './regionResolver.js';
@@ -657,7 +658,12 @@ const threatLineNear = (t, { short = false, f = PLAIN } = {}) => {
   // Locality alone: the parenthetical oblast doubled the line length and the
   // map already shows which oblast it's over.
   const distance = `${formatDistance(t.distanceKm, t.uncertaintyKm)}${dir ? ` на ${dir}` : ''}`;
-  return `• ${[`${t.emoji} ${f.b(threatName(t))}`, distance, f.esc(threatCourse(t, short)), f.esc(threatPlace(t)), staleNote(t, f)].filter(Boolean).join(' · ')}`;
+  // Aimed at a place nearby, the distance is that of the place and follows it:
+  // in front of it, it read as a missile that many kilometres out.
+  const where = isAimed(t) && t.locality
+    ? [`${f.esc(threatPlace(t))} (${distance})`]
+    : [distance, f.esc(threatCourse(t, short)), f.esc(threatPlace(t))];
+  return `• ${[`${t.emoji} ${f.b(threatName(t))}`, ...where, staleNote(t, f)].filter(Boolean).join(' · ')}`;
 };
 
 // An area-only track: the oblast it was reported for and nothing else — no
@@ -677,11 +683,23 @@ const statusBlocks = (status, { maxIn = 8, maxNear = 5, maxArea = 3, short = fal
   const missing = data?.missing;
   if (missing) blocks.push(`⚠️ ${f.b(missing)}`);
 
-  if (status.threatsIn.length) {
-    const lines = [`⚠️ ${f.b(`У регіоні — ${status.threatsIn.length}`)}`];
-    status.threatsIn.slice(0, maxIn).forEach((t) => lines.push(threatLineIn(t, { short, f })));
-    if (status.threatsIn.length > maxIn) lines.push(f.i(`…та ще ${status.threatsIn.length - maxIn}`));
+  // A target aimed at the region is not in it. The two blocks share `maxIn`,
+  // and one line of it is kept for what is on its way.
+  const inside = joinSalvos(status.threatsIn);
+  const there = inside.filter((t) => !isAimed(t));
+  const aimed = inside.filter(isAimed);
+  const shownThere = there.slice(0, Math.max(0, maxIn - Math.min(aimed.length, 1)));
+  const shownAimed = aimed.slice(0, maxIn - shownThere.length);
+  const countOf = (list) => list.reduce((n, t) => n + t.count, 0);
+  const inBlock = (title, shown, left) => {
+    const lines = [`⚠️ ${f.b(title)}`, ...shown.map((t) => threatLineIn(t, { short, f }))];
+    if (left) lines.push(f.i(`…та ще ${left}`));
     blocks.push(lines.join('\n'));
+  };
+  if (there.length) inBlock(`У регіоні — ${there.length}`, shownThere, there.length - shownThere.length);
+  // Counted in objects, shown and left out alike: a line can stand for seven.
+  if (aimed.length) {
+    inBlock(`Курсом на регіон — ${countOf(aimed)}`, shownAimed, countOf(aimed) - countOf(shownAimed));
   }
 
   if (area.length) {
@@ -693,8 +711,11 @@ const statusBlocks = (status, { maxIn = 8, maxNear = 5, maxArea = 3, short = fal
 
   if (status.threatsNear.length) {
     const lines = [`📡 ${f.b(`Поблизу — ${status.threatsNear.length}`)}`];
-    status.threatsNear.slice(0, maxNear).forEach((t) => lines.push(threatLineNear(t, { short, f })));
-    if (status.threatsNear.length > maxNear) lines.push(f.i(`…та ще ${status.threatsNear.length - maxNear}`));
+    const near = joinSalvos(status.threatsNear);
+    near.slice(0, maxNear).forEach((t) => lines.push(threatLineNear(t, { short, f })));
+    // A salvo left out counts all of itself, as it does in the title.
+    const left = near.slice(maxNear).reduce((n, t) => n + (isAimed(t) ? t.count : 1), 0);
+    if (left) lines.push(f.i(`…та ще ${left}`));
     blocks.push(lines.join('\n'));
   }
 

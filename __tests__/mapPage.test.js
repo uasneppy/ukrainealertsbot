@@ -297,3 +297,48 @@ describe('edge chips stay whole inside the picture', () => {
     expect(page.html).toMatch(/--r:27\ddeg/);
   });
 });
+
+// Kontur lists every missile of a salvo apart, all on the one point they are
+// aimed at: seven markers, one on another, and five labels stacked under them.
+describe('a salvo on one city', () => {
+  const salvo = Array.from({ length: 8 }, (_, n) => ({
+    id: `m${n}`, type: 'ballistic', title: 'Балістика', destination: true, heading: null,
+    ...(n === 5 ? { lat: 49.7968, lon: 30.1311, locality: 'Біла Церква' } : { lat: 50.4501, lon: 30.5234, locality: 'Київ' }),
+    updatedAt: new Date(NOW.getTime() - n * 5_000).toISOString(),
+  }));
+
+  it('is one marker with «×7» on the national map, and the legend still says eight', async () => {
+    const { page } = await draw({ threats: salvo });
+
+    expect(page.all('tgt')).toHaveLength(2);
+    expect(page.all('tgt-n').map((el) => el.text)).toEqual(['×7']);
+    expect(legendTotal(page)).toBe('8');
+    expect(legendRow(page, 'Балістика')).toBe('8');
+  });
+
+  it('is one label in the city view, and the arrow at the edge claims no kilometres', async () => {
+    const { page } = await draw({ threats: salvo, focus: KYIV });
+
+    expect(page.all('tgt')).toHaveLength(1);
+    expect(page.all('tgt-label').map((el) => el.text)).toEqual(['Балістика ×7 · курсом на Київ']);
+    expect(page.all('edge-arrow').map((el) => el.text)).toEqual(['Балістика · курсом на Біла Церква']);
+    expect(legendTotal(page)).toBe('7');
+    expect(legendRow(page, 'За межами кадру')).toBe('1');
+  });
+
+  it('an arrow shared with a target that has a position gives that target\'s distance only', async () => {
+    // The drone is farther out than the point the missile is aimed at.
+    const drone = { id: 'd', type: 'uav', title: 'БпЛА', lat: 49.55, lon: 30.05 };
+    const { page } = await draw({ threats: [salvo[5], drone], focus: KYIV });
+
+    expect(page.all('edge-arrow').map((el) => el.text)).toEqual(['Балістика · курсом на Біла Церква, та ще 1']);
+  });
+
+  it('an arrow named for a target with a position gives a distance, though an aimed one is nearer', async () => {
+    const bomb = { ...salvo[5], id: 'k', type: 'kab', title: 'КАБ' };
+    const missile = { id: 'r', type: 'missile', title: 'Крилата ракета', lat: 49.55, lon: 30.05 };
+    const { page } = await draw({ threats: [bomb, missile], focus: KYIV });
+
+    expect(page.all('edge-arrow').map((el) => el.text)).toEqual(['Ракета та ще 1 · 106 км']);
+  });
+});

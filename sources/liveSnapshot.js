@@ -156,12 +156,20 @@ export function createLiveSnapshot({
     };
   }
 
+  // The watchers ask every few seconds: an outage is logged when it begins and
+  // when it ends, not once a tick.
+  let without = false;
+
   /** Same, but null instead of throwing — for callers that must skip, not guess. */
   async function getOrNull() {
     try {
-      return await get();
+      const snapshot = await get();
+      if (without) log.info?.('[live] Live state is back');
+      without = false;
+      return snapshot;
     } catch (err) {
-      log.warn?.('[live] No usable live state:', err?.message ?? err);
+      if (!without) log.warn?.('[live] No usable live state:', err?.message ?? err);
+      without = true;
       return null;
     }
   }

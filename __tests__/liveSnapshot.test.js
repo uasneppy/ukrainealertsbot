@@ -233,6 +233,36 @@ describe('createLiveSnapshot with a source down', () => {
   });
 });
 
+describe('createLiveSnapshot getOrNull log', () => {
+  it('says once that there is no data, and once that there is again', async () => {
+    let dead = false;
+    const log = { warn: vi.fn(), info: vi.fn(), error: vi.fn() };
+    await started({
+      log,
+      kontur: () => (dead ? down() : { threats: [], generatedAt: null }),
+      alerts: () => (dead ? down() : []),
+    });
+    const said = (fn) => fn.mock.calls.filter(([line]) => /live state/i.test(line)).length;
+    await live.getOrNull();
+    expect([said(log.warn), said(log.info)]).toEqual([0, 0]);
+
+    dead = true;
+    await tick(2 * MINUTE);
+    for (let n = 0; n < 3; n++) expect(await live.getOrNull()).toBeNull();
+    expect([said(log.warn), said(log.info)]).toEqual([1, 0]);
+
+    dead = false;
+    await tick(5 * MINUTE);
+    for (let n = 0; n < 3; n++) expect(await live.getOrNull()).not.toBeNull();
+    expect([said(log.warn), said(log.info)]).toEqual([1, 1]);
+
+    dead = true;
+    await tick(2 * MINUTE);
+    await live.getOrNull();
+    expect(said(log.warn)).toBe(2);
+  });
+});
+
 describe('createLiveSnapshot time', () => {
   it('dates itself by the oldest answer in use', async () => {
     const begun = Date.now();
