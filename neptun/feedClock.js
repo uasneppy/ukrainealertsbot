@@ -18,7 +18,7 @@
  *
  * One trap: when the origin is down the CDN repeats its last copy, and the gap
  * then grows by itself. Taken as a clock difference it would make a picture of
- * the past pass for "now" — exactly what the 90 s rule in liveState.js exists
+ * the past pass for "now" — exactly what the age limit on an answer (sources/konturPoller.js) exists
  * to prevent. So an answer only counts when its `serverTime` is later than the
  * previous one's: proof the origin is alive and stamping new answers. The very
  * first answer therefore teaches nothing.

@@ -103,6 +103,8 @@ const withSiren = (text, sent, current) => {
  * @param {object} deps
  * @param {(call: {chatId: number|string, messageId: number, text: string}) => Promise<any>} deps.edit
  * @param {() => boolean} [deps.busy] true while warnings are waiting to be sent
+ * @param {ReturnType<typeof createMessageEditor>} [deps.editor]  one shared with
+ *   the attack messages, instead of `edit`: Telegram's limit is per bot
  */
 export function createLiveMessages({
   edit,
@@ -113,9 +115,8 @@ export function createLiveMessages({
   missingGraceMs = DEFAULT_MISSING_GRACE_MS,
   now = () => Date.now(),
   log = console,
+  editor = createMessageEditor({ edit, maxEditsPerSec, now, log }),
 } = {}) {
-  const editor = createMessageEditor({ edit, maxEditsPerSec, now, log });
-
   /** `${chatId}|${regionKey}` → the newest warning that chat got for the region. */
   const entries = new Map();
   /** regionKey → the last picture the watcher gave, for retries between ticks. */

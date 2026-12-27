@@ -4,7 +4,8 @@
  * than three times in an hour blocks it for two hours.
  *
  * An endpoint without a good answer for a while is *missing*, which is not the
- * same as an empty answer and must never be read as one.
+ * same as an empty answer and must never be read as one. It is logged once when
+ * that happens, with the reason, and once when the endpoint is back.
  */
 
 import { KONTUR_ENDPOINTS, fetchKontur } from './konturApi.js';
@@ -64,6 +65,7 @@ export function createKonturPoller({
       seen: null,            // the last answer, serialised, to tell a change
       up: false,             // what onChange was last told
       missingTimer: null,
+      reported: false,       // the log was told it is missing
       strikes: 0,
       lastLimitAt: -Infinity,
     };
@@ -100,15 +102,25 @@ export function createKonturPoller({
     e.missingTimer = null;
   }
 
+  function report(e) {
+    e.reported = true;
+    const why = e.loop.state().lastError ?? (e.repeating ? REPEATING : 'no answer');
+    log.warn?.(`[kontur] ${e.name} missing: ${why}`);
+  }
+
   // Its own timer, because an endpoint sitting out a block is not asking, and
-  // still has to be reported missing on time.
+  // still has to be reported missing on time. One that has never answered is
+  // counted from the start.
   function arm(e) {
     disarm(e);
+    const since = e.up ? e.lastOkAt : now();
     e.missingTimer = setTimer(() => {
       e.missingTimer = null;
+      report(e);
+      if (!e.up) return;
       e.up = false;
       tell(onChange, e.name);
-    }, Math.max(0, e.lastOkAt + missingAfterMs - now()));
+    }, Math.max(0, since + missingAfterMs - now()));
     e.missingTimer?.unref?.();
   }
 
@@ -139,6 +151,8 @@ export function createKonturPoller({
     e.lastOkAt = at;
     e.seen = seen;
     e.up = true;
+    if (e.reported) log.log?.(`[kontur] ${e.name} is back`);
+    e.reported = false;
     if (answer.generatedAt !== null) generated = { at: answer.generatedAt, receivedAt: at };
     arm(e);
 
@@ -153,7 +167,7 @@ export function createKonturPoller({
       if (!stopped || !apiKey) return;
       stopped = false;
       for (const e of all()) {
-        if (e.up) arm(e);
+        arm(e);
         e.loop.start();
       }
     },

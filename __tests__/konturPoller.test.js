@@ -345,3 +345,37 @@ describe('createKonturPoller state', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 });
+
+describe('what the log says about an endpoint that stands still', () => {
+  const lines = (log) => log.warn.mock.calls.concat(log.log.mock.calls).map((c) => c.join(' ')).filter((l) => l.includes('drones ') || l.includes('drones:'));
+
+  it('says once that it went missing, with the reason, and once that it is back', async () => {
+    const log = { warn: vi.fn(), log: vi.fn(), error: vi.fn() };
+    let down = false;
+    start((endpoint) => {
+      if (down && endpoint === 'drones') throw refusal(500);
+      return empty;
+    }, { log });
+    await tick(10 * SECOND);
+    down = true;
+    await tick(5 * MINUTE);
+    const missing = lines(log).filter((l) => l.includes('missing'));
+    expect(missing).toHaveLength(1);
+    expect(missing[0]).toContain('HTTP 500');
+    down = false;
+    await tick(10 * SECOND);
+    expect(lines(log).filter((l) => l.includes('back'))).toHaveLength(1);
+  });
+
+  it('says it of one that never answered, and of one stuck on an old snapshot', async () => {
+    const log = { warn: vi.fn(), log: vi.fn(), error: vi.fn() };
+    start((endpoint) => {
+      if (endpoint === 'drones') throw refusal(401);
+      return { threats: [], generatedAt: endpoint === 'guided-bombs' ? 1_000 : null };
+    }, { log });
+    await tick(5 * MINUTE);
+    const all = log.warn.mock.calls.map((c) => c.join(' ')).filter((l) => l.includes('missing'));
+    expect(all.filter((l) => l.includes('drones '))).toEqual([expect.stringContaining('HTTP 401')]);
+    expect(all.filter((l) => l.includes('guided-bombs'))).toEqual([expect.stringContaining('повторює старий знімок')]);
+  });
+});

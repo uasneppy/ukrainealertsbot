@@ -419,3 +419,22 @@ describe('the siren line in an edited message', () => {
     expect(board).not.toContain('наближається');
   });
 });
+
+describe('an editor shared with the attack messages', () => {
+  it('edits the board through it, and waits while it is not ready', async () => {
+    let ready = false;
+    const editor = { ready: () => ready, take: () => true, attempt: vi.fn(async () => 'ok') };
+    let clock = 1_000_000;
+    const live = createLiveMessages({ editor, now: () => clock, log: { warn() {}, error() {} } });
+    live.track({ chatId: 1, region: 'kyiv', messageId: 5, text: 'warning', ids: ['a'] });
+    const tick = () => {
+      clock += 60_000;
+      return live.update({ region: 'kyiv', targets: [{ id: 'a', state: 'active', name: 'Ракета', count: 1 }], at: clock });
+    };
+    await tick();
+    expect(editor.attempt).not.toHaveBeenCalled();
+    ready = true;
+    await tick();
+    expect(editor.attempt).toHaveBeenCalledWith(expect.objectContaining({ chatId: 1, messageId: 5 }));
+  });
+});

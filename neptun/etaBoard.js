@@ -123,7 +123,7 @@ function regionArrivals(missiles, region, geo, now) {
 
 /**
  * @param {object} opts
- * @param {Array} opts.threats    the live snapshot's threats (liveState.js)
+ * @param {Array} opts.threats    the live snapshot's threats (sources/liveSnapshot.js)
  * @param {object} [opts.geo]     boundary GeoJSON, for oblasts
  * @param {number} opts.now       the feed's clock
  * @param {object} [opts.region]  «підліт київ»: this place only

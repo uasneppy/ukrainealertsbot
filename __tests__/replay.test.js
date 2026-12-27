@@ -107,6 +107,74 @@ describe('replayRecording', () => {
   });
 });
 
+const liveFrame = (dt, threats, extra = {}) => frame(dt, threats, { source: 'live', facts: [], missing: [], ...extra });
+const ballistic = (id, dt = 20_000) => ({
+  id, type: 'ballistic', title: 'Балістика', endpoint: 'ballistic-missiles', destination: true,
+  lat: 50.45, lon: 30.523, locality: 'Київ', region: 'м. Київ', updatedAt: new Date(T0 + dt).toISOString(),
+});
+
+describe('a replay shows sounds, silent messages and edits apart', () => {
+  it('tells an attack once with sound and keeps that message up to date by edits', async () => {
+    const { messages, edits } = await run([
+      liveFrame(0, []),
+      liveFrame(20_000, [ballistic('b1')]),
+      liveFrame(40_000, [ballistic('b1'), ballistic('b2', 40_000)]),
+    ]);
+    const attack = messages.filter((m) => m.kind === 'attack');
+    expect(attack).toHaveLength(1);
+    expect(attack[0]).toMatchObject({ at: T0 + 20_000, silent: false });
+    expect(messages.filter((m) => m.kind === 'threat')).toHaveLength(0);
+    const second = edits.find((edit) => stripHtml(edit.text).includes('×2'));
+    expect(second.at).toBeGreaterThanOrEqual(T0 + 40_000);
+    expect(second.at).toBeLessThanOrEqual(T0 + 50_000);
+  });
+
+  it('tells a launch aimed elsewhere without sound', async () => {
+    const kharkiv = { ...ballistic('b1'), lat: 49.99, lon: 36.23, locality: 'Харків', region: 'Харківська область' };
+    const { messages } = await run([liveFrame(0, []), liveFrame(20_000, [kharkiv])]);
+    expect(messages.filter((m) => m.kind === 'attack').map((m) => m.silent)).toEqual([true]);
+  });
+
+  it('counts an attack for every region of the chat, in one message', async () => {
+    const { messages } = await run(
+      [liveFrame(0, []), liveFrame(20_000, [ballistic('b1')])],
+      { regions: [KYIV, resolveRegion('київська область')] },
+    );
+    expect(messages.filter((m) => m.kind === 'attack')).toHaveLength(1);
+  });
+
+  it('a post goes to the attack, not out as an event of its own, and Kontur facts are announced', async () => {
+    const { messages } = await run([
+      liveFrame(0, []),
+      post(0, 'Доброго вечора'),
+      post(60_000, 'Загроза балістики!'),
+      liveFrame(120_000, [], { facts: [{ id: 'u1', kind: 'uav_launch', at: new Date(T0 + 120_000).toISOString(), place: 'Курськ', count: 6 }] }),
+    ]);
+    expect(messages.filter((m) => m.kind === 'attack')).toHaveLength(1);
+    const events = messages.filter((m) => m.kind === 'event');
+    expect(events).toHaveLength(1);
+    expect(stripHtml(events[0].text)).toContain('Курськ');
+  });
+
+  it('marks a launch count at night as silent', async () => {
+    // 22:00 by the frame is midnight in Kyiv.
+    const night = Date.parse('2026-12-17T22:00:00Z');
+    const line = (entry) => JSON.stringify(entry);
+    const fact = { id: 'u1', kind: 'uav_launch', at: new Date(night + 20_000).toISOString(), place: 'Курськ', count: 6 };
+    const { messages } = await run([
+      line({ t: night, k: 's', d: { threats: [], facts: [], missing: [], alerts: NO_ALERTS, source: 'live' } }),
+      line({ t: night + 20_000, k: 's', d: { threats: [], facts: [fact], missing: [], alerts: NO_ALERTS, source: 'live' } }),
+    ]);
+    expect(messages.map((m) => m.silent)).toEqual([true]);
+  });
+
+  it('still replays an old recording, with no facts, no missing and another source', async () => {
+    const old = (dt, threats) => frame(dt, threats, { source: 'api' });
+    const { messages } = await run([old(0, []), old(20_000, [missile()]), old(40_000, [missile()])]);
+    expect(messages.filter((m) => m.kind === 'threat')).toHaveLength(1);
+  });
+});
+
 describe('formatReplay', () => {
   it('prints Kyiv time, the region and the message as a chat would read it', () => {
     const out = formatReplay([{ at: T0 + 20_000, kind: 'threat', region: 'Київ', text: '⚠️ <b>Ракета — Київ</b>\nдругий рядок' }]);
@@ -114,6 +182,15 @@ describe('formatReplay', () => {
     expect(out).toContain('[threat] Київ');
     expect(out).toContain('⚠️ Ракета — Київ');
     expect(out).not.toContain('<b>');
+  });
+
+  it('marks sound, silence and edits, in the order of their times', () => {
+    const out = formatReplay(
+      [{ at: T0, kind: 'attack', region: '', text: 'перше', silent: false }, { at: T0 + 20_000, kind: 'event', region: '', text: 'тихе', silent: true }],
+      [{ at: T0 + 10_000, text: 'виправлене' }],
+    );
+    const heads = out.split('\n').filter((line) => !line.startsWith(' ') && line);
+    expect(heads).toEqual(['22:00:00  🔔 [attack]', '22:00:10  ✏️ [редагування]', '22:00:20  🔇 [event]']);
   });
 
   it('says so when nothing would have been sent', () => {

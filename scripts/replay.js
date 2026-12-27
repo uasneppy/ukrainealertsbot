@@ -66,5 +66,6 @@ const clock = (ms) => new Date(ms).toLocaleString('uk-UA', { timeZone: 'Europe/K
 console.log(`Запис: ${clock(recording.frames[0]?.t ?? recording.posts[0].t)} — ${clock(result.to)} (за Києвом)`);
 console.log(`Кадрів: ${recording.frames.length}, дописів: ${recording.posts.length}${recording.skipped ? `, пропущено зіпсованих рядків: ${recording.skipped}` : ''}`);
 console.log(`Регіони: ${regions.map((r) => r.name).join(', ')}; режим: ${mode ?? 'standard'}${flags.has('--drones') ? '; дрони увімкнено' : ''}`);
-console.log(`Було б надіслано повідомлень: ${result.messages.length}\n`);
-console.log(formatReplay(result.messages));
+const sounds = result.messages.filter((m) => !m.silent).length;
+console.log(`Було б надіслано повідомлень: ${result.messages.length} (зі звуком ${sounds}, без звуку ${result.messages.length - sounds}), редагувань: ${result.edits.length}\n`);
+console.log(formatReplay(result.messages, result.edits));

@@ -9,6 +9,8 @@
 /** Across all chats. Far under the ~30/s the bot may send, most of which must
  * stay free for warnings. */
 export const DEFAULT_MAX_EDITS_PER_SEC = 5;
+/** Edits go one after another, so one that never answers would hold them all. */
+const DEFAULT_EDIT_TIMEOUT_MS = 15_000;
 
 const errorDescription = (err) =>
   String(err?.response?.body?.description ?? err?.description ?? err?.message ?? '').toLowerCase();
@@ -30,6 +32,7 @@ const retryAfterMs = (err) => {
 export function createMessageEditor({
   edit,
   maxEditsPerSec = DEFAULT_MAX_EDITS_PER_SEC,
+  timeoutMs = DEFAULT_EDIT_TIMEOUT_MS,
   now = () => Date.now(),
   log = console,
 } = {}) {
@@ -48,9 +51,22 @@ export function createMessageEditor({
     return true;
   }
 
+  async function inTime(sending) {
+    let timer;
+    const late = new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error(`no answer in ${timeoutMs} ms`)), timeoutMs);
+      timer.unref?.();
+    });
+    try {
+      return await Promise.race([sending, late]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   async function attempt(call) {
     try {
-      await edit(call);
+      await inTime(edit(call));
       return 'ok';
     } catch (err) {
       const description = errorDescription(err);

@@ -6,41 +6,33 @@
 import { describe, it, expect } from 'vitest';
 
 import { formatStatusReport } from '../neptun/statusReport.js';
+import { stripHtml } from '../neptun/telegramFormat.js';
 
 const NOW = 1_700_000_000_000;
+const ENDPOINTS = ['drones', 'drone-launches', 'cruise-missiles', 'guided-bombs', 'ballistic-missiles', 'ballistic-alerts'];
+const well = (extra = {}) => ({ lastOkAt: NOW - 4_000, lastError: null, missing: false, slowed: false, ...extra });
+const kontur = (overrides = {}) => Object.fromEntries(ENDPOINTS.map((name) => [name, well(overrides[name])]));
 const base = {
   now: NOW,
-  streamConnected: true,
-  streamAgeMs: 4_000,
-  apiOk: true,
-  apiLatencyMs: 280,
+  kontur: kontur(),
+  alerts: { lastOkAt: NOW - 6_000, lastError: null, missing: false },
   ai: { configured: true, lastOkAt: NOW - 60_000, lastFailAt: 0, failures: 0, calls: 5 },
   renderQueue: { active: 0, queued: 0, limit: 2 },
   subscriptions: 2,
   watchedRegions: 7,
 };
+const lines = (facts) => stripHtml(formatStatusReport(facts)).split('\n');
+const matching = (facts, word) => lines(facts).filter((line) => line.includes(word));
 
 describe('formatStatusReport', () => {
   it('reports a healthy bot', () => {
     const text = formatStatusReport(base);
 
-    expect(text).toContain('🟢 NEPTUN потік');
-    expect(text).toContain('🟢 NEPTUN API');
+    expect(text).toContain('🟢 КОНТУР');
+    expect(text).toContain('🟢 alerts.in.ua');
     expect(text).toContain('🟢 AI-аналіз');
     expect(text).toContain('Підписки цього чату: 2');
     expect(text).toContain('Регіонів під наглядом: 7');
-  });
-
-  it('flags a stream that has gone quiet', () => {
-    const text = formatStatusReport({ ...base, streamAgeMs: 120_000 });
-    expect(text).toContain('🔴 NEPTUN потік');
-  });
-
-  it('flags an unreachable API with the reason', () => {
-    const text = formatStatusReport({ ...base, apiOk: false, apiError: 'ECONNREFUSED' });
-
-    expect(text).toContain('🔴 NEPTUN API');
-    expect(text).toContain('ECONNREFUSED');
   });
 
   it('says plainly when the AI has never once succeeded', () => {
@@ -76,9 +68,93 @@ describe('formatStatusReport', () => {
   });
 });
 
+describe('/status names each source', () => {
+  it('collapses the six Kontur endpoints into one line when all are well', () => {
+    expect(matching(base, 'КОНТУР')).toEqual(['🟢 КОНТУР: усі 6 джерел відповідають (4 с тому)']);
+  });
+
+  it('gives a line to each endpoint in trouble, with its error, and to no other', () => {
+    const found = matching({
+      ...base,
+      kontur: kontur({
+        'ballistic-missiles': { lastOkAt: NOW - 120_000, lastError: 'Kontur ballistic-missiles: HTTP 401', missing: true },
+        drones: { lastError: 'КОНТУР повторює старий знімок', missing: true, lastOkAt: NOW - 90_000 },
+        'guided-bombs': { lastError: 'timeout <1>' },
+        'cruise-missiles': { slowed: true },
+      }),
+    }, 'КОНТУР');
+    expect(found).toHaveLength(4);
+    expect(found.find((l) => l.includes('ballistic-missiles'))).toMatch(/^🔴.*2 хв тому.*HTTP 401/u);
+    expect(found.find((l) => l.startsWith('🔴') && l.includes('drones'))).toContain('повторює старий знімок');
+    expect(found.find((l) => l.includes('guided-bombs'))).toMatch(/^🟠.*timeout <1>/u);
+    expect(found.find((l) => l.includes('cruise-missiles'))).toMatch(/^🟠.*рідше/u);
+  });
+
+  it('says an endpoint without a key never answered, and why', () => {
+    const facts = { ...base, kontur: kontur(Object.fromEntries(ENDPOINTS.map((n) => [n, { lastOkAt: null, lastError: 'немає KONTUR_API_KEY', missing: true }]))) };
+    const found = matching(facts, 'КОНТУР');
+    expect(found).toHaveLength(6);
+    expect(found.every((l) => l.startsWith('🔴') && l.includes('ще не відповідав') && l.includes('немає KONTUR_API_KEY'))).toBe(true);
+  });
+
+  it('says how alerts.in.ua is doing', () => {
+    const at = (alerts) => matching({ ...base, alerts }, 'alerts.in.ua')[0];
+    expect(at(base.alerts)).toBe('🟢 alerts.in.ua: відповідь 6 с тому');
+    expect(at({ lastOkAt: null, lastError: 'немає ALERTS_IN_UA_TOKEN', missing: true })).toContain('немає ALERTS_IN_UA_TOKEN');
+    expect(at({ lastOkAt: NOW - 30_000, lastError: 'HTTP 500', missing: false })).toBe('🟠 alerts.in.ua: остання відповідь 30 с тому — HTTP 500');
+  });
+
+  const read = (extra = {}) => ({ lastOkAt: NOW - 5_000, lastError: null, ...extra });
+  const feed = (channels, startedAt = NOW - 48 * 3_600_000) => ({ lastPollAt: NOW, lastOkAt: NOW, startedAt, channels });
+
+  it('gives each channel its own line', () => {
+    const found = lines({
+      ...base,
+      channels: {
+        '@kpszsu': read(),
+        '@dead': { lastOkAt: null, lastError: 'HTTP 429' },
+        '@flaky': { lastOkAt: NOW - 600_000, lastError: 'timeout' },
+        '@new': { lastOkAt: null, lastError: null },
+      },
+      eventFeed: feed([{ channel: '@kpszsu', lastPostAt: NOW - 3 * 60_000 }]),
+    });
+    expect(found).toContain('🟢 @kpszsu: опитано 5 с тому, допис 3 хв тому');
+    expect(found).toContain('🔴 @dead: HTTP 429');
+    expect(found).toContain('🟠 @flaky: останній успіх 10 хв тому — timeout');
+    expect(found).toContain('⚪ @new: ще не опитувався');
+  });
+
+  // A channel renamed or gone reads as a quiet one: the Air Force was once ignored that way.
+  it('names a channel that went quiet though it answers', () => {
+    const found = lines({
+      ...base,
+      channels: { '@monitorwarr': read(), '@war_monitor': read() },
+      eventFeed: feed([{ channel: '@monitorwarr', lastPostAt: 0 }, { channel: '@war_monitor', lastPostAt: NOW - 30 * 3_600_000 }]),
+    });
+    expect(found.find((l) => l.includes('@monitorwarr'))).toMatch(/^🟠.*жодного допису/u);
+    expect(found.find((l) => l.includes('@war_monitor'))).toMatch(/^🟠.*30 год тому/u);
+  });
+
+  it('does not call a channel silent minutes after a start', () => {
+    const found = lines({
+      ...base,
+      channels: { '@monitorwarr': read() },
+      eventFeed: feed([{ channel: '@monitorwarr', lastPostAt: 0 }], NOW - 5 * 60_000),
+    });
+    expect(found).toContain('🟢 @monitorwarr: опитано 5 с тому, ще не чути');
+  });
+
+  it('says the channels are off instead of listing silent ones', () => {
+    const text = stripHtml(formatStatusReport({
+      ...base, channels: null, eventFeed: feed([{ channel: '@kpszsu', lastPostAt: 0 }]),
+    }));
+    expect(text).toContain('⚪ Канали: вимкнено (EVENT_CHANNELS=none)');
+    expect(text).not.toContain('@kpszsu');
+  });
+});
+
 describe('event feed line', () => {
-  it('says when the feed is disabled, unpolled, failing or healthy', () => {
-    expect(formatStatusReport({ ...base, eventFeed: null })).toContain('⚪ Стрічка подій: вимкнено');
+  it('says when the feed is unpolled, failing or healthy', () => {
     expect(formatStatusReport({ ...base, eventFeed: { lastPollAt: 0 } })).toContain('⚪ Стрічка подій: ще не опитувалась');
     expect(formatStatusReport({
       ...base, eventFeed: { lastPollAt: NOW - 1_000, lastOkAt: NOW - 90_000, lastError: 'HTTP 503', announced: 2 },
@@ -94,54 +170,26 @@ describe('event feed line', () => {
   });
 });
 
-describe('night log and extra channels', () => {
-  it('reports the log size and each extra channel on its own line', () => {
-    const text = formatStatusReport({
-      ...base,
-      nightLog: { tracks: 120, messages: 3400 },
-      extraChannels: {
-        '@aerisrimor': { lastOkAt: NOW - 30_000, lastError: null },
-        '@dead': { lastOkAt: 0, lastError: 'HTTP 429' },
-        '@flaky': { lastOkAt: NOW - 600_000, lastError: 'timeout' },
-        '@new': { lastOkAt: 0, lastError: null },
-      },
-    });
-    expect(text).toContain('🌙 Нічний журнал: треків 120, повідомлень 3400');
-    expect(text).toContain('🟢 @aerisrimor: опитано 30 с тому');
-    expect(text).toContain('🔴 @dead: HTTP 429');
-    expect(text).toContain('🟠 @flaky: останній успіх 10 хв тому — timeout');
-    expect(text).toContain('⚪ @new: ще не опитувався');
+describe('night log', () => {
+  it('reports the log size', () => {
+    expect(formatStatusReport({ ...base, nightLog: { tracks: 120, messages: 3400 } }))
+      .toContain('🌙 Нічний журнал: треків 120, повідомлень 3400');
   });
 });
 
-describe('API data age', () => {
-  it('says how old the API\'s data is, not just how fast it answered', () => {
-    expect(formatStatusReport({ ...base, apiDataAgeMs: 4_000 })).toContain('🟢 NEPTUN API: відповідає (280 мс), дані 4 с тому');
-  });
-
-  it('flags a fast answer that is old — a CDN holding a stale copy', () => {
-    expect(formatStatusReport({ ...base, apiDataAgeMs: 300_000 })).toContain('🟠 NEPTUN API: відповідає (280 мс), дані 300 с тому');
-  });
-});
-
-describe('formatStatusReport — the clocks and the socket after a reconnect', () => {
-  it('says nothing about the clock while it agrees with NEPTUN', () => {
+describe('formatStatusReport — the clocks', () => {
+  it('says nothing about the clock while it agrees with Kontur', () => {
     expect(formatStatusReport({ ...base, clockSkewMs: 4_000 })).not.toContain('Годинник');
   });
 
   it('names a server clock that runs ahead, because ages are corrected by it', () => {
     const text = formatStatusReport({ ...base, clockSkewMs: 185_000 });
-    expect(text).toContain('🟠 Годинник сервера: спішить на 3 хв 5 с відносно NEPTUN');
+    expect(text).toContain('🟠 Годинник сервера: спішить на 3 хв 5 с відносно КОНТУР');
   });
 
   it('names a server clock that runs behind', () => {
     const text = formatStatusReport({ ...base, clockSkewMs: -45_000 });
-    expect(text).toContain('🟠 Годинник сервера: відстає на 45 с відносно NEPTUN');
-  });
-
-  it('shows a reconnected socket as waiting for its snapshot, not as dead', () => {
-    const text = formatStatusReport({ ...base, streamConnected: false, streamAwaitingSnapshot: true });
-    expect(text).toContain('🟠 NEPTUN потік: перепідключено, чекає повного знімка');
+    expect(text).toContain('🟠 Годинник сервера: відстає на 45 с відносно КОНТУР');
   });
 });
 

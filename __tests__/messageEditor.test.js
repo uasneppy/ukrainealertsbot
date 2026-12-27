@@ -59,3 +59,18 @@ describe('createMessageEditor', () => {
     expect(editor.take()).toBe(false);
   });
 });
+
+describe('an edit that never answers', () => {
+  it('is given up after the deadline, so later edits are not held behind it', async () => {
+    vi.useFakeTimers();
+    try {
+      const { editor, edit } = setup({ timeoutMs: 15_000 });
+      edit.mockReturnValue(new Promise(() => {}));
+      const result = editor.attempt(call);
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(await result).toBe('failed');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});

@@ -115,4 +115,23 @@ describe('createRecorder', () => {
     expect(recorder.snapshot(loop)).toBe(loop);
     await recorder.flush();
   });
+
+  const live = (extra = {}) => ({ threats: [], facts: [], missing: [], alerts: { ...NO_ALERTS, unknown: false }, source: 'live', dataAt: T0, dataAgeMs: 0, skewMs: 0, ...extra });
+
+  it('keeps facts, missing endpoints and unknown sirens, each a new picture', async () => {
+    const { recorder, lines, advance } = setup();
+    const fact = { id: 'f1', kind: 'ballistic_threat', at: '2026-12-17T20:00:00Z', place: 'Крим', count: null };
+    for (const picture of [
+      live(),
+      live({ facts: [fact] }),
+      live({ facts: [fact], missing: ['drones'] }),
+      live({ facts: [fact], missing: ['drones'], alerts: { ...NO_ALERTS, unknown: true } }),
+    ]) {
+      recorder.snapshot(picture);
+      advance(5_000);
+    }
+    await recorder.flush();
+    expect(lines()).toHaveLength(4);
+    expect(lines().at(-1).d).toMatchObject({ facts: [fact], missing: ['drones'], alerts: { unknown: true } });
+  });
 });

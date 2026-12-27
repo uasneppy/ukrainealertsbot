@@ -795,7 +795,7 @@ export function createAlertWatcher({
 
     const geo = await getGeo();
     const t = now();
-    // The feed's own clock, for judging how old a report is (liveState.js
+    // The feed's own clock, for judging how old a report is (sources/liveSnapshot.js
     // measures the difference; 0 when it couldn't).
     const feedNow = t - (Number.isFinite(snapshot.skewMs) ? snapshot.skewMs : 0);
     const feedIds = new Set((snapshot.threats ?? []).map((threat) => threat?.id).filter((id) => id != null));

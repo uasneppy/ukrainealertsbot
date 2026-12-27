@@ -161,9 +161,11 @@ export function isSuperseded(item, { alertState = null, targetsGone = null, atta
  * region stands now. null when nothing is going on any more — an apology for
  * a warning about nothing is only noise.
  */
-export function formatCatchUp({ region, statusLine = '', inRegion = 0, near = 0, alertActive = null }) {
+export function formatCatchUp({ region, statusLine = '', inRegion = 0, aimed = 0, near = 0, alertActive = null }) {
   const targets = [];
   if (inRegion > 0) targets.push(`у регіоні ${inRegion}`);
+  // A target's point can be where it is heading, which is not being there.
+  if (aimed > 0) targets.push(`курсом на регіон ${aimed}`);
   if (near > 0) targets.push(`поблизу ${near}`);
   const quiet = alertActive === false || !statusLine;
   if (!targets.length && quiet) return null;

@@ -5,14 +5,15 @@
  */
 import { describe, it, expect, vi } from 'vitest';
 
-import { startLiveServices } from '../bot.js';
+import { startLiveServices, readSourceKeys } from '../bot.js';
+import { createLiveSnapshot } from '../sources/liveSnapshot.js';
 
 function make(overrides = {}) {
   const order = [];
   const step = (name, result) => vi.fn(async () => { order.push(name); return result; });
   const deps = {
     warmBrowser: step('browser'),
-    startStream: vi.fn(() => { order.push('stream'); }),
+    startPolling: vi.fn(() => { order.push('stream'); }),
     loadGeo: step('geo'),
     loadState: step('state'),
     firstTick: step('tick'),
@@ -26,10 +27,10 @@ function make(overrides = {}) {
 }
 
 describe('startLiveServices', () => {
-  it('starts the stream and the watchers when the browser will not start', async () => {
+  it('starts the polling and the watchers when the browser will not start', async () => {
     const { deps } = make({ warmBrowser: vi.fn(async () => { throw new Error('no chromium'); }) });
     await startLiveServices(deps);
-    expect(deps.startStream).toHaveBeenCalledTimes(1);
+    expect(deps.startPolling).toHaveBeenCalledTimes(1);
     expect(deps.startWatchers).toHaveBeenCalledTimes(1);
     expect(deps.log.mock.calls.flat().join(' ')).toContain('no chromium');
   });
@@ -78,5 +79,32 @@ describe('startLiveServices', () => {
     await startLiveServices(deps);
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(deps.log.mock.calls.flat().join(' ')).toContain('warm');
+  });
+});
+
+describe('starts without keys', () => {
+  it('runs every step, and the snapshot reports both sources as missing', async () => {
+    const keys = readSourceKeys({ KONTUR_API_KEY: '  ' });
+    expect(keys).toEqual({ konturKey: '', alertsToken: '', unset: ['KONTUR_API_KEY', 'ALERTS_IN_UA_TOKEN'] });
+    const quiet = { log() {}, warn() {}, error() {} };
+    const live = createLiveSnapshot({ ...keys, getGeo: async () => ({}), log: quiet });
+    const { deps, order } = make();
+    deps.startPolling = () => { order.push('polling'); live.start(); };
+    deps.firstTick = async () => { await live.get().catch(() => {}); order.push('tick'); };
+    try {
+      await startLiveServices(deps);
+      expect(order).toEqual(expect.arrayContaining(['polling', 'geo', 'state', 'tick', 'outbox', 'watchers']));
+      const { kontur, alerts } = live.stats();
+      expect(alerts.missing).toBe(true);
+      expect(Object.values(kontur).map((e) => e.missing)).toEqual(Array(6).fill(true));
+      await expect(live.get()).rejects.toThrow();
+      expect(await live.getOrNull()).toBeNull();
+    } finally {
+      live.stop();
+    }
+  });
+
+  it('takes a key with the blanks around it off', () => {
+    expect(readSourceKeys({ KONTUR_API_KEY: ' k \n', ALERTS_IN_UA_TOKEN: 't ' })).toEqual({ konturKey: 'k', alertsToken: 't', unset: [] });
   });
 });

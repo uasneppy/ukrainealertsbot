@@ -14,7 +14,6 @@ import {
   FRESHNESS_BY_TYPE,
   createFirstSeen,
 } from '../neptun/threatFreshness.js';
-import { createSnapshotSource, createWatcherSource } from '../neptun/liveState.js';
 import { buildRegionStatus, formatRegionReport } from '../neptun/regionContext.js';
 
 const NOW = Date.parse('2026-12-15T22:30:00Z');
@@ -74,54 +73,6 @@ describe('threatFreshness', () => {
     expect(formatAge(10_000)).toBe('щойно');
     expect(formatAge(12 * 60_000)).toBe('12 хв тому');
     expect(formatAge(65 * 60_000)).toBe('1 год 5 хв тому');
-  });
-});
-
-describe('live sources apply freshness', () => {
-  const snapshot = {
-    serverTime: new Date(NOW).toISOString(),
-    threats: [threat('ballistic', 1), threat('ballistic', 25)],
-    alerts: { oblasts: [], raions: [] },
-  };
-
-  it('the map/region source never serves a long-gone track', async () => {
-    const source = createSnapshotSource({
-      fetchSnapshot: async () => snapshot,
-      getState: () => ({ threats: [], alerts: {} }),
-      hasSnapshot: () => false,
-      streamAgeMs: () => Infinity,
-      now: () => NOW,
-      log: { warn: () => {} },
-    });
-    const { threats } = await source.get();
-    expect(threats.map((t) => t.id)).toEqual(['ballistic-1']);
-  });
-
-  it('the stream fallback is aged the same way', async () => {
-    const source = createSnapshotSource({
-      fetchSnapshot: async () => { throw new Error('down'); },
-      getState: () => snapshot,
-      hasSnapshot: () => true,
-      streamAgeMs: () => 0,
-      now: () => NOW,
-      log: { warn: () => {} },
-    });
-    const { threats } = await source.get();
-    expect(threats.map((t) => t.id)).toEqual(['ballistic-1']);
-  });
-
-  it('the watcher stream path is aged the same way', async () => {
-    const watcher = createWatcherSource({
-      apiSource: { getOrNull: async () => null },
-      getState: () => snapshot,
-      hasSnapshot: () => true,
-      streamAgeMs: () => 0,
-      now: () => NOW,
-      reconcileMs: Infinity,
-    });
-    // First call reconciles (lastReconcileAt starts at 0) and REST is null → stream.
-    const { threats } = await watcher.get();
-    expect(threats.map((t) => t.id)).toEqual(['ballistic-1']);
   });
 });
 

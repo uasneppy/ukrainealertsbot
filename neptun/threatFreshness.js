@@ -10,7 +10,7 @@
  * "у регіоні", still filled the caption — "it shows threats that are no
  * longer there".
  *
- * So every live read goes through here (liveState.js): a track NEPTUN marks
+ * So every live read goes through here (sources/liveSnapshot.js): a track NEPTUN marks
  * resolved, or one silent for longer than its type can plausibly stay in the
  * air unreported, is dropped; one that is merely quiet is kept but flagged
  * `stale`, which the map draws faded and the text marks with its age.
