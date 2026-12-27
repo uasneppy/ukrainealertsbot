@@ -255,8 +255,8 @@ describeThreat(...) adds: courseTo: string
 
 **Files:**
 - Create: `sources/liveSnapshot.js`
-- Modify: `scripts/render-preview.js` (`live` reads each source once)
-- Test: `__tests__/liveSnapshot.test.js`
+- Modify: `scripts/render-preview.js` (`live` reads each source once), `sources/konturPoller.js`
+- Test: `__tests__/liveSnapshot.test.js`, `__tests__/konturPoller.test.js`
 
 **Interfaces:**
 - Consumes: Tasks 2, 3, 5; `createFeedClock`, `freshThreats`, `createFirstSeen`.
@@ -276,6 +276,7 @@ createLiveSnapshot({ konturKey, alertsToken, getGeo, waitMs = 8_000, now, log, /
   - `dataAt is the oldest answer in use`; ages are counted by Kontur's clock (`generated_at` through `feedClock`).
   - `drops a target silent past its window` (`threatFreshness`), by the feed's clock.
   - `works before the boundaries are loaded`: `getGeo` rejecting → targets without `region`.
+  - `a repeated copy is not a new answer` (`konturPoller.test.js`): an answer whose `generated_at` is not later than the endpoint's last one leaves `lastOkAt` and tells no one; 60 s of them → the endpoint is missing and `stats()` says «КОНТУР повторює старий знімок»; the next newer one brings it back. An answer without `generated_at` counts as before.
 - [ ] **Step 2:** `npx vitest run __tests__/liveSnapshot.test.js` → FAIL.
 - [ ] **Step 3:** Implement.
 - [ ] **Step 4:** → PASS.

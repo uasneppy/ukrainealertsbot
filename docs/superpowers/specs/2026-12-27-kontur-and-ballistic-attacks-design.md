@@ -149,6 +149,10 @@ to the same endpoint.
 - An endpoint with no good answer for 60 s is *missing*. Its targets leave the
   snapshot and its name goes into `missing`. Until then the last answer is used,
   aged by each target's own time.
+  Kontur caches its answers for a moment. One whose `generated_at` is no newer
+  than the last one from that endpoint is a repeated copy: it does not count as a
+  good answer, so a cache that got stuck becomes `missing` after the same 60 s
+  instead of passing for the present.
 
 **`konturThreats.js`** — pure: Kontur entry → the threat shape the bot already
 uses.
