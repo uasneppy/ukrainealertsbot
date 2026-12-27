@@ -12,7 +12,7 @@ name: ukrainealertsbot
 
 services:
   ukrainealertsbot:
-    image: uasneppy/ukrainealertsbot:latest
+    image: ghcr.io/uasneppy/ukrainealertsbot:latest
     container_name: ukrainealertsbot
     restart: unless-stopped
 
