@@ -113,9 +113,14 @@ export function createBallisticAttack({
   /** When the running attack last had something new or a listed target. */
   let quietSince = Number.isFinite(saved.quietSince) ? saved.quietSince : attack?.startedAt ?? 0;
   let serial = Number.isInteger(saved.serial) ? saved.serial : 0;
-  /** id → { at: last listed, aim, told: it was in an attack } */
+  /**
+   * id → { at: last listed, aim, told: it was in an attack, count: the most of
+   * it that attacks have told }
+   */
   const seen = new Map(Object.entries(isObject(saved.seen) ? saved.seen : {})
     .filter(([, entry]) => Number.isFinite(entry?.at)));
+  /** The own time of the last stand-down that was acted on. */
+  let stoodDownAt = Number.isFinite(saved.stoodDownAt) ? saved.stoodDownAt : null;
   // Neither is saved: after a restart nothing is known until the first read.
   let known = false;
   let firstRead = true;
@@ -153,7 +158,7 @@ export function createBallisticAttack({
   }
 
   function update(target, threat, aim, t) {
-    const count = threat.count ?? 1;
+    const count = (threat.count ?? 1) - (target.base ?? 0);
     // Kept on the target: `seen` forgets an id that stayed away for an hour.
     const moved = target.aim !== aim;
     // The city it now goes to has to hear of it as new.
@@ -169,28 +174,34 @@ export function createBallisticAttack({
   function hear(threat, t, cautious) {
     const id = String(threat.id);
     const aim = aimOf(threat);
+    const count = threat.count ?? 1;
     const before = seen.get(id);
     const target = running() ? attack.targets.find((one) => one.id === id) : undefined;
     if (target) {
       update(target, threat, aim, t);
-      seen.set(id, { at: t, aim, told: true });
+      seen.set(id, { at: t, aim, told: true, count: (target.base ?? 0) + target.count });
       return;
     }
     const reported = Date.parse(threat.updatedAt);
     const fresh = t - reported <= freshMs;
-    // Passed over as old on a first read, and now aimed somewhere else.
-    const turned = before && !before.told && before.aim !== aim && fresh;
-    const isNew = turned || (!before && (!cautious || fresh));
-    let told = before?.told ?? false;
-    if (isNew || (!before && running())) {
-      if (!running()) start(t, 'launch');
-      const firstAt = isNew || !Number.isFinite(reported) ? t : reported;
-      attack.step = 'launch';
-      attack.targets.push({ id, ...describe(threat), aim, count: threat.count ?? 1, firstAt, newAt: firstAt });
-      quietSince = t;
-      told = true;
+    const moved = before?.told && before.aim !== aim;
+    // Of one told before, only the missiles added since are news; of one never
+    // told, all of them, wherever it is aimed.
+    const base = before?.told && !moved ? before.count ?? 1 : 0;
+    const isNew = before
+      ? fresh && (moved || count > base)
+      : !cautious || fresh;
+    if (!isNew && (before || !running())) {
+      // What was told stays as it was, so that a fresher report can still differ from it.
+      seen.set(id, before ? { ...before, at: t } : { at: t, aim, told: false, count });
+      return;
     }
-    seen.set(id, { at: t, aim, told });
+    if (!running()) start(t, 'launch');
+    const firstAt = isNew || !Number.isFinite(reported) ? t : reported;
+    attack.step = 'launch';
+    attack.targets.push({ id, ...describe(threat), aim, base, count: count - base, firstAt, newAt: firstAt });
+    quietSince = t;
+    seen.set(id, { at: t, aim, told: true, count });
   }
 
   return {
@@ -226,9 +237,16 @@ export function createBallisticAttack({
         // One written before the attack began calls off an earlier one.
         if (!attack || at < attack.startedAt) return;
         const late = attack.ended?.reason === 'quiet' && t - attack.ended.at <= LATE_STAND_DOWN_MS;
-        if (running() || late) end(t, 'over', channel);
+        if (running() || late) {
+          end(t, 'over', channel);
+          stoodDownAt = at;
+        }
         return;
       }
+
+      // Channels are read in turn: what was written before the all-clear can
+      // arrive after it, and is about what was called off.
+      if (stoodDownAt !== null && at <= stoodDownAt) return;
 
       if (!running()) {
         const goesOn = !launch && attack?.ended.reason === 'quiet' && t - attack.ended.at < threatRepeatMs;
@@ -251,7 +269,7 @@ export function createBallisticAttack({
     /** An ended attack stays current until the next one starts. */
     current: () => (attack ? copy(attack) : null),
     running,
-    state: () => copy({ attack, quietSince, serial, seen: Object.fromEntries(seen) }),
+    state: () => copy({ attack, quietSince, serial, stoodDownAt, seen: Object.fromEntries(seen) }),
   };
 }
 

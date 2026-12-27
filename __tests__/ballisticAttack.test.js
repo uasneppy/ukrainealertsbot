@@ -315,7 +315,7 @@ describe('createBallisticAttack — when it ends', () => {
     send(attack, 'ballistic_over', 1);
     read(attack, 2, [missile('a', 2)]);
     read(attack, 3, []);
-    read(attack, 40, [missile('a', 40, { place: 'Харків' })]);
+    read(attack, 40, [missile('a', 40)]);
     expect(attack.running()).toBe(false);
   });
 
@@ -418,5 +418,109 @@ describe('createBallisticAttack — first read and restart', () => {
     read(attack, 0, [missile('a', 0)]);
     attack.tick(at(1));
     expect(summarize(attack.current()).total).toBe(1);
+  });
+});
+
+describe('createBallisticAttack — a known missile that is news again', () => {
+  it('one passed over as old is heard once it is reported afresh, where it was', () => {
+    const attack = createBallisticAttack();
+    read(attack, 0, [missile('a', -10)]);
+    read(attack, 1, [missile('a', 1)]);
+    expect(attack.current()).toMatchObject({ startedAt: at(1), step: 'launch' });
+    expect(attack.current().targets).toEqual([expect.objectContaining({ id: 'a', firstAt: at(1) })]);
+  });
+
+  /** `a` ×2 was in an attack that has been called off. */
+  function calledOff() {
+    const attack = started();
+    read(attack, 0, [missile('a', 0, { count: 2 })]);
+    send(attack, 'ballistic_over', 1);
+    return attack;
+  }
+  const throughState = (attack) => createBallisticAttack({ initialState: JSON.parse(JSON.stringify(attack.state())) });
+
+  describe.each([['as it is', (attack) => attack], ['through state()', throughState]])('%s', (_, carry) => {
+    it('another city starts a new attack with its whole count', () => {
+      const attack = carry(calledOff());
+      read(attack, 2, [missile('a', 2, { place: 'Харків', count: 2 })]);
+      expect(attack.running()).toBe(true);
+      expect(total(attack)).toBe(2);
+    });
+
+    it('a higher count starts one with the rise only, counted from the same base', () => {
+      const attack = carry(calledOff());
+      read(attack, 2, [missile('a', 2, { count: 5 })]);
+      expect(attack.running()).toBe(true);
+      expect(total(attack)).toBe(3);
+      const later = carry(attack);
+      read(later, 3, [missile('a', 3, { count: 6 })]);
+      expect(total(later)).toBe(4);
+      expect(later.current().targets).toHaveLength(1);
+    });
+
+    it('the same or a lower count starts nothing, and lowers no base', () => {
+      const attack = carry(calledOff());
+      read(attack, 2, [missile('a', 2, { count: 2 })]);
+      read(attack, 3, [missile('a', 3)]);
+      read(attack, 4, [missile('a', 4, { count: 2 })]);
+      expect(attack.running()).toBe(false);
+    });
+
+    it('an old report starts nothing and is still news when it is reported afresh', () => {
+      const attack = carry(calledOff());
+      read(attack, 10, [missile('a', 2, { place: 'Харків', count: 5 })]);
+      expect(attack.running()).toBe(false);
+      read(attack, 11, [missile('a', 11, { place: 'Харків', count: 5 })]);
+      expect(total(attack)).toBe(5);
+    });
+  });
+
+  it('the base follows what the last attack told', () => {
+    const attack = calledOff();
+    read(attack, 2, [missile('a', 2, { count: 5 })]);
+    send(attack, 'ballistic_over', 3);
+    read(attack, 4, [missile('a', 4, { count: 5 })]);
+    expect(attack.running()).toBe(false);
+    read(attack, 5, [missile('a', 5, { count: 6 })]);
+    expect(total(attack)).toBe(1);
+  });
+});
+
+describe('createBallisticAttack — posts read after the stand-down', () => {
+  function calledOff() {
+    const attack = started();
+    send(attack, 'ballistic_launch', 0);
+    attack.post(post('ballistic_over', 2), at(3));
+    return attack;
+  }
+
+  it.each([
+    ['ballistic_launch', 1],
+    ['ballistic_threat', 2],
+  ])('a %s written by then changes nothing', (kind, written) => {
+    const attack = calledOff();
+    const before = attack.current();
+    attack.post(post(kind, written, { count: 4, origin: 'Крим' }), at(4));
+    expect(attack.current()).toEqual(before);
+  });
+
+  it('one written after it starts a new attack, however soon it is read', () => {
+    const attack = calledOff();
+    attack.post(post('ballistic_launch', 2.5), at(4));
+    expect(attack.running()).toBe(true);
+  });
+
+  it('stays out of the attack that started since, after a restart too', () => {
+    const before = calledOff();
+    send(before, 'ballistic_launch', 4);
+    const attack = createBallisticAttack({ initialState: JSON.parse(JSON.stringify(before.state())) });
+    attack.post(post('ballistic_launch', 1, { count: 9 }), at(5));
+    expect(total(attack)).toBeNull();
+  });
+
+  it('a Kontur target is not a post', () => {
+    const attack = calledOff();
+    read(attack, 4, [missile('b', 1)]);
+    expect(attack.running()).toBe(true);
   });
 });
