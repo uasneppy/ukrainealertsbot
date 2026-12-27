@@ -209,7 +209,9 @@ function toFact(entry, kind, memory) {
     at: new Date(Number.isFinite(reported) ? reported : memory.firstAt).toISOString(),
     ...(memory.since != null ? { since: new Date(memory.since).toISOString() } : {}),
     place: readName((entry.launch_site ?? entry.location)?.name).name,
-    count: positive(entry.count),
+    // Kontur's 1 may mean «not stated». Settled here, or a reader that adds
+    // counts up makes three such entries into three drones nobody counted.
+    count: entry.count > 1 ? positive(entry.count) : null,
   };
 }
 

@@ -593,18 +593,23 @@ export function createEventWatcher({
   /** One drone-launch event for all the launches of one reading. */
   function droneLaunches(facts, t) {
     if (!facts.length) return [];
+    // Null for a site, or the batch, as soon as one launch in it states no
+    // number: a sum of the others would read as the whole.
+    const add = (sum, count) => (sum === null || !count ? null : sum + count);
     const sites = new Map();
     let total = 0;
+    let stated = 0;
     for (const { place, count } of facts) {
-      sites.set(place, (sites.get(place) ?? 0) + (count ?? 0));
-      total += count ?? 0;
+      sites.set(place, add(sites.has(place) ? sites.get(place) : 0, count));
+      total = add(total, count);
+      stated += count ?? 0;
     }
-    const count = total || null;
-    const verdict = judge('uav_launch', { count, sig: `kontur:${facts.map((f) => f.id).join()}` }, t);
+    // At least this many are up, which is what tells a grown wave from a repeat.
+    const verdict = judge('uav_launch', { count: stated || null, sig: `kontur:${facts.map((f) => f.id).join()}` }, t);
     if (!verdict) return [];
     const quote = [...sites].filter(([place]) => place).map(([place, n]) => (n ? `${place} ×${n}` : place)).join(', ');
     const date = facts.map((f) => f.at).sort().at(-1);
-    return [konturEvent('uav_launch', { quote, count, date, wave: verdict.wave }, t)];
+    return [konturEvent('uav_launch', { quote, count: total, date, wave: verdict.wave }, t)];
   }
 
   /**

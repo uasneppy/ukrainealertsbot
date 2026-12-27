@@ -329,6 +329,13 @@ describe('facts', () => {
     expect(mapper.view({ geo }).facts[0].at).toBe(new Date(T0).toISOString());
   });
 
+  it.each([['drone-launches', 'Launch'], ['ballistic-alerts', 'BallisticAlert']])(
+    'takes a count of 1 on %s as not stated', (endpoint, type) => {
+      const entry = { threat_id: 'n', threat_type: type, timestamp: ISO };
+      const countOf = (count) => mapOne(endpoint, [{ ...entry, count }]).facts[0].count;
+      expect([countOf(1), countOf(2)]).toEqual([null, 2]);
+    });
+
   it('keeps the earliest report time of an alert whose timestamp moves on', () => {
     const mapper = createKonturMapper();
     const first = '2026-12-27T18:14:00.000Z';

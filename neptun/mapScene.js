@@ -17,8 +17,11 @@ import { projectPoint, typicalSpeedKmh } from './kinematics.js';
 import { threatAgeMs, formatAge } from './threatFreshness.js';
 import {
   isAreaOnly, groupSize, threatNature, threatDisplayName, threatClass, threatKind, threatKindName, normalizeAlertKey,
+  isNationwide,
 } from './threatMeta.js';
 import { isAimed } from './salvo.js';
+
+export { isNationwide };
 
 // ── The time on the map ───────────────────────────────────────────────────────
 
@@ -164,16 +167,6 @@ export function buildAreaChips(threats = []) {
     label: escapeHtml(`${[...g.names].map(([n, c]) => (c > 1 ? `${n} ×${c}` : n)).join(', ')} · по області`),
     items: [...g.classes].map(([cls, count]) => ({ cls, count })),
   }));
-}
-
-// ── Nationwide warnings ───────────────────────────────────────────────────────
-
-/**
- * A MiG-31K warning is about the whole country, and its point, when it has one,
- * is the carrier's base in Russia: never a marker, never something to point at.
- */
-export function isNationwide(threat) {
-  return threatClass(threat) === 'mig31k' && threatNature(threat) === 'advisory';
 }
 
 // ── Beyond the frame ──────────────────────────────────────────────────────────

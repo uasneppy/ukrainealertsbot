@@ -225,6 +225,15 @@ export function threatNature(threat) {
   return 'tracked';
 }
 
+/**
+ * A MiG-31K warning is about the whole country, and its point, when it has one,
+ * is the carrier's base: never a marker, never something to point at, and in no
+ * region's lists.
+ */
+export function isNationwide(threat) {
+  return threatClass(threat) === 'mig31k' && threatNature(threat) === 'advisory';
+}
+
 /** Ukrainian label for an advisory of a given type — "Загроза балістики", not "Балістика". */
 export const ADVISORY_LABELS_UA = {
   ballistic: 'Загроза балістики',

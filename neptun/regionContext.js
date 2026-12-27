@@ -19,6 +19,7 @@ import {
   groupSize,
   threatNature,
   threatDisplayName,
+  isNationwide,
 } from './threatMeta.js';
 import { identifyWeapon } from './weapons.js';
 import { esc, b, i } from './telegramFormat.js';
@@ -331,7 +332,10 @@ const areaConcerns = (t, region, geo) => {
  *        from `threatsNear`, so reports and captions that print "nearby" keep
  *        meaning what they did.
  */
-export function buildRegionStatus({ region, threats = [], alerts = {}, geo = {}, reachKm = null }) {
+export function buildRegionStatus({ region, threats: listed = [], alerts = {}, geo = {}, reachKm = null }) {
+  // Said on a line of its own: listed here too, a base inside a region would
+  // put the carrier over it.
+  const threats = listed.filter((t) => !isNationwide(t));
   const oblastEntries = alerts.oblasts ?? [];
   const raionEntries = alerts.raions ?? [];
   const raionKeySet = new Set(extractAlertKeys(raionEntries));

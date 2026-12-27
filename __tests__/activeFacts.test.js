@@ -8,6 +8,7 @@ import { buildRegionStatus, formatRegionReport, buildFocusCaption } from '../nep
 import { resolveRegion } from '../neptun/regionResolver.js';
 import { buildEtaBoard, formatEtaBoard } from '../neptun/etaBoard.js';
 import { describeNationalSituation } from '../neptun/whyContext.js';
+import { createKonturMapper } from '../sources/konturThreats.js';
 import { dataFingerprint } from '../bot.js';
 
 // As the mapper builds them: `since` is there when the entry carried a time.
@@ -71,8 +72,8 @@ describe('activeLines', () => {
 
   it('names the lists that are down', () => {
     expect(lines([], ['drone-launches'])).toEqual(['⚠️ Дані про пуски БпЛА недоступні']);
-    expect(lines([], ['ballistic-alerts'])).toEqual(['⚠️ Дані про загрозу балістики недоступні']);
-    expect(lines([], ['drone-launches', 'ballistic-alerts'])).toEqual(['⚠️ Дані про пуски БпЛА і загрозу балістики недоступні']);
+    expect(lines([], ['ballistic-alerts'])).toEqual(['⚠️ Дані про загрозу балістики і зліт МіГ-31К недоступні']);
+    expect(lines([], ['drone-launches', 'ballistic-alerts'])).toEqual(['⚠️ Дані про пуски БпЛА, загрозу балістики і зліт МіГ-31К недоступні']);
     expect(lines([], ['drones'])).toEqual([]);
   });
 
@@ -101,7 +102,7 @@ describe('country report', () => {
 
   it('shows no ✅ while the list of alerts is down', () => {
     const text = report(dataWith([], ['ballistic-alerts']));
-    expect(text).toContain('⚠️ <b>Дані про загрозу балістики недоступні</b>');
+    expect(text).toContain('⚠️ <b>Дані про загрозу балістики і зліт МіГ-31К недоступні</b>');
     expect(text).not.toContain('✅');
   });
 
@@ -144,7 +145,7 @@ describe('region report and caption', () => {
 
   it('shows no ✅ while the list of alerts is down', () => {
     for (const text of both(dataWith([], ['ballistic-alerts']))) {
-      expect(text).toContain('Дані про загрозу балістики недоступні');
+      expect(text).toContain('Дані про загрозу балістики і зліт МіГ-31К недоступні');
       expect(text).not.toContain('✅');
     }
   });
@@ -212,7 +213,7 @@ describe('«що летить»', () => {
   it.each([['country', null], ['region', kyivCity]])('says a list is down (%s)', (_, region) => {
     const data = dataWith([], ['drone-launches', 'ballistic-alerts']);
     const text = formatEtaBoard(buildEtaBoard({ threats: [], region, geo }), { data });
-    expect(text).toContain('⚠️ <b>Дані про пуски БпЛА і загрозу балістики недоступні</b>');
+    expect(text).toContain('⚠️ <b>Дані про пуски БпЛА, загрозу балістики і зліт МіГ-31К недоступні</b>');
   });
 });
 
@@ -314,5 +315,29 @@ describe('the time of a line', () => {
   it('is the first report’s for a launch, however its timestamp moves', () => {
     expect(lines([launch({ at: '2026-12-27T18:40:00Z', since: '2026-12-27T18:10:00Z' })]))
       .toEqual(['🛫 Пуски БпЛА: Орел ×3 · 20:10']);
+  });
+});
+
+describe('a MiG-31K whose point is inside a region', () => {
+  // A base in Crimea: the point is the carrier's base, not a place at risk.
+  const region = resolveRegion('крим');
+  const crimea = { ...geo, oblasts: collection(square(region.geoKey, 32.4, 44.3, 36.7, 46.2)) };
+  const mapper = createKonturMapper({ now: () => NOW });
+  mapper.observe('ballistic-alerts', [{
+    threat_id: 'm1', threat_type: 'Mig31K', timestamp: '2026-12-27T17:51:00Z',
+    location: { name: 'Міг-31К', lat: 45.09, lon: 33.6 },
+  }], NOW);
+  const { threats, facts } = mapper.view({ geo: crimea });
+
+  it('is in none of that region’s lists, and is said once', () => {
+    const status = buildRegionStatus({ region, threats, alerts: {}, geo: crimea });
+    expect([...status.threatsIn, ...status.threatsNear, ...status.threatsFar, ...status.threatsArea]).toEqual([]);
+    for (const text of [
+      formatRegionReport(status, { html: true, data: dataWith(facts) }),
+      buildFocusCaption(status, new Date(NOW), { data: dataWith(facts) }),
+    ]) {
+      expect(text).toContain(MIG_LINE);
+      expect(text.match(/МіГ-31К/g)).toHaveLength(1);
+    }
   });
 });

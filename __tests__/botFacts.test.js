@@ -49,7 +49,7 @@ describe('withActiveLines', () => {
 
   it('says which lists are down', () => {
     expect(withActiveLines('текст', data([], ['ballistic-alerts'])))
-      .toBe('текст\n\n⚠️ <b>Дані про загрозу балістики недоступні</b>');
+      .toBe('текст\n\n⚠️ <b>Дані про загрозу балістики і зліт МіГ-31К недоступні</b>');
   });
 
   it('escapes a place', () => {

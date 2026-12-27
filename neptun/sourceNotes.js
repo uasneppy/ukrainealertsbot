@@ -40,9 +40,11 @@ export function missingNote(missing = []) {
 export function missingFactsNote(missing = []) {
   const launches = (missing ?? []).includes('drone-launches');
   const alerts = (missing ?? []).includes('ballistic-alerts');
-  if (launches && alerts) return 'Дані про пуски БпЛА і загрозу балістики недоступні';
+  // The list of alerts carries the MiG-31K as well: without it nobody can tell
+  // about either.
+  if (launches && alerts) return 'Дані про пуски БпЛА, загрозу балістики і зліт МіГ-31К недоступні';
   if (launches) return 'Дані про пуски БпЛА недоступні';
-  return alerts ? 'Дані про загрозу балістики недоступні' : '';
+  return alerts ? 'Дані про загрозу балістики і зліт МіГ-31К недоступні' : '';
 }
 
 /**
