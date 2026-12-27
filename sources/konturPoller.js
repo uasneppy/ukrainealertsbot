@@ -22,6 +22,7 @@ const BAD_KEY_WAIT_MS = 5 * 60_000;
 const STRIKE_MEMORY_MS = 60 * 60_000;
 const MAX_SLOWDOWN = 8;
 const NO_KEY = 'немає KONTUR_API_KEY';
+const REPEATING = 'КОНТУР повторює старий знімок';
 
 function delayAfterError(err) {
   if (err?.status === 429) return err.retryAfterMs ?? RATE_LIMIT_WAIT_MS;
@@ -33,7 +34,7 @@ function delayAfterError(err) {
  * @param {object}   options
  * @param {string}   [options.apiKey]    Without one nothing is requested.
  * @param {(endpoint: string, threats: object[], at: number) => void} [options.onAnswer]
- *   Every good answer.
+ *   Every good answer; a repeated copy from Kontur's cache is not one.
  * @param {(endpoint: string) => void} [options.onChange]
  *   The answer differs from the last one, or the endpoint became missing or came back.
  */
@@ -58,6 +59,8 @@ export function createKonturPoller({
     const e = {
       name,
       lastOkAt: null,
+      builtAt: null,         // `generated_at` of the newest answer taken
+      repeating: false,      // the latest answer was one already taken
       seen: null,            // the last answer, serialised, to tell a change
       up: false,             // what onChange was last told
       missingTimer: null,
@@ -122,6 +125,14 @@ export function createKonturPoller({
     }
     if (stopped) return;
 
+    // Kontur answers from a cache. A snapshot no newer than the last one says
+    // nothing about now: counted as an answer, a stuck cache would keep the past
+    // on the map. Not a failed request either, as one repeat is routine and
+    // would fill the log.
+    e.repeating = answer.generatedAt !== null && e.builtAt !== null && answer.generatedAt <= e.builtAt;
+    if (e.repeating) return;
+    e.builtAt = answer.generatedAt ?? e.builtAt;
+
     const at = now();
     const seen = JSON.stringify(answer.threats);
     const changed = !e.up || seen !== e.seen;
@@ -169,7 +180,9 @@ export function createKonturPoller({
           e.name,
           {
             lastOkAt: e.lastOkAt,
-            lastError: apiKey ? e.loop.state().lastError : NO_KEY,
+            lastError: apiKey
+              ? e.loop.state().lastError ?? (e.repeating && isMissing(e) ? REPEATING : null)
+              : NO_KEY,
             missing: isMissing(e),
             slowed: e.slowdown() > 1,
           },

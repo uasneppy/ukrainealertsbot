@@ -3,7 +3,8 @@
  *
  * Usage:
  *   node scripts/render-preview.js mock [out.png] [регіон]   — synthetic scenario
- *   node scripts/render-preview.js live [out.png] [регіон]   — current NEPTUN data
+ *   node scripts/render-preview.js live [out.png] [регіон]   — current Kontur and alerts.in.ua data
+ *                                 (needs KONTUR_API_KEY and ALERTS_IN_UA_TOKEN)
  *
  * Examples:
  *   node scripts/render-preview.js mock /tmp/kyiv.png "київ"
@@ -16,7 +17,8 @@
 
 import fs from 'fs/promises';
 import { renderNeptunMap } from '../neptun/mapRenderer.js';
-import { fetchSnapshot } from '../neptun/neptunApi.js';
+import { getGeoData } from '../neptun/fetchGeo.js';
+import { createLiveSnapshot } from '../sources/liveSnapshot.js';
 import { resolveRegion } from '../neptun/regionResolver.js';
 
 const mode = process.argv[2] ?? 'mock';
@@ -130,17 +132,31 @@ if (regionArg && (!focus || focus.kind === 'country')) {
   process.exit(1);
 }
 
-// The clock on the map is the time of the data. Live: the feed's own stamp.
-// Mock: a few seconds ago from the main source, unless told otherwise.
+/** One reading of each source. */
+async function readLive() {
+  const unset = ['KONTUR_API_KEY', 'ALERTS_IN_UA_TOKEN'].filter((name) => !process.env[name]?.trim());
+  if (unset.length) {
+    console.error(`Не задано: ${unset.join(', ')}`);
+    process.exit(1);
+  }
+  const live = createLiveSnapshot({
+    konturKey: process.env.KONTUR_API_KEY,
+    alertsToken: process.env.ALERTS_IN_UA_TOKEN,
+    getGeo: getGeoData,
+  });
+  live.start();
+  try {
+    return await live.get();
+  } finally {
+    live.stop();
+  }
+}
+
+// The clock on the map is the time of the data. Live: the oldest answer in use.
+// Mock: a few seconds ago, unless told otherwise.
 let data;
 if (mode === 'live') {
-  const snapshot = await fetchSnapshot();
-  const builtAt = Date.parse(snapshot.serverTime ?? '');
-  data = {
-    ...snapshot,
-    source: 'api',
-    ...(Number.isFinite(builtAt) ? { dataAt: builtAt, dataAgeMs: Math.max(0, Date.now() - builtAt) } : {}),
-  };
+  data = await readLive();
 } else {
   const ageMs = (Number(process.env.PREVIEW_DATA_AGE_S) || 8) * 1000;
   // PREVIEW_MISSING takes its targets off the picture, as the snapshot would.

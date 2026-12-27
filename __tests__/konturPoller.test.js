@@ -273,6 +273,51 @@ describe('createKonturPoller state', () => {
     expect(poller.generatedAt()).toEqual({ at: 4_000, receivedAt: began + 9 * SECOND });
   });
 
+  it('a repeated copy is not a new answer', async () => {
+    // Kontur's cache handing out the same snapshot, then an older one.
+    let stuck = false;
+    const onAnswer = vi.fn();
+    const onChange = vi.fn();
+    start((endpoint, n) => {
+      if (endpoint !== 'drones') return empty;
+      if (!stuck) return { threats: [], generatedAt: 1_000 * n };
+      return { threats: [{ threat_id: 'old' }], generatedAt: n % 2 ? 1_000 : 2_000 };
+    }, { onAnswer, onChange });
+    await tick(6 * SECOND);
+    stuck = true;
+    onAnswer.mockClear();
+    onChange.mockClear();
+    const heard = (mock) => mock.mock.calls.filter(([e]) => e === 'drones').length;
+
+    await tick(58 * SECOND);
+    expect(poller.missing()).toEqual([]);
+    expect(poller.stats().drones).toMatchObject({ lastOkAt: began + 5 * SECOND, lastError: null });
+    expect(heard(onAnswer)).toBe(0);
+    expect(heard(onChange)).toBe(0);
+    expect(poller.generatedAt().at).not.toBe(1_000);
+
+    await tick(SECOND);
+    expect(poller.missing()).toEqual(['drones']);
+    expect(poller.stats().drones.lastError).toBe('КОНТУР повторює старий знімок');
+    expect(heard(onChange)).toBe(1);
+
+    stuck = false;
+    onChange.mockClear();
+    await tick(5 * SECOND);
+    expect(poller.missing()).toEqual([]);
+    expect(poller.stats().drones.lastError).toBeNull();
+    // The same targets as before the cache stuck are still news: it is back.
+    expect(heard(onChange)).toBe(1);
+    expect(heard(onAnswer)).toBe(1);
+  });
+
+  it('counts an answer that names no time, as before', async () => {
+    start((endpoint, n) => ({ threats: [], generatedAt: n === 1 ? 5_000 : null }));
+    await tick(2 * MINUTE);
+    expect(poller.missing()).toEqual([]);
+    expect(poller.stats().drones.lastOkAt).toBe(began + 120 * SECOND);
+  });
+
   it('is ready once every endpoint has been tried', async () => {
     let ready = false;
     start(async (endpoint) => {
