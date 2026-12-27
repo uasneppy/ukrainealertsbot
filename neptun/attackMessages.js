@@ -702,7 +702,7 @@ export function createAttackMessages({
     const t = now();
     // No snapshot is not an empty sky.
     const known = Boolean(snapshot) && !snapshot.missing?.includes(BALLISTIC_LIST);
-    if (watchTargets) attack.targets(snapshot?.threats ?? [], { known }, t);
+    if (watchTargets) attack.targets(snapshot?.threats ?? [], { known, skewMs: snapshot?.skewMs }, t);
     attack.tick(t);
 
     const current = attack.current();

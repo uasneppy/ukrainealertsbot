@@ -749,3 +749,45 @@ describe('createBallisticAttack — a threat after a quiet end', () => {
     expect(attack.current().id).not.toBe(id);
   });
 });
+
+// `updatedAt` is Kontur's clock; `skewMs` is our clock minus Kontur's.
+describe('the age of a report when our clock is off', () => {
+  /** A first read, with `skewMs` as the snapshot gives it. */
+  const first = (attack, min, threats, skewMs) => attack.targets(threats, { known: true, skewMs }, at(min));
+
+  it('hears a fresh report once the skew is known, though the first read did not know it', () => {
+    const attack = createBallisticAttack();
+    // Our clock is 4 min ahead: Kontur wrote this a few seconds ago.
+    const threats = [missile('a', -4)];
+    first(attack, 0, threats, 0);
+    attack.targets(threats, { known: true, skewMs: 4 * MIN }, at(0.05));
+    expect(attack.current()).toMatchObject({ step: 'launch', targets: [{ id: 'a', count: 1, newAt: at(0.05) }] });
+  });
+
+  it('does not take a report 5 min old for a fresh one with our clock ahead', () => {
+    const attack = createBallisticAttack();
+    const threats = [missile('a', -9)];
+    first(attack, 0, threats, 0);
+    attack.targets(threats, { known: true, skewMs: 4 * MIN }, at(0.05));
+    expect(attack.current()).toBeNull();
+  });
+
+  it('nor with our clock behind', () => {
+    const attack = createBallisticAttack();
+    first(attack, 0, [missile('a', -1)], -4 * MIN);
+    expect(attack.current()).toBeNull();
+  });
+
+  it('keeps the report\'s time on our clock', () => {
+    const attack = createBallisticAttack();
+    attack.post(post('ballistic_launch', -8), at(-8));
+    first(attack, 0, [missile('a', -9)], 4 * MIN);
+    expect(attack.current().targets).toEqual([expect.objectContaining({ id: 'a', firstAt: at(-5) })]);
+  });
+
+  it.each([undefined, null, Number.NaN])('takes a skew of %s as none', (skewMs) => {
+    const attack = createBallisticAttack();
+    first(attack, 0, [missile('a', -1)], skewMs);
+    expect(attack.current()).not.toBeNull();
+  });
+});

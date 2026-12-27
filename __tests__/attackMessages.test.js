@@ -70,7 +70,9 @@ function setup({ chats = { 1: ['київ'] }, initialState, attackState, ...opti
   const edit = vi.fn(async (call) => { edits.push(call); });
   msgs = createAttackMessages({
     attack,
-    getSnapshot: () => (world.down ? null : { threats: world.threats, missing: world.missing, alerts: world.alerts }),
+    getSnapshot: () => (world.down ? null : {
+      threats: world.threats, missing: world.missing, alerts: world.alerts, skewMs: world.skewMs,
+    }),
     getGeo: () => geo,
     subscriptions: () => [...world.chats].map(([chatId, regions]) => ({ chatId, regions })),
     getSettings: (chatId) => world.settings[chatId] ?? {},
@@ -1251,6 +1253,20 @@ describe('the signature of data from Kontur', () => {
     const h = setup({ attackState: JSON.parse(JSON.stringify(first.attack.state())) });
     await h.at(0);
     expect(lastLine(h.sent[0].text)).toBe(SIGNED);
+  });
+});
+
+describe('our clock ahead of Kontur\'s', () => {
+  it('tells of a missile that is fresh by Kontur\'s clock', async () => {
+    const h = setup();
+    h.world.skewMs = 4 * MIN;
+    // The first read after Kontur was missing, where only a fresh report is news.
+    h.world.missing = ['ballistic-missiles'];
+    await h.at(0);
+    h.world.missing = [];
+    h.world.threats = [h.missile('a', 'Київ', -4)];
+    await h.at(1 / 60);
+    expect(h.sounds()).toHaveLength(1);
   });
 });
 

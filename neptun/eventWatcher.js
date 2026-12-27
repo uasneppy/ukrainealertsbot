@@ -564,6 +564,8 @@ export function createEventWatcher({
     const fresh = [];
     let changed = false;
     if (!Array.isArray(snapshot.facts)) return { fresh, changed };
+    // A fact's age is measured by Kontur's clock, which wrote its time.
+    const feedNow = t - (Number.isFinite(snapshot.skewMs) ? snapshot.skewMs : 0);
     for (const [kind, endpoint] of Object.entries(FACT_ENDPOINTS)) {
       if (missing.has(endpoint)) continue;
       const first = !factsRead.has(endpoint);
@@ -575,7 +577,7 @@ export function createEventWatcher({
         knownFacts.set(fact.id, { kind, at: t });
         if (known) continue;
         changed = true;
-        const age = t - Date.parse(fact.at);
+        const age = feedNow - Date.parse(fact.at);
         if (!first && !(age > maxMessageAgeMs)) fresh.push(fact);
       }
     }

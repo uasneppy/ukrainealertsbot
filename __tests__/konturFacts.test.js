@@ -83,6 +83,21 @@ describe('launches from Kontur', () => {
     expect(h.notify).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['a launch', launch('new', 'Курськ', 8, 3)],
+    ['a ballistic alert', alert('new', 'Крим', 3)],
+  ])('%s a minute old by Kontur\'s clock is news with ours 16 min ahead', async (_, fact) => {
+    const h = await running();
+    await h.facts(20, [fact], { skewMs: 16 * MIN });
+    expect(h.sent()).toHaveLength(1);
+  });
+
+  it('a launch old by Kontur\'s clock is not news with ours behind', async () => {
+    const h = await running();
+    await h.facts(20, [launch('old', 'Курськ', 8, 16)], { skewMs: -12 * MIN });
+    expect(h.notify).not.toHaveBeenCalled();
+  });
+
   it('a launch older than a quarter of an hour is not news', async () => {
     const h = await running();
     await h.facts(20, [launch('old', 'Курськ', 8, 4)]);

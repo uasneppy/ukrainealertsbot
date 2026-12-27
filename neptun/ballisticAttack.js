@@ -198,7 +198,7 @@ export function createBallisticAttack({
     quietSince = t;
   }
 
-  function hear(threat, t, cautious) {
+  function hear(threat, t, cautious, skew) {
     const id = String(threat.id);
     const aim = aimOf(threat);
     const count = threat.count ?? 1;
@@ -209,7 +209,8 @@ export function createBallisticAttack({
       seen.set(id, { at: t, aim, told: true, count: (target.base ?? 0) + target.count });
       return;
     }
-    const reported = Date.parse(threat.updatedAt);
+    // Kontur's time, moved to our clock, which everything here runs on.
+    const reported = Date.parse(threat.updatedAt) + skew;
     const fresh = t - reported <= freshMs;
     const moved = before?.told && before.aim !== aim;
     // Of one told before, only the missiles added since are news; of one never
@@ -233,8 +234,11 @@ export function createBallisticAttack({
   }
 
   return {
-    /** The live snapshot's whole list; `known: false` when Kontur's ballistic one is missing. */
-    targets(threats, { known: listKnown }, t = now()) {
+    /**
+     * The live snapshot's whole list; `known: false` when Kontur's ballistic one
+     * is missing. `skewMs` is our clock minus Kontur's, as the snapshot says.
+     */
+    targets(threats, { known: listKnown, skewMs }, t = now()) {
       const ballistic = listOf(threats)
         .filter((threat) => threat?.id != null && threat.type === 'ballistic' && threatNature(threat) !== 'advisory');
       const ids = new Set(ballistic.map((threat) => String(threat.id)));
@@ -242,7 +246,8 @@ export function createBallisticAttack({
       const cautious = firstRead || !listKnown;
       known = listKnown;
       firstRead = !listKnown;
-      for (const threat of ballistic) hear(threat, t, cautious);
+      const skew = Number.isFinite(skewMs) ? skewMs : 0;
+      for (const threat of ballistic) hear(threat, t, cautious, skew);
       if (!listKnown) return;
       for (const target of running() ? attack.targets : []) {
         if (!ids.has(target.id)) target.listed = false;
