@@ -335,7 +335,7 @@ async function buildWhyFallbackText() {
 }
 
 // ── Region-scoped queries ─────────────────────────────────────────────────────
-// "тривога в києві" → zoomed map of the region; "чому тривога в києві" →
+// "київ" → zoomed map of the region; "чому тривога в києві" →
 // AI analysis scoped to the region and the user's exact question.
 
 // Region replies follow the same rule as the country map: data is fetched
@@ -528,8 +528,8 @@ async function sendRegionWhy(botInstance, chatId, region, userQuery) {
 
 // ── Flood control ─────────────────────────────────────────────────────────────
 // Reusing a rendered frame bounds render cost, but every triggering message
-// still produces a *send*. Passive triggers fire on any message containing
-// "тривога", so during a raid an active group is one photo per message and a
+// still produces a *send*. Passive triggers fire on anyone typing
+// "тривога" or a city, so during a raid an active group is many photos and a
 // fast route to Telegram's 429s.
 //
 // The window is per (chat, reply kind) rather than per chat: a generic
@@ -580,7 +580,7 @@ export function formatHelp() {
     '',
     b('Напиши в чат:'),
     `  • ${b('тривога')} — мапа загроз України`,
-    `  • ${b('київ')} або ${b('тривога харків')} — мапа регіону`,
+    `  • ${b('київ')} або ${b('харківщина')} — мапа регіону`,
     `  • ${b('що летить')} — ракети в повітрі й час до міст`,
     `  • ${b('підліт київ')} — що летить на місто і за скільки буде`,
     `  • ${b('чому тривога')} — що пишуть канали моніторингу`,
@@ -1317,7 +1317,7 @@ if (token && !isTestEnv) {
       return;
     }
 
-    // ── Region map: "тривога в <місті/області>" ──
+    // ── Region map: "київ", "харківщина" ──
     if (kind === 'region-map') {
       try {
         await sendRegionMap(out, chatId, focusRegion);

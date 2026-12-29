@@ -8,24 +8,31 @@
  * about their own city gets a national map instead, so they deserve tests.
  *
  * Triggers, in order of how much the user has to type:
- *   "тривога в києві" / "тривога київ"   → region map   (explicit)
  *   "київ" / "києві" / "київщина"        → region map   (whole message IS a region)
  *   "карта харкова" / "мапа києва"       → region map   (leading request word)
  *   "чому тривога в києві" / "чому київ"  → region why
  *   "чому тривога"                       → channel summary
- *   "тривога"                            → national map
+ *   "тривога"                            → national map (the word alone)
  *   "що за ніч київ" / "ніч харків"      → region night digest
  *   "що летить" / "ракети?" / "підліт київ" → what is in the air, and when it arrives
  *
  * The bare-region forms use resolveRegionStrict, which fires only when the
  * whole message is a region — so "їду в київ" or "харків тримайся" (a city
- * merely mentioned mid-sentence) never triggers a map.
+ * merely mentioned mid-sentence) never triggers a map. "тривога" follows the
+ * same rule: a group talks about alerts all day, and a bot that answered every
+ * "в харкові тривога" or "знову ця тривога" with a photo was noise.
  */
 
-import { parseRegionQuery, resolveRegion, resolveRegionStrict } from './regionResolver.js';
+import { resolveRegionStrict } from './regionResolver.js';
 
 // JS \b is ASCII-only and never matches around Cyrillic; use lookarounds.
 const WHY_RE = /(?<![а-яґєіїa-z])(?:чому|чого|почему)(?![а-яґєіїa-z])/u;
+// Punctuation and emoji around the word do not make it a sentence.
+const ALERT_ONLY_RE = /^[^\p{L}\p{N}]*тривога[^\p{L}\p{N}]*$/u;
+// Whole forms, so "тривожність" and "тривогою" (told about, not asked) stay out.
+const ALERT_WORD_RE = /(?<![а-яґєіїa-z])тривог[аиу](?![а-яґєіїa-z])/u;
+// Words that may stand in a why-question without turning it into a sentence.
+const WHY_FILLER_RE = /(?<![а-яґєіїa-z])(?:зараз|знову|досі|ще|вже|там|це|взагалі|сьогодні|вночі|бот|у нас|в нас|оголосили|оголошено|оголошена)(?![а-яґєіїa-z])/gu;
 // "за ніч", "вночі", "ніч", "ночі" — a question about the night rather than
 // now. "нічого" must not match (ніч-о-го), hence the explicit forms.
 const NIGHT_RE = /(?<![а-яґєіїa-z])(?:за ніч|вночі|ніч|ночі|ночью|за ночь)(?![а-яґєіїa-z])/u;
@@ -113,37 +120,28 @@ export function routeMessage(rawText) {
     if (strict) return { kind: 'region-night', region: strict, cooldownKey: `night:${strict.cacheKey}` };
   }
 
-  // 1) Explicit "тривога [в] X" / "чому тривога в X" — needs the word тривога.
-  const query = parseRegionQuery(text);
-  let region = query ? nonCountry(resolveRegion(query.regionText)) : null;
+  // 1) The word itself, and nothing else around it.
+  if (ALERT_ONLY_RE.test(text)) return { kind: 'national-map', region: null, cooldownKey: 'map' };
 
-  // 2) Bare region as (essentially) the whole message: "київ", "київщина",
-  //    "чому харків", "карта києва". Strict, so a sentence that merely mentions
-  //    a city never fires. Only attempted when there was no explicit query.
-  if (!region && !query) {
-    const bare = text.replace(WHY_RE, ' ').replace(REQUEST_PREFIX_RE, '').trim();
-    const strict = resolveRegionStrict(bare);
-    if (strict?.kind === 'country') {
-      return { kind: 'national-map', region: null, cooldownKey: 'map' };
+  // 2) A why-question about a тривога, not just the literal "чому тривога":
+  //    "чому знову тривога?", "чому в києві тривога". Once the question is
+  //    taken off, what is left must be nothing or exactly a region.
+  if (why && ALERT_WORD_RE.test(text)) {
+    const rest = text.replace(WHY_RE, ' ').replace(ALERT_WORD_RE, ' ').replace(WHY_FILLER_RE, ' ').replace(/\s+/gu, ' ').trim();
+    const asked = resolveRegionStrict(rest);
+    if (asked?.kind === 'country' || !/\p{L}/u.test(rest)) {
+      return { kind: 'channel-why', region: null, cooldownKey: 'why' };
     }
-    if (strict) region = strict;
+    return asked ? { kind: 'region-why', region: asked, cooldownKey: `why:${asked.cacheKey}` } : none;
   }
 
-  if (region && why) {
-    return { kind: 'region-why', region, cooldownKey: `why:${region.cacheKey}` };
-  }
-  // Any why-question about a тривога, not just the literal "чому тривога":
-  // "чому зараз тривога", "чому знову тривога?", "чому тривоги" all ask why —
-  // answering them with a map ignores the question. ("тривожність" doesn't
-  // match: it's тривож-, not тривог-.)
-  if (why && text.includes('тривог')) {
-    return { kind: 'channel-why', region: null, cooldownKey: 'why' };
-  }
-  if (region) {
-    return { kind: 'region-map', region, cooldownKey: `map:${region.cacheKey}` };
-  }
-  if (text.includes('тривога')) {
-    return { kind: 'national-map', region: null, cooldownKey: 'map' };
-  }
-  return none;
+  // 3) Bare region as (essentially) the whole message: "київ", "київщина",
+  //    "чому харків", "карта києва". Strict, so a sentence that merely mentions
+  //    a city never fires.
+  const region = resolveRegionStrict(text.replace(WHY_RE, ' ').replace(REQUEST_PREFIX_RE, '').trim());
+  if (!region) return none;
+  if (region.kind === 'country') return { kind: 'national-map', region: null, cooldownKey: 'map' };
+  return why
+    ? { kind: 'region-why', region, cooldownKey: `why:${region.cacheKey}` }
+    : { kind: 'region-map', region, cooldownKey: `map:${region.cacheKey}` };
 }

@@ -187,55 +187,6 @@ const cleanRegionText = (raw) =>
     .replace(/[?!.,;:]+$/u, '')
     .trim();
 
-const TRAILING_STOPWORDS = new Set([
-  'зараз', 'сьогодні', 'вночі', 'знову', 'досі', 'ще', 'вже', 'і', 'чи', 'а', 'це', 'там', 'таки', 'бот',
-]);
-
-const trimRegionPhrase = (raw) => {
-  let tokens = cleanRegionText(raw).split(' ').filter(Boolean).slice(0, 4);
-  while (tokens.length && TRAILING_STOPWORDS.has(tokens[tokens.length - 1])) tokens.pop();
-  return tokens.join(' ');
-};
-
-// ── Query parsing ─────────────────────────────────────────────────────────────
-
-const REGION_CHARS = "[а-яґєії'\\-\\.\\s]";
-
-/**
- * Detects "тривога в <регіон>" queries (optionally prefixed with "чому").
- * Returns { why: boolean, regionText: string } or null when the message has
- * no region-scoped alert query. Word order "чому в <регіон> тривога" is also
- * supported.
- */
-export function parseRegionQuery(text) {
-  const norm = normalizeText(text);
-  if (!norm.includes('тривог')) return null;
-
-  // NB: JS `\b` is ASCII-only and never matches around Cyrillic words —
-  // use lookarounds / explicit whitespace instead.
-  const why = /(?<![а-яґєіїa-z])(?:чому|чого|почему)(?![а-яґєіїa-z])/u.test(norm);
-
-  // The preposition is optional now: "тривога київ" is as valid as
-  // "тривога в києві". resolveRegion rejects non-regions, so the looser capture
-  // ("тривога зараз" → "зараз") simply resolves to nothing.
-  let match = norm.match(new RegExp(`тривог\\S*\\s+(?:(?:в|у|на|по)\\s+)?(${REGION_CHARS}{2,60})`, 'u'));
-  let regionText = match?.[1];
-
-  if (!regionText) {
-    // Inverted order ("в харкові тривога") keeps the preposition mandatory:
-    // without it the region group greedily swallows the leading "чому в".
-    match = norm.match(new RegExp(`(?:^|\\s)(?:в|у|на|по)\\s+(${REGION_CHARS}{2,60}?)\\s+тривог`, 'u'));
-    regionText = match?.[1];
-  }
-
-  if (!regionText) return null;
-
-  const trimmed = trimRegionPhrase(regionText);
-  if (!trimmed) return null;
-
-  return { why, regionText: trimmed };
-}
-
 // ── Region resolution ─────────────────────────────────────────────────────────
 
 /**
@@ -325,7 +276,7 @@ function matchRegionDefs(text) {
  * Resolves a region phrase ("києві", "київській області", "харківщині",
  * "ар крим"…) to a region descriptor, or null when nothing matches.
  * Prefix-based: a sentence that merely starts with a city name still resolves
- * (that's what parseRegionQuery wants). For "the whole message IS a region",
+ * (that's what a command argument wants). For "the whole message IS a region",
  * use resolveRegionStrict.
  */
 export function resolveRegion(rawText) {
@@ -370,7 +321,6 @@ export function resolveRegionStrict(rawText) {
 
 export const __testables = {
   cleanRegionText,
-  trimRegionPhrase,
   isOblastish,
   isValidPrefixMatch,
   OBLAST_DEFS,

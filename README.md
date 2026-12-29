@@ -450,9 +450,8 @@ The Ukrainian words below are exactly what the bot listens for.
 
 | You type | Meaning | The bot replies with |
 | --- | --- | --- |
-| `тривога` | "air-raid alert" (anywhere in a message) | 🗺 Map of all of Ukraine with alert levels, threat markers and legend, plus 🔄 |
+| `тривога` | "air-raid alert", **as the whole message** | 🗺 Map of all of Ukraine with alert levels, threat markers and legend, plus 🔄 |
 | `київ`, `києві`, `київщина`, `харківська область` | a region name **as the whole message** | Zoomed region map with buttons |
-| `тривога в києві`, `тривога київ`, `в харкові тривога` | "alert in Kyiv / Kharkiv" | Same region map, explicit form |
 | `карта києва`, `мапа львова`, `покажи одесу` | "map of Kyiv", "show Odesa" | Region map |
 | `україна` | "Ukraine" | National map |
 | `що летить`, `ракети?`, `балістика?`, `де калібри`, `коли прилетить` | "what is flying?", "when does it arrive?" | 🛰 Missiles in the air and the time to the cities on their course |
@@ -461,7 +460,7 @@ The Ukrainian words below are exactly what the bot listens for.
 | `чому тривога в києві`, `чому київ` | "why is there an alert in Kyiv?" | AI answer for that region (live data + Air Force posts) |
 | `що за ніч у києві`, `ніч харків`, `київ вночі` | "what happened overnight in Kyiv?" | 🌙 Night digest: tracks over or near the region, launches and events, AI summary |
 
-The "why" words `чому`, `чого` and `почему` are all recognised. To keep groups calm, passive triggers have a **20 s cooldown per chat and per kind of reply**. A generic «тривога» doesn't block a follow-up «чому тривога в києві». A reply that fails gives the slot back, so you can retry right away.
+The bot stays silent when a trigger is only part of a sentence: «в харкові тривога» or «знову ця тривога» gets no answer. The "why" words `чому`, `чого` and `почему` are all recognised. To keep groups calm, passive triggers have a **20 s cooldown per chat and per kind of reply**. A generic «тривога» doesn't block a follow-up «чому тривога в києві». A reply that fails gives the slot back, so you can retry right away.
 
 ### Commands
 

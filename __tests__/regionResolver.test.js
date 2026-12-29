@@ -1,46 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { parseRegionQuery, resolveRegion, resolveRegionStrict } from '../neptun/regionResolver.js';
-
-describe('parseRegionQuery', () => {
-  it('parses "Тривога в Києві"', () => {
-    expect(parseRegionQuery('Тривога в Києві')).toEqual({ why: false, regionText: 'києві' });
-  });
-
-  it('parses "чому Тривога в київській області?" with the why flag', () => {
-    expect(parseRegionQuery('чому Тривога в київській області?')).toEqual({
-      why: true,
-      regionText: 'київській області',
-    });
-  });
-
-  it('supports the inverted word order "чому в харкові тривога"', () => {
-    expect(parseRegionQuery('чому в харкові тривога')).toEqual({ why: true, regionText: 'харкові' });
-  });
-
-  it('returns null for bare "тривога" and "чому тривога"', () => {
-    expect(parseRegionQuery('тривога')).toBeNull();
-    expect(parseRegionQuery('чому тривога')).toBeNull();
-    expect(parseRegionQuery('чому тривога?')).toBeNull();
-  });
-
-  it('returns null when there is no alert keyword at all', () => {
-    expect(parseRegionQuery('привіт, як справи?')).toBeNull();
-  });
-
-  it('handles prepositions у/на/по and trailing punctuation', () => {
-    expect(parseRegionQuery('ТРИВОГА У ЛЬВОВІ!')).toEqual({ why: false, regionText: 'львові' });
-    expect(parseRegionQuery('тривога на харківщині')).toEqual({ why: false, regionText: 'харківщині' });
-  });
-
-  it('strips "м." from "тривога в м. Києві"', () => {
-    expect(parseRegionQuery('тривога в м. Києві')).toEqual({ why: false, regionText: 'києві' });
-  });
-
-  it('drops trailing stopwords ("тривога в києві зараз")', () => {
-    expect(parseRegionQuery('тривога в києві зараз')).toEqual({ why: false, regionText: 'києві' });
-  });
-});
+import { resolveRegion, resolveRegionStrict } from '../neptun/regionResolver.js';
 
 describe('resolveRegion — cities', () => {
   it('resolves "києві" to the city of Kyiv with its own alert key', () => {
@@ -132,12 +92,6 @@ describe('resolveRegion — false-positive guard', () => {
     expect(resolveRegion('автономному режимі')).toBeNull();
     expect(resolveRegion('арках')).toBeNull();
     expect(resolveRegion('києвлян')).toBeNull();
-  });
-
-  it('unrelated "тривога в ..." parses but resolves to null (falls through)', () => {
-    const q = parseRegionQuery('тривога в кримінальному провадженні');
-    expect(q).not.toBeNull();
-    expect(resolveRegion(q.regionText)).toBeNull();
   });
 
   it('still accepts genuine declensions after the guard', () => {
